@@ -64,6 +64,7 @@
     <string name="fn_themes">Temas</string>
     <string name="fn_language">Idioma</string>
     <string name="fn_passwords">Contraseñas</string>
+    <string name="fn_drop_to_replace">Suelta en un espacio para reemplazar</string>
 
     <!-- Nombres de Idiomas y Opciones -->
     <string name="lang_primary">IDIOMA PRINCIPAL</string>

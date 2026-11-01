@@ -64,6 +64,7 @@
     <string name="fn_themes">Themes</string>
     <string name="fn_language">Language</string>
     <string name="fn_passwords">Passwords</string>
+    <string name="fn_drop_to_replace">Drop on a slot to replace</string>
 
     <!-- Language Names & Options -->
     <string name="lang_primary">PRIMARY LANGUAGE</string>

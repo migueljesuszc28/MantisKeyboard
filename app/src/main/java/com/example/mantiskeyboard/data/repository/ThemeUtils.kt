@@ -141,6 +141,10 @@ object ThemeUtils {
     val AUTO_FLOATING_IN_LANDSCAPE = booleanPreferencesKey("auto_floating_in_landscape")
     val SPLIT_KEYBOARD_ENABLED = booleanPreferencesKey("split_keyboard_enabled")
 
+    // Quick Actions & Suggestions Bar Shortcuts Keys
+    val FUNCTIONS_PANEL_ORDER = stringPreferencesKey("functions_panel_order")
+    val SUGGESTIONS_BAR_SHORTCUTS = stringPreferencesKey("suggestions_bar_shortcuts")
+
     fun getDataStore(context: Context) = context.dataStore
 
     fun Activity.enableMaxRefreshRate() {
@@ -962,6 +966,8 @@ object ThemeUtils {
             prefs.remove(POPUP_SCALE)
             prefs.remove(LONG_PRESS_DURATION)
             prefs.remove(NUMERIC_KEY_SIZE_SCALE)
+            prefs.remove(FUNCTIONS_PANEL_ORDER)
+            prefs.remove(SUGGESTIONS_BAR_SHORTCUTS)
             prefs.remove(GLASS_GLOBAL_ENABLED)
             prefs.remove(GLASS_STYLE)
             prefs.remove(GLASS_BLUR_RADIUS)

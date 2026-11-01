@@ -1,13 +1,26 @@
 package com.example.mantiskeyboard.ui.keyboard.panels
 
-import android.content.Intent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,42 +29,51 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Assignment
-import androidx.compose.material.icons.automirrored.outlined.CallMerge
-import androidx.compose.material.icons.automirrored.outlined.CallSplit
-import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.OpenWith
-import androidx.compose.material.icons.outlined.AspectRatio
-import androidx.compose.material.icons.outlined.FitScreen
-import androidx.compose.material.icons.outlined.Palette
-import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
-import kotlinx.coroutines.flow.map
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
-import com.example.mantiskeyboard.ui.component.backdrop.backdrops.rememberLayerBackdrop
 import com.example.mantiskeyboard.R
+import com.example.mantiskeyboard.data.model.QuickActionId
+import com.example.mantiskeyboard.data.model.execute
+import com.example.mantiskeyboard.data.model.resolveVisuals
 import com.example.mantiskeyboard.data.repository.KeyboardTheme
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.data.repository.ThemeUtils.getKeyboardString
@@ -59,12 +81,13 @@ import com.example.mantiskeyboard.logic.managers.FeedbackManager
 import com.example.mantiskeyboard.ui.component.GlassEffectConfig
 import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
 import com.example.mantiskeyboard.ui.component.LocalGlassEffectConfig
+import com.example.mantiskeyboard.ui.component.backdrop.backdrops.rememberLayerBackdrop
 import com.example.mantiskeyboard.ui.keyboard.components.PanelHeader
-import com.example.mantiskeyboard.ui.keyboard.components.bounceClick
 import com.example.mantiskeyboard.ui.keyboard.components.rememberKeyBorderStroke
 import com.example.mantiskeyboard.ui.keyboard.components.rememberMorphingShape
-import com.example.mantiskeyboard.ui.settings.themes.ThemeSettingsActivity
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
 
 @Composable
 fun FunctionsPanel(
@@ -76,20 +99,60 @@ fun FunctionsPanel(
     navBarBottomDp: Int = 0,
 ) {
     val context = LocalContext.current
-    val currentLocaleFlow = remember(viewModel) { viewModel?.currentLocale ?: kotlinx.coroutines.flow.MutableStateFlow("es") }
-    val currentLocale by currentLocaleFlow.collectAsState("es")
-    val isEn = currentLocale == "en"
+    val density = LocalDensity.current
 
-    val isFloatingFlow = remember(viewModel) { viewModel?.isFloatingMode ?: kotlinx.coroutines.flow.MutableStateFlow(false) }
-    val isFloatingMode by isFloatingFlow.collectAsState(false)
+    LaunchedEffect(viewModel, context) {
+        viewModel?.observeQuickActionsConfig(context)
+    }
 
-    val isSplitFlow = remember(viewModel) { viewModel?.isSplitMode ?: kotlinx.coroutines.flow.MutableStateFlow(false) }
-    val isSplitMode by isSplitFlow.collectAsState(false)
+    val currentLocaleFlow = remember(viewModel) { viewModel?.currentLocale ?: MutableStateFlow("es") }
+    val currentLocale by currentLocaleFlow.collectAsState()
+
+    val isFloatingFlow = remember(viewModel) { viewModel?.isFloatingMode ?: MutableStateFlow(false) }
+    val isFloatingMode by isFloatingFlow.collectAsState()
+
+    val isSplitFlow = remember(viewModel) { viewModel?.isSplitMode ?: MutableStateFlow(false) }
+    val isSplitMode by isSplitFlow.collectAsState()
+
+    val panelOrderFlow = remember(viewModel) {
+        viewModel?.panelQuickActions ?: MutableStateFlow(QuickActionId.DEFAULT_PANEL_ORDER)
+    }
+    val persistedPanelOrder by panelOrderFlow.collectAsState()
+
+    val barShortcutsFlow = remember(viewModel) {
+        viewModel?.barQuickActions ?: MutableStateFlow(QuickActionId.DEFAULT_BAR_SLOTS)
+    }
+    val barQuickActions by barShortcutsFlow.collectAsState()
 
     val dataStore = remember { ThemeUtils.getDataStore(context) }
     val layoutTypeFlow = remember { dataStore.data.map { it[ThemeUtils.KEYBOARD_LAYOUT_TYPE] ?: "default" } }
     val layoutType by layoutTypeFlow.collectAsState("default")
     val isQwerty = layoutType == "qwerty"
+
+    // --- Estado interactivo Drag & Drop ---
+    var workingPanelOrder by remember { mutableStateOf(persistedPanelOrder) }
+    var initialDragOrder by remember { mutableStateOf(persistedPanelOrder) }
+    var draggedAction by remember { mutableStateOf<QuickActionId?>(null) }
+    var hoveredBarSlot by remember { mutableStateOf<Int?>(null) }
+    var dragPointerInRoot by remember { mutableStateOf(Offset.Zero) }
+    var dragTouchOffsetInItem by remember { mutableStateOf(Offset.Zero) }
+
+    val isDragging = draggedAction != null
+
+    // Sincronizar orden local inmediatamente con el StateFlow cuando no hay un arrastre activo
+    if (!isDragging && workingPanelOrder != persistedPanelOrder) {
+        workingPanelOrder = persistedPanelOrder
+    }
+
+    var rootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var gridCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val itemBoundsInRoot = remember { mutableStateMapOf<QuickActionId, Rect>() }
+    val frozenGridSlotRects = remember { mutableStateListOf<Rect>() }
+    val barSlotBoundsInRoot = remember { mutableStateMapOf<Int, Rect>() }
+
+    val latestWorkingOrder by rememberUpdatedState(workingPanelOrder)
+    val slotHitPaddingPx = with(density) { 10.dp.toPx() }
+    val dragGhostHalfSizePx = with(density) { 28.dp.toPx() }
 
     val backdrop = rememberLayerBackdrop()
     val savedGlassConfigFlow = remember { ThemeUtils.getGlassEffectConfigFlow(context) }
@@ -105,6 +168,11 @@ fun FunctionsPanel(
             textColor = Color(theme.keyboardIconTint),
         )
     }
+
+    val rawAccent = theme.keyShiftActiveColor
+        ?: theme.individualKeyColors["ENTER"]
+        ?: theme.keyboardIconTint
+    val accentColor = if (rawAccent != 0) Color(rawAccent) else MaterialTheme.colorScheme.primary
 
     val baseThemeColor = Color(theme.backgroundColor)
     val topShadowMaskBrush = remember(theme.backgroundColor) {
@@ -126,8 +194,9 @@ fun FunctionsPanel(
         )
     }
 
-    val topPadding = 52.dp
+    val topPadding = 54.dp
     val bottomPadding = (70 + bottomOffset + navBarBottomDp).dp
+    val gridState = rememberLazyGridState()
 
     CompositionLocalProvider(
         LocalAppBackdrop provides backdrop,
@@ -137,6 +206,9 @@ fun FunctionsPanel(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Transparent)
+                .onGloballyPositioned { coords ->
+                    rootCoords = coords
+                }
         ) {
             Box(
                 modifier = Modifier
@@ -144,8 +216,117 @@ fun FunctionsPanel(
                     .layerBackdrop(backdrop)
             ) {
                 LazyVerticalGrid(
+                    state = gridState,
                     columns = GridCells.Fixed(4),
-                    modifier = Modifier.fillMaxSize(),
+                    userScrollEnabled = !isDragging,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .onGloballyPositioned { coords ->
+                            gridCoords = coords
+                        }
+                        .pointerInput(viewModel) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { startOffsetInGrid ->
+                                    val root = rootCoords ?: return@detectDragGesturesAfterLongPress
+                                    val grid = gridCoords ?: return@detectDragGesturesAfterLongPress
+                                    if (!root.isAttached || !grid.isAttached) return@detectDragGesturesAfterLongPress
+
+                                    val startInRoot = root.localPositionOf(grid, startOffsetInGrid)
+                                    val currentOrder = latestWorkingOrder
+                                    val hitAction = currentOrder.firstOrNull { actionId ->
+                                        itemBoundsInRoot[actionId]?.contains(startInRoot) == true
+                                    } ?: return@detectDragGesturesAfterLongPress
+
+                                    val hitRect = itemBoundsInRoot[hitAction]
+                                    dragTouchOffsetInItem = if (hitRect != null) {
+                                        startInRoot - hitRect.center
+                                    } else {
+                                        Offset.Zero
+                                    }
+
+                                    // Congelar la geometría de las casillas de la cuadrícula al inicio del gesto
+                                    frozenGridSlotRects.clear()
+                                    currentOrder.forEach { id ->
+                                        itemBoundsInRoot[id]?.let { frozenGridSlotRects.add(it) }
+                                    }
+
+                                    initialDragOrder = currentOrder
+                                    dragPointerInRoot = startInRoot
+                                    hoveredBarSlot = null
+                                    draggedAction = hitAction
+                                    FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.LONG_PRESS)
+                                },
+                                onDrag = { change, _ ->
+                                    val activeDragged = draggedAction ?: return@detectDragGesturesAfterLongPress
+                                    val root = rootCoords ?: return@detectDragGesturesAfterLongPress
+                                    val grid = gridCoords ?: return@detectDragGesturesAfterLongPress
+                                    if (!root.isAttached || !grid.isAttached) return@detectDragGesturesAfterLongPress
+
+                                    change.consume()
+                                    val pointerInRoot = root.localPositionOf(grid, change.position)
+                                    dragPointerInRoot = pointerInRoot
+
+                                    // 1. Verificar si el dedo está sobre alguno de los 3 espacios de la Barra de Sugerencias
+                                    val hitBarSlot = (0 until QuickActionId.BAR_SLOT_COUNT).firstOrNull { slotIdx ->
+                                        val rect = barSlotBoundsInRoot[slotIdx] ?: return@firstOrNull false
+                                        rect.inflate(slotHitPaddingPx).contains(pointerInRoot)
+                                    }
+
+                                    if (hitBarSlot != null) {
+                                        if (hoveredBarSlot != hitBarSlot) {
+                                            hoveredBarSlot = hitBarSlot
+                                            // Si va a reemplazar en la barra, restaurar el orden original del panel
+                                            if (workingPanelOrder != initialDragOrder) {
+                                                workingPanelOrder = initialDragOrder
+                                            }
+                                            FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.TICK)
+                                        }
+                                        return@detectDragGesturesAfterLongPress
+                                    }
+
+                                    if (hoveredBarSlot != null) {
+                                        hoveredBarSlot = null
+                                    }
+
+                                    // 2. Verificar si el dedo está sobre otra casilla de la cuadrícula del Panel
+                                    val targetGridIndex = frozenGridSlotRects.indexOfFirst { slotRect ->
+                                        slotRect.contains(pointerInRoot)
+                                    }
+                                    if (targetGridIndex != -1 && targetGridIndex in workingPanelOrder.indices) {
+                                        val currentIndex = workingPanelOrder.indexOf(activeDragged)
+                                        if (currentIndex != -1 && currentIndex != targetGridIndex) {
+                                            workingPanelOrder = QuickActionId.moveInOrder(
+                                                order = workingPanelOrder,
+                                                fromIndex = currentIndex,
+                                                toIndex = targetGridIndex
+                                            )
+                                            FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.TICK)
+                                        }
+                                    }
+                                },
+                                onDragEnd = {
+                                    val activeDragged = draggedAction
+                                    val targetBarSlot = hoveredBarSlot
+                                    if (activeDragged != null) {
+                                        if (targetBarSlot != null) {
+                                            workingPanelOrder = initialDragOrder
+                                            viewModel?.assignBarShortcutSlot(targetBarSlot, activeDragged, context)
+                                            FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                        } else if (workingPanelOrder != persistedPanelOrder) {
+                                            viewModel?.updatePanelQuickActionsOrder(workingPanelOrder, context)
+                                            FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                        }
+                                    }
+                                    draggedAction = null
+                                    hoveredBarSlot = null
+                                },
+                                onDragCancel = {
+                                    workingPanelOrder = initialDragOrder
+                                    draggedAction = null
+                                    hoveredBarSlot = null
+                                }
+                            )
+                        },
                     contentPadding = PaddingValues(
                         start = 12.dp,
                         end = 12.dp,
@@ -155,105 +336,54 @@ fun FunctionsPanel(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    item {
-                        FunctionItem(
-                            icon = Icons.Rounded.Settings,
-                            label = if (isEn) "Settings" else "Ajustes",
-                            onClick = onSettings,
-                            theme = theme
+                    items(
+                        items = workingPanelOrder,
+                        key = { it.key }
+                    ) { actionId ->
+                        val visuals = actionId.resolveVisuals(
+                            currentLocale = currentLocale,
+                            isQwerty = isQwerty,
+                            isFloatingMode = isFloatingMode,
+                            isSplitMode = isSplitMode
                         )
-                    }
-                    item {
-                        FunctionItem(
-                            icon = Icons.Outlined.Palette,
-                            label = if (isEn) "Themes" else "Temas",
-                            onClick = {
-                                context.startActivity(Intent(context, ThemeSettingsActivity::class.java).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
-                            },
-                            theme = theme
-                        )
-                    }
-                    item {
-                        FunctionItem(
-                            icon = Icons.AutoMirrored.Outlined.Assignment,
-                            label = if (isEn) "Clipboard" else "Portapapeles",
-                            onClick = {
-                                viewModel?.setCurrentView("clipboard", context)
-                            },
-                            theme = theme
-                        )
-                    }
-                    item {
-                        FunctionItem(
-                            icon = Icons.Default.Key,
-                            label = if (isEn) "Passwords" else "Contraseñas",
-                            onClick = {
-                                viewModel?.setCurrentView("credentials", context)
-                            },
-                            theme = theme
-                        )
-                    }
-                    item {
-                        FunctionItem(
-                            icon = Icons.Default.Language,
-                            label = if (isEn) "Language" else "Idioma",
-                            onClick = {
-                                viewModel?.setCurrentView("languages", context)
-                            },
-                            theme = theme
-                        )
-                    }
-                    item {
-                        FunctionItem(
-                            icon = if (isQwerty) painterResource(R.drawable.ic_hexagon) else painterResource(R.drawable.ic_keyboard),
-                            label = if (isQwerty) {
-                                context.getKeyboardString(R.string.fn_layout_hexagonal, currentLocale)
-                            } else {
-                                context.getKeyboardString(R.string.fn_layout_qwerty, currentLocale)
-                            },
-                            onClick = {
-                                viewModel?.toggleLayoutType(context)
-                            },
-                            theme = theme
-                        )
-                    }
-                    item {
-                        FunctionItem(
-                            icon = if (isFloatingMode) Icons.Outlined.FitScreen else Icons.Outlined.AspectRatio,
-                            label = if (isFloatingMode) {
-                                context.getKeyboardString(R.string.floating_keyboard_dock, currentLocale)
-                            } else {
-                                context.getKeyboardString(R.string.floating_keyboard_title, currentLocale)
-                            },
-                            onClick = {
-                                viewModel?.toggleFloatingMode(context)
-                            },
-                            theme = theme
-                        )
-                    }
-                    item {
-                        FunctionItem(
-                            icon = if (isSplitMode) Icons.AutoMirrored.Outlined.CallMerge else Icons.AutoMirrored.Outlined.CallSplit,
-                            label = if (isSplitMode) {
-                                context.getKeyboardString(R.string.split_keyboard_unsplit, currentLocale)
-                            } else {
-                                context.getKeyboardString(R.string.fn_split_keyboard, currentLocale)
-                            },
-                            onClick = {
-                                viewModel?.toggleSplitMode(context)
-                            },
-                            theme = theme
-                        )
-                    }
-                    item {
-                        FunctionItem(
-                            icon = Icons.Default.OpenWith,
-                            label = context.getKeyboardString(R.string.fn_resize, currentLocale),
-                            onClick = {
-                                viewModel?.startResizeMode(context)
-                            },
-                            theme = theme
-                        )
+                        val isBeingDragged = draggedAction == actionId
+                        val isInSuggestionsBar = isDragging && actionId in barQuickActions
+
+                        Box(
+                            modifier = Modifier
+                                .animateItem(
+                                    placementSpec = spring(
+                                        dampingRatio = 0.78f,
+                                        stiffness = 520f
+                                    )
+                                )
+                                .onGloballyPositioned { coords ->
+                                    val root = rootCoords
+                                    if (root != null && root.isAttached && coords.isAttached) {
+                                        itemBoundsInRoot[actionId] = root.localBoundingBoxOf(
+                                            sourceCoordinates = coords,
+                                            clipBounds = false
+                                        )
+                                    }
+                                }
+                                .alpha(if (isBeingDragged) 0.25f else 1f)
+                        ) {
+                            FunctionItem(
+                                icon = visuals.icon,
+                                label = visuals.label,
+                                clickEnabled = !isDragging,
+                                isPinnedToBarHint = isInSuggestionsBar,
+                                accentColor = accentColor,
+                                onClick = {
+                                    actionId.execute(
+                                        context = context,
+                                        viewModel = viewModel,
+                                        onSettings = onSettings
+                                    )
+                                },
+                                theme = theme
+                            )
+                        }
                     }
                 }
             }
@@ -281,26 +411,294 @@ fun FunctionsPanel(
                     .background(topShadowMaskBrush)
             )
 
-            PanelHeader(
-                title = context.getKeyboardString(R.string.panel_title_functions, currentLocale),
-                theme = theme,
+            // Cabecera dinámica: alterna entre el título del panel y los 3 espacios de la Barra de Sugerencias al mantener presionado / arrastrar
+            AnimatedContent(
+                targetState = isDragging,
+                transitionSpec = {
+                    if (targetState) {
+                        (fadeIn(tween(160, easing = FastOutSlowInEasing)) +
+                            slideInVertically(
+                                initialOffsetY = { -it / 2 },
+                                animationSpec = spring(dampingRatio = 0.78f, stiffness = 500f)
+                            )).togetherWith(
+                            fadeOut(tween(110)) + slideOutVertically(targetOffsetY = { -it / 3 })
+                        )
+                    } else {
+                        (fadeIn(tween(180)) + slideInVertically(initialOffsetY = { -it / 3 }))
+                            .togetherWith(fadeOut(tween(130)))
+                    }
+                },
+                label = "functions_header_or_suggestions_slots",
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(start = 8.dp, end = 8.dp, top = 4.dp),
-                glassConfig = glassConfig,
-                onBack = onBack
+                    .fillMaxWidth()
+            ) { showSuggestionsSlots ->
+                if (showSuggestionsSlots) {
+                    SuggestionsDropBarOverlay(
+                        barQuickActions = barQuickActions,
+                        draggedAction = draggedAction,
+                        hoveredSlot = hoveredBarSlot,
+                        currentLocale = currentLocale,
+                        isQwerty = isQwerty,
+                        isFloatingMode = isFloatingMode,
+                        isSplitMode = isSplitMode,
+                        theme = theme,
+                        accentColor = accentColor,
+                        onSlotPositioned = { slotIndex, coords ->
+                            val root = rootCoords
+                            if (root != null && root.isAttached && coords.isAttached) {
+                                barSlotBoundsInRoot[slotIndex] = root.localBoundingBoxOf(
+                                    sourceCoordinates = coords,
+                                    clipBounds = false
+                                )
+                            }
+                        }
+                    )
+                } else {
+                    PanelHeader(
+                        title = context.getKeyboardString(R.string.panel_title_functions, currentLocale),
+                        theme = theme,
+                        modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 4.dp),
+                        glassConfig = glassConfig,
+                        onBack = onBack
+                    )
+                }
+            }
+
+            // Vista flotante del botón arrastrado siguiendo el dedo
+            val activeDragged = draggedAction
+            if (activeDragged != null) {
+                val draggedVisuals = activeDragged.resolveVisuals(
+                    currentLocale = currentLocale,
+                    isQwerty = isQwerty,
+                    isFloatingMode = isFloatingMode,
+                    isSplitMode = isSplitMode
+                )
+                val ghostScale by animateFloatAsState(
+                    targetValue = if (hoveredBarSlot != null) 0.92f else 1.12f,
+                    animationSpec = spring(dampingRatio = 0.72f, stiffness = 550f),
+                    label = "drag_ghost_scale"
+                )
+                val targetCenter = dragPointerInRoot - dragTouchOffsetInItem
+
+                FloatingDraggedQuickAction(
+                    icon = draggedVisuals.icon,
+                    theme = theme,
+                    accentColor = accentColor,
+                    modifier = Modifier.graphicsLayer {
+                        translationX = targetCenter.x - dragGhostHalfSizePx
+                        translationY = targetCenter.y - dragGhostHalfSizePx
+                        scaleX = ghostScale
+                        scaleY = ghostScale
+                    }
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Representación interactiva de la Barra de Sugerencias (3 espacios centrales) que aparece en la
+ * franja superior del Panel de Funciones al mantener presionado o arrastrar un acceso rápido.
+ */
+@Composable
+private fun SuggestionsDropBarOverlay(
+    barQuickActions: List<QuickActionId>,
+    draggedAction: QuickActionId?,
+    hoveredSlot: Int?,
+    currentLocale: String,
+    isQwerty: Boolean,
+    isFloatingMode: Boolean,
+    isSplitMode: Boolean,
+    theme: KeyboardTheme,
+    accentColor: Color,
+    onSlotPositioned: (Int, LayoutCoordinates) -> Unit
+) {
+    val iconTint = Color(theme.keyboardIconTint)
+    val previewSlots = remember(barQuickActions, draggedAction, hoveredSlot) {
+        if (draggedAction != null && hoveredSlot != null) {
+            QuickActionId.assignSlot(barQuickActions, hoveredSlot, draggedAction)
+        } else {
+            barQuickActions
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(46.dp)
+            .padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // Icono lateral izquierdo atenuado para mantener exactamente la misma geometría que SuggestionsBarSection
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .alpha(0.38f),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Extension,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            for (slotIndex in 0 until QuickActionId.BAR_SLOT_COUNT) {
+                val slotAction = previewSlots.getOrElse(slotIndex) {
+                    QuickActionId.DEFAULT_BAR_SLOTS[slotIndex]
+                }
+                val visuals = slotAction.resolveVisuals(
+                    currentLocale = currentLocale,
+                    isQwerty = isQwerty,
+                    isFloatingMode = isFloatingMode,
+                    isSplitMode = isSplitMode
+                )
+                val isHovered = hoveredSlot == slotIndex
+
+                DropTargetShortcutCapsule(
+                    icon = visuals.icon,
+                    contentDescription = visuals.label,
+                    isHovered = isHovered,
+                    theme = theme,
+                    accentColor = accentColor,
+                    modifier = Modifier
+                        .weight(1f)
+                        .onGloballyPositioned { coords ->
+                            onSlotPositioned(slotIndex, coords)
+                        }
+                )
+            }
+        }
+
+        // Icono lateral derecho atenuado para simetría exacta con el micrófono de SuggestionsBarSection
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .alpha(0.38f),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.Mic,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(22.dp)
             )
         }
     }
 }
 
 @Composable
+private fun DropTargetShortcutCapsule(
+    icon: Any,
+    contentDescription: String,
+    isHovered: Boolean,
+    theme: KeyboardTheme,
+    accentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val scale by animateFloatAsState(
+        targetValue = if (isHovered) 1.08f else 1.0f,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = 550f),
+        label = "drop_slot_scale"
+    )
+
+    val baseColor = Color(theme.keyBackgroundColor)
+    val bgColor = if (isHovered) {
+        accentColor.copy(alpha = 0.24f)
+    } else if (baseColor.alpha == 0f || baseColor == Color.Transparent) {
+        Color(theme.keyboardIconTint).copy(alpha = 0.10f)
+    } else if (theme.keysOpacity >= 0.95f) {
+        baseColor.copy(alpha = 1.0f)
+    } else {
+        baseColor.copy(alpha = (theme.keysOpacity * 0.90f).coerceIn(0.18f, 1f))
+    }
+
+    val borderStroke = if (isHovered) {
+        BorderStroke(1.8.dp, accentColor)
+    } else {
+        BorderStroke(1.dp, accentColor.copy(alpha = 0.45f))
+    }
+
+    val iconColor = if (isHovered) accentColor else Color(theme.keyboardIconTint)
+
+    Surface(
+        modifier = modifier
+            .height(34.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            },
+        color = bgColor,
+        shape = RoundedCornerShape(18.dp),
+        border = borderStroke
+    ) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
+            when (icon) {
+                is ImageVector -> Icon(
+                    imageVector = icon,
+                    contentDescription = contentDescription,
+                    tint = iconColor,
+                    modifier = Modifier.size(18.dp)
+                )
+                is Painter -> Icon(
+                    painter = icon,
+                    contentDescription = contentDescription,
+                    tint = iconColor,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FloatingDraggedQuickAction(
+    icon: Any,
+    theme: KeyboardTheme,
+    accentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val bgColor = Color(theme.keyBackgroundColor).copy(alpha = 0.96f)
+    val iconColor = Color(theme.keyboardIconTint)
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = bgColor,
+        shadowElevation = 10.dp,
+        border = BorderStroke(1.5.dp, accentColor.copy(alpha = 0.85f)),
+        modifier = modifier.size(56.dp)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            when (icon) {
+                is ImageVector -> Icon(icon, contentDescription = null, tint = iconColor)
+                is Painter -> Icon(icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(24.dp))
+            }
+        }
+    }
+}
+
+@Composable
 fun FunctionItem(
-    icon: Any, 
-    label: String, 
-    onClick: () -> Unit, 
+    icon: Any,
+    label: String,
+    onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
-    theme: KeyboardTheme
+    theme: KeyboardTheme,
+    clickEnabled: Boolean = true,
+    isPinnedToBarHint: Boolean = false,
+    accentColor: Color = Color.Unspecified
 ) {
     val context = LocalContext.current
     val interactionSource = remember { MutableInteractionSource() }
@@ -309,7 +707,11 @@ fun FunctionItem(
         restCorner = 18.dp,
         pressedCorner = 10.dp
     )
-    val bgColor = if (theme.keysOpacity >= 0.95f) Color(theme.keyBackgroundColor).copy(alpha = 1.0f) else Color(theme.keyBackgroundColor).copy(alpha = theme.keysOpacity)
+    val bgColor = if (theme.keysOpacity >= 0.95f) {
+        Color(theme.keyBackgroundColor).copy(alpha = 1.0f)
+    } else {
+        Color(theme.keyBackgroundColor).copy(alpha = theme.keysOpacity)
+    }
     val iconColor = Color(theme.keyboardIconTint)
     val textColor = Color(theme.keyTextColor)
 
@@ -319,30 +721,49 @@ fun FunctionItem(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Surface(
-            shape = shape,
-            color = bgColor,
-            border = borderStroke,
-            modifier = Modifier
-                .size(56.dp)
-                .clickable(
-                    interactionSource = interactionSource,
-                    indication = null,
-                    onClick = {
-                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                        onClick()
+        Box(contentAlignment = Alignment.TopEnd) {
+            Surface(
+                shape = shape,
+                color = bgColor,
+                border = borderStroke,
+                modifier = Modifier
+                    .size(56.dp)
+                    .then(
+                        if (isPinnedToBarHint && accentColor != Color.Unspecified) {
+                            Modifier.border(1.dp, accentColor.copy(alpha = 0.55f), shape)
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .clickable(
+                        enabled = clickEnabled,
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClick = {
+                            FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                            onClick()
+                        }
+                    )
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    when (icon) {
+                        is ImageVector -> Icon(icon, contentDescription = null, tint = iconColor)
+                        is Painter -> Icon(icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(24.dp))
                     }
-                )
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                when (icon) {
-                    is ImageVector -> Icon(icon, contentDescription = null, tint = iconColor)
-                    is Painter -> Icon(icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(24.dp))
                 }
+            }
+
+            if (isPinnedToBarHint && accentColor != Color.Unspecified) {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 5.dp, end = 5.dp)
+                        .size(6.dp)
+                        .background(accentColor, CircleShape)
+                )
             }
         }
         Spacer(Modifier.height(6.dp))
-        
+
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,

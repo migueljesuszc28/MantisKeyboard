@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.mantiskeyboard.data.model.CredentialItem
+import com.example.mantiskeyboard.data.model.QuickActionId
 import com.example.mantiskeyboard.data.repository.CredentialsManager
 import com.example.mantiskeyboard.data.repository.EmojiProvider
 import com.example.mantiskeyboard.data.repository.KeyboardTheme
@@ -94,6 +95,14 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     private val _isSplitMode = MutableStateFlow(false)
     val isSplitMode: StateFlow<Boolean> = _isSplitMode.asStateFlow()
 
+    // --- Estado de Accesos Rápidos (Panel de Funciones + Barra de Sugerencias) ---
+    private val _panelQuickActions = MutableStateFlow(QuickActionId.DEFAULT_PANEL_ORDER)
+    val panelQuickActions: StateFlow<List<QuickActionId>> = _panelQuickActions.asStateFlow()
+
+    private val _barQuickActions = MutableStateFlow(QuickActionId.DEFAULT_BAR_SLOTS)
+    val barQuickActions: StateFlow<List<QuickActionId>> = _barQuickActions.asStateFlow()
+    private var quickActionsObserverStarted = false
+
     // --- Estado Redimensionado (Resize) estilo Gboard ---
     private val _isResizeMode = MutableStateFlow(false)
     val isResizeMode: StateFlow<Boolean> = _isResizeMode.asStateFlow()
@@ -169,6 +178,43 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
             _floatingOffsetY.value = prefs[ThemeUtils.FLOATING_KEYBOARD_Y] ?: 0f
             _floatingScale.value = prefs[ThemeUtils.FLOATING_KEYBOARD_SCALE] ?: 0.85f
             _isSplitMode.value = prefs[ThemeUtils.SPLIT_KEYBOARD_ENABLED] ?: false
+            _panelQuickActions.value = QuickActionId.parsePanelOrder(prefs[ThemeUtils.FUNCTIONS_PANEL_ORDER])
+            _barQuickActions.value = QuickActionId.parseBarSlots(prefs[ThemeUtils.SUGGESTIONS_BAR_SHORTCUTS])
+        }
+        observeQuickActionsConfig(context)
+    }
+
+    fun observeQuickActionsConfig(context: Context) {
+        if (quickActionsObserverStarted) return
+        quickActionsObserverStarted = true
+        val appContext = context.applicationContext
+        viewModelScope.launch(Dispatchers.IO) {
+            ThemeUtils.getDataStore(appContext).data.collect { prefs ->
+                _panelQuickActions.value = QuickActionId.parsePanelOrder(prefs[ThemeUtils.FUNCTIONS_PANEL_ORDER])
+                _barQuickActions.value = QuickActionId.parseBarSlots(prefs[ThemeUtils.SUGGESTIONS_BAR_SHORTCUTS])
+            }
+        }
+    }
+
+    fun updatePanelQuickActionsOrder(newOrder: List<QuickActionId>, context: Context) {
+        val sanitized = QuickActionId.parsePanelOrder(QuickActionId.serialize(newOrder))
+        _panelQuickActions.value = sanitized
+        val appContext = context.applicationContext
+        viewModelScope.launch(Dispatchers.IO) {
+            ThemeUtils.getDataStore(appContext).edit { prefs ->
+                prefs[ThemeUtils.FUNCTIONS_PANEL_ORDER] = QuickActionId.serialize(sanitized)
+            }
+        }
+    }
+
+    fun assignBarShortcutSlot(slotIndex: Int, action: QuickActionId, context: Context) {
+        val updated = QuickActionId.assignSlot(_barQuickActions.value, slotIndex, action)
+        _barQuickActions.value = updated
+        val appContext = context.applicationContext
+        viewModelScope.launch(Dispatchers.IO) {
+            ThemeUtils.getDataStore(appContext).edit { prefs ->
+                prefs[ThemeUtils.SUGGESTIONS_BAR_SHORTCUTS] = QuickActionId.serialize(updated)
+            }
         }
     }
 

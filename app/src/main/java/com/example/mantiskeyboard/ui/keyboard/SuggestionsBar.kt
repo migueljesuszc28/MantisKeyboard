@@ -11,7 +11,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Assignment
 import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -20,6 +19,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -28,7 +28,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.mantiskeyboard.R
+import com.example.mantiskeyboard.data.model.execute
+import com.example.mantiskeyboard.data.model.resolveVisuals
 import com.example.mantiskeyboard.data.repository.KeyboardTheme
+import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.data.repository.ThemeUtils.getKeyboardString
 import com.example.mantiskeyboard.logic.managers.ClipboardItem
 import com.example.mantiskeyboard.logic.managers.VoiceRecognitionHelper
@@ -41,9 +44,9 @@ import com.example.mantiskeyboard.ui.keyboard.components.bounceClick
 import com.example.mantiskeyboard.ui.keyboard.components.rememberKeyBorderStroke
 import com.example.mantiskeyboard.ui.keyboard.components.rememberMorphingShape
 import com.example.mantiskeyboard.ui.settings.PermissionActivity
-import com.example.mantiskeyboard.ui.settings.themes.ThemeSettingsActivity
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
 
 @Composable
 fun SuggestionsBarSection(viewModel: KeyboardViewModel, theme: KeyboardTheme) {
@@ -53,6 +56,14 @@ fun SuggestionsBarSection(viewModel: KeyboardViewModel, theme: KeyboardTheme) {
     val context = LocalContext.current
     val service = context as? KeyboardService
     val currentLocale by viewModel.currentLocale.collectAsState()
+    val barQuickActions by viewModel.barQuickActions.collectAsState()
+    val isFloatingMode by viewModel.isFloatingMode.collectAsState()
+    val isSplitMode by viewModel.isSplitMode.collectAsState()
+    val layoutTypeFlow = remember(context) {
+        ThemeUtils.getDataStore(context).data.map { it[ThemeUtils.KEYBOARD_LAYOUT_TYPE] ?: "default" }
+    }
+    val layoutType by layoutTypeFlow.collectAsState("default")
+    val isQwerty = layoutType == "qwerty"
 
     Box(modifier = Modifier.fillMaxWidth().height(46.dp)) {
         AnimatedVisibility(
@@ -161,45 +172,30 @@ fun SuggestionsBarSection(viewModel: KeyboardViewModel, theme: KeyboardTheme) {
                             }
                         }
                     } else {
-                        // Cuando no hay sugerencias ni dictado activo: Muestra los 3 accesos directos (Temas, Portapapeles, Contraseñas)
+                        // Cuando no hay sugerencias ni dictado activo: Muestra los 3 accesos directos personalizables
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // Cápsula 1: Temas
-                            ShortcutIconCapsule(
-                                icon = Icons.Outlined.Palette,
-                                contentDescription = context.getKeyboardString(R.string.fn_themes, currentLocale),
-                                theme = theme,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                context.startActivity(Intent(context, ThemeSettingsActivity::class.java).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                })
-                            }
-
-                            // Cápsula 2: Portapapeles (Papelera)
-                            ShortcutIconCapsule(
-                                icon = Icons.AutoMirrored.Outlined.Assignment,
-                                contentDescription = context.getKeyboardString(R.string.fn_clipboard, currentLocale),
-                                theme = theme,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                viewModel.setCurrentView("clipboard")
-                            }
-
-                            // Cápsula 3: Contraseñas
-                            ShortcutIconCapsule(
-                                icon = Icons.Default.Key,
-                                contentDescription = context.getKeyboardString(R.string.fn_passwords, currentLocale),
-                                theme = theme,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                viewModel.setCurrentView("credentials", context)
+                            barQuickActions.forEach { actionId ->
+                                key(actionId.key) {
+                                    val visuals = actionId.resolveVisuals(
+                                        currentLocale = currentLocale,
+                                        isQwerty = isQwerty,
+                                        isFloatingMode = isFloatingMode,
+                                        isSplitMode = isSplitMode
+                                    )
+                                    ShortcutIconCapsule(
+                                        icon = visuals.icon,
+                                        contentDescription = visuals.label,
+                                        theme = theme,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                        actionId.execute(context, viewModel)
+                                    }
+                                }
                             }
                         }
                     }
@@ -370,7 +366,7 @@ fun GboardCapsule(
  */
 @Composable
 fun ShortcutIconCapsule(
-    icon: ImageVector,
+    icon: Any,
     contentDescription: String,
     theme: KeyboardTheme,
     modifier: Modifier = Modifier,
@@ -406,12 +402,20 @@ fun ShortcutIconCapsule(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                tint = iconColor,
-                modifier = Modifier.size(18.dp)
-            )
+            when (icon) {
+                is ImageVector -> Icon(
+                    imageVector = icon,
+                    contentDescription = contentDescription,
+                    tint = iconColor,
+                    modifier = Modifier.size(18.dp)
+                )
+                is Painter -> Icon(
+                    painter = icon,
+                    contentDescription = contentDescription,
+                    tint = iconColor,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
 }
