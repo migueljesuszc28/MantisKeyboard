@@ -1,5 +1,7 @@
 package com.example.mantiskeyboard.ui.keyboard.components
 
+import android.content.res.Configuration
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -67,9 +70,13 @@ fun ResizeOverlay(
     val shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     val bottomExclusionDp = (tempOffset + navBarBottomDp).dp
 
-    // Cálculo determinista y fluido de la altura del marco verde en Compose (evita el desfase de recálculo y parpadeo)
-    val heightFactor = 0.7f + (tempHeight / 100f) * 0.6f
-    val frameHeightDp = (46f + 210f * heightFactor).dp
+    // Altura del marco verde: se deriva del motor de layout (misma fuente que KeyboardView.onMeasure), por lo que
+    // sigue el ancho real, la orientación, el tipo de layout y el tamaño de tecla sin constantes duplicadas.
+    val layoutType by viewModel.resizeLayoutType.collectAsState()
+    val keySizePercent by viewModel.resizeKeySizePercent.collectAsState()
+    val isSplitMode by viewModel.isSplitMode.collectAsState()
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val heightFactor = KeyboardLayoutEngine.heightFactorFor(tempHeight, isLandscape)
 
     var dragHeightStart by remember { mutableIntStateOf(tempHeight) }
     var dragHeightAccumulatedY by remember { mutableFloatStateOf(0f) }
@@ -77,10 +84,21 @@ fun ResizeOverlay(
     var dragOffsetStart by remember { mutableIntStateOf(tempOffset) }
     var dragOffsetAccumulatedY by remember { mutableFloatStateOf(0f) }
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.BottomCenter
     ) {
+        val keyboardHeightPx = remember(layoutType, keySizePercent, isSplitMode, heightFactor, constraints.maxWidth) {
+            KeyboardLayoutEngine().also { engine ->
+                engine.layoutType = layoutType
+                engine.keyScale = keySizePercent / 100f
+                engine.isSplitMode = isSplitMode
+                engine.heightFactor = heightFactor
+            }.getTotalHeight(constraints.maxWidth.toFloat(), KeyboardLayoutEngine.LayoutMode.ALPHA)
+        }
+        // 46.dp: barra de sugerencias sobre las teclas
+        val frameHeightDp = 46.dp + with(density) { keyboardHeightPx.toDp() }
+
         // Capa 1: Fondo atenuado que absorbe los toques que caigan fuera de los controles sin bloquearlos
         Box(
             modifier = Modifier

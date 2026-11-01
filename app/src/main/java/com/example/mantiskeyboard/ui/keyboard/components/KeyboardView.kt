@@ -96,6 +96,7 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
             if (field != value) {
                 field = value
                 engine.layoutType = value
+                requestLayout()
                 if (width > 0) buildLayout(width.toFloat())
                 invalidate()
             }
@@ -317,8 +318,7 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
 
     private fun getHeightFactor(): Float {
         val isLandscape = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-        val baseFactor = 0.7f + (cachedKeyboardHeight / 100f) * 0.6f
-        return if (isLandscape) baseFactor * 0.78f else baseFactor
+        return KeyboardLayoutEngine.heightFactorFor(cachedKeyboardHeight, isLandscape)
     }
 
     fun setCustomKeyboardHeight(height: Int) {
@@ -425,13 +425,11 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
     override fun onMeasure(wMS: Int, hMS: Int) {
         val w = MeasureSpec.getSize(wMS)
         if (w <= 0) { setMeasuredDimension(0, 0); return }
-        val f = getHeightFactor(); engine.heightFactor = f
-        val isQwertyPureNumeric = layoutMode == KeyboardLayoutEngine.LayoutMode.PURE_NUMERIC && layoutType == "qwerty"
-        val r = if (layoutMode == KeyboardLayoutEngine.LayoutMode.PURE_NUMERIC && !isQwertyPureNumeric) engine.getNumericR(w.toFloat()) else engine.getHexR(w.toFloat())
-        val rows = if (layoutMode == KeyboardLayoutEngine.LayoutMode.PURE_NUMERIC && !isQwertyPureNumeric) 3f else 4f
-        val dr = r * keyScale; val dry = dr * f
-        val tp = r * 0.05f * f
-        val h = (tp + 2 * dry + rows * r * 1.5f * f + r * 0.15f * f).toInt()
+        engine.heightFactor = getHeightFactor()
+        val totalHeight = engine.getTotalHeight(w.toFloat(), layoutMode)
+        // QWERTY: contenedor interno compacto (estilo Gboard), mismo alto en todos los sub-modos.
+        // Se redondea hacia arriba para no recortar la última fila, que se maquetea con la altura en Float.
+        val h = if (layoutType == "qwerty") ceil(totalHeight).toInt() else totalHeight.toInt()
         setMeasuredDimension(w, h)
     }
 

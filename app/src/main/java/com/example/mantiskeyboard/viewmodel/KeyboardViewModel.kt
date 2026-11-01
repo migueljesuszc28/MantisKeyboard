@@ -104,6 +104,14 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     private val _tempBottomOffset = MutableStateFlow(30)
     val tempBottomOffset: StateFlow<Int> = _tempBottomOffset.asStateFlow()
 
+    // Layout y tamaño de tecla vigentes al entrar en modo resize. Se cargan antes de activar el modo, de forma que
+    // el overlay nunca se compone con un valor por defecto incorrecto.
+    private val _resizeLayoutType = MutableStateFlow("default")
+    val resizeLayoutType: StateFlow<String> = _resizeLayoutType.asStateFlow()
+
+    private val _resizeKeySizePercent = MutableStateFlow(90)
+    val resizeKeySizePercent: StateFlow<Int> = _resizeKeySizePercent.asStateFlow()
+
     private val _floatingOffsetX = MutableStateFlow(0f)
     val floatingOffsetX: StateFlow<Float> = _floatingOffsetX.asStateFlow()
 
@@ -212,6 +220,8 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
             val prefs = ThemeUtils.getDataStore(context).data.first()
             _tempKeyboardHeight.value = prefs[ThemeUtils.KEYBOARD_HEIGHT] ?: 50
             _tempBottomOffset.value = prefs[ThemeUtils.KEYBOARD_BOTTOM_OFFSET] ?: 30
+            _resizeLayoutType.value = prefs[ThemeUtils.KEYBOARD_LAYOUT_TYPE] ?: "default"
+            _resizeKeySizePercent.value = prefs[ThemeUtils.KEYBOARD_KEY_SIZE] ?: 90
             _isResizeMode.value = true
             _currentView.value = "keyboard"
         }

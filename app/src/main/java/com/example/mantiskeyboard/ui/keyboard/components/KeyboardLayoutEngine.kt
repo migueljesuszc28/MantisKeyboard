@@ -3,6 +3,28 @@ package com.example.mantiskeyboard.ui.keyboard.components
 import android.graphics.Path
 import kotlin.math.*
 
+/** Escala de la altura total del teclado QWERTY respecto a la del hexagonal (más compacto, estilo Gboard). */
+private const val QWERTY_HEIGHT_SCALE = 0.90f
+
+/** Fracción de la altura de cada fila que ocupa la tecla QWERTY (el resto es el espacio entre filas). */
+private const val QWERTY_KEY_FILL = 0.95f
+
+/**
+ * Escala de tecla de referencia con la que se calcula la altura del teclado QWERTY.
+ * Decisión: la altura QWERTY NO depende del ajuste de tamaño de tecla (cada fila ocupa totalH / 4 y el tamaño de
+ * tecla solo cambia el relleno dentro de la fila). Equivale al valor por defecto (90 %), así que la altura por
+ * defecto no cambia.
+ */
+private const val QWERTY_REFERENCE_KEY_SCALE = 0.90f
+
+/** Componentes de la altura de la cuadrícula hexagonal, expresados en múltiplos del radio y del factor de altura. */
+private const val HEX_TOP_PADDING = 0.05f
+private const val HEX_ROW_PITCH = 1.5f
+private const val HEX_BOTTOM_PADDING = 0.15f
+
+/** Multiplicador del factor de altura cuando el dispositivo está en horizontal. */
+private const val LANDSCAPE_HEIGHT_FACTOR = 0.78f
+
 class KeyboardLayoutEngine {
 
     enum class KeyType { CHAR, SHIFT, DELETE, ENTER, SPACE, TOGGLE, SYMBOL_PAGE, EMOJI, CLIPBOARD, FUNCTIONS, FONT_PAGE, LANGUAGE }
@@ -242,11 +264,62 @@ class KeyboardLayoutEngine {
     var symbolPages: Map<String, List<String>> = emptyMap()
     var fontPages: List<List<String>> = emptyList()
 
+    companion object {
+        /** Factor de altura a partir del porcentaje de altura configurado ([heightPercent]) y la orientación. */
+        fun heightFactorFor(heightPercent: Int, isLandscape: Boolean): Float {
+            val baseFactor = 0.7f + (heightPercent / 100f) * 0.6f
+            return if (isLandscape) baseFactor * LANDSCAPE_HEIGHT_FACTOR else baseFactor
+        }
+    }
+
+    private fun hexRadiusForWidth(availableWidth: Float): Float = (availableWidth / 8.0f) / sqrt(3.0f)
+
     fun getHexR(vw: Float): Float {
         if (vw <= 0) return 0f
         val gapWidth = if (isSplitMode) vw * splitGapRatio else 0f
-        val availableWidth = vw - gapWidth
-        return (availableWidth / 8.0f) / sqrt(3.0f)
+        return hexRadiusForWidth(vw - gapWidth)
+    }
+
+    /** Altura de una cuadrícula hexagonal de radio [r] con [rows] filas completas y teclas escaladas por [scale]. */
+    private fun hexGridHeight(r: Float, rows: Float, scale: Float): Float =
+        r * heightFactor * (HEX_TOP_PADDING + 2f * scale + rows * HEX_ROW_PITCH + HEX_BOTTOM_PADDING)
+
+    /** Altura total del teclado hexagonal (4 filas completas). */
+    fun getHexTotalHeight(vw: Float): Float {
+        if (vw <= 0) return 0f
+        return hexGridHeight(getHexR(vw), 4f, keyScale)
+    }
+
+    /** Altura total del teclado hexagonal en modo numérico puro (3 filas completas). */
+    fun getNumericTotalHeight(vw: Float): Float {
+        if (vw <= 0) return 0f
+        return hexGridHeight(getNumericR(vw), 3f, keyScale)
+    }
+
+    /**
+     * Altura total del contenedor interno en modo QWERTY (todos los sub-modos comparten la misma altura).
+     * No depende de [keyScale] ni del modo dividido: solo del ancho, del factor de altura y de [QWERTY_HEIGHT_SCALE].
+     */
+    fun getQwertyTotalHeight(vw: Float): Float {
+        if (vw <= 0) return 0f
+        return hexGridHeight(hexRadiusForWidth(vw), 4f, QWERTY_REFERENCE_KEY_SCALE) * QWERTY_HEIGHT_SCALE
+    }
+
+    /** Altura total del teclado para el [layoutType] y [layoutMode] actuales; única fuente de verdad para la medición. */
+    fun getTotalHeight(vw: Float, layoutMode: LayoutMode): Float = when {
+        layoutType == "qwerty" -> getQwertyTotalHeight(vw)
+        layoutMode == LayoutMode.PURE_NUMERIC -> getNumericTotalHeight(vw)
+        else -> getHexTotalHeight(vw)
+    }
+
+    /** Geometría de filas compartida por todos los sub-modos QWERTY. */
+    private class QwertyRowMetrics(val rowHeight: Float, val keyHalfHeight: Float) {
+        fun centerY(row: Int): Float = (row + 0.5f) * rowHeight
+    }
+
+    private fun qwertyRowMetrics(vw: Float): QwertyRowMetrics {
+        val rowHeight = getQwertyTotalHeight(vw) / 4.0f
+        return QwertyRowMetrics(rowHeight, (rowHeight / 2.0f) * QWERTY_KEY_FILL * keyScale)
     }
 
     fun getNumericR(vw: Float, scale: Float = 0.85f): Float {
@@ -313,23 +386,16 @@ class KeyboardLayoutEngine {
 
     private fun buildStandardQwertyLayout(vw: Float, keys: MutableList<Key>) {
         val u = vw
-        val f = heightFactor
-        val rHex = getHexR(u)
-        val drHex = rHex * keyScale
-        val dryHex = drHex * f
-        val tpHex = rHex * 0.05f * f
-        val totalH = tpHex + 2f * dryHex + 4f * rHex * 1.5f * f + rHex * 0.15f * f
+        val rowMetrics = qwertyRowMetrics(u)
 
         val gapWidth = if (isSplitMode) u * splitGapRatio else 0f
         val availW = u - gapWidth
         val keyW = availW / 10.0f
         val dr = (keyW / 2.0f) * 0.95f * keyScale
 
-       // val qwertyRowHeight = (totalH / 4.0f) * 0.85f
-        val qwertyRowHeight = totalH / 4.0f
-        val dry = (qwertyRowHeight / 2.0f) * 0.86f * keyScale
+        val dry = rowMetrics.keyHalfHeight
 
-        fun ry(row: Int) = (row + 0.5f) * qwertyRowHeight
+        fun ry(row: Int) = rowMetrics.centerY(row)
 
         fun getRectX(c: Float): Float {
             if (gapWidth <= 0f) {
@@ -527,22 +593,16 @@ class KeyboardLayoutEngine {
 
     private fun buildStandardQwertyNumericLayout(vw: Float, keys: MutableList<Key>) {
         val u = vw
-        val f = heightFactor
-        val rHex = getHexR(u)
-        val drHex = rHex * keyScale
-        val dryHex = drHex * f
-        val tpHex = rHex * 0.05f * f
-        val totalH = tpHex + 2f * dryHex + 4f * rHex * 1.5f * f + rHex * 0.15f * f
+        val rowMetrics = qwertyRowMetrics(u)
 
         val gapWidth = if (isSplitMode) u * splitGapRatio else 0f
         val availW = u - gapWidth
         val keyW = availW / 10.0f
         val dr = (keyW / 2.0f) * 0.95f * keyScale
 
-        val qwertyRowHeight = totalH / 4.0f
-        val dry = (qwertyRowHeight / 2.0f) * 0.86f * keyScale
+        val dry = rowMetrics.keyHalfHeight
 
-        fun ry(row: Int) = (row + 0.5f) * qwertyRowHeight
+        fun ry(row: Int) = rowMetrics.centerY(row)
 
         fun getRectX(c: Float): Float {
             if (gapWidth <= 0f) {
@@ -644,22 +704,16 @@ class KeyboardLayoutEngine {
 
     private fun buildStandardQwertySymbolsLayout(vw: Float, keys: MutableList<Key>, symbolPage: String) {
         val u = vw
-        val f = heightFactor
-        val rHex = getHexR(u)
-        val drHex = rHex * keyScale
-        val dryHex = drHex * f
-        val tpHex = rHex * 0.05f * f
-        val totalH = tpHex + 2f * dryHex + 4f * rHex * 1.5f * f + rHex * 0.15f * f
+        val rowMetrics = qwertyRowMetrics(u)
 
         val gapWidth = if (isSplitMode) u * splitGapRatio else 0f
         val availW = u - gapWidth
         val keyW = availW / 10.0f
         val dr = (keyW / 2.0f) * 0.95f * keyScale
 
-        val qwertyRowHeight = totalH / 4.0f
-        val dry = (qwertyRowHeight / 2.0f) * 0.86f * keyScale
+        val dry = rowMetrics.keyHalfHeight
 
-        fun ry(row: Int) = (row + 0.5f) * qwertyRowHeight
+        fun ry(row: Int) = rowMetrics.centerY(row)
 
         fun getRectX(c: Float): Float {
             if (gapWidth <= 0f) {
@@ -767,12 +821,7 @@ class KeyboardLayoutEngine {
 
     private fun buildStandardQwertyPureNumericLayout(vw: Float, keys: MutableList<Key>) {
         val u = vw
-        val f = heightFactor
-        val rHex = getHexR(u)
-        val drHex = rHex * keyScale
-        val dryHex = drHex * f
-        val tpHex = rHex * 0.05f * f
-        val totalH = tpHex + 2f * dryHex + 4f * rHex * 1.5f * f + rHex * 0.15f * f
+        val rowMetrics = qwertyRowMetrics(u)
 
         val gapWidth = if (isSplitMode) u * splitGapRatio else 0f
         val availW = u - gapWidth
@@ -780,10 +829,9 @@ class KeyboardLayoutEngine {
         val dr = (colW / 2.0f) * keyScale
         val drHalf = (colW / 4.0f) * keyScale
 
-        val qwertyRowHeight = totalH / 4.0f
-        val dry = (qwertyRowHeight / 2.0f) * 0.94f * keyScale
+        val dry = rowMetrics.keyHalfHeight
 
-        fun ry(row: Int) = (row + 0.5f) * qwertyRowHeight
+        fun ry(row: Int) = rowMetrics.centerY(row)
 
         fun getColX(c: Float): Float {
             if (gapWidth <= 0f) {
@@ -832,22 +880,16 @@ class KeyboardLayoutEngine {
 
     private fun buildStandardQwertyFontsLayout(vw: Float, keys: MutableList<Key>, fontPage: Int, shifted: Boolean, capsLock: Boolean) {
         val u = vw
-        val f = heightFactor
-        val rHex = getHexR(u)
-        val drHex = rHex * keyScale
-        val dryHex = drHex * f
-        val tpHex = rHex * 0.05f * f
-        val totalH = tpHex + 2f * dryHex + 4f * rHex * 1.5f * f + rHex * 0.15f * f
+        val rowMetrics = qwertyRowMetrics(u)
 
         val gapWidth = if (isSplitMode) u * splitGapRatio else 0f
         val availW = u - gapWidth
         val keyW = availW / 10.0f
         val dr = (keyW / 2.0f) * 0.95f * keyScale
 
-        val qwertyRowHeight = totalH / 4.0f
-        val dry = (qwertyRowHeight / 2.0f) * 0.86f * keyScale
+        val dry = rowMetrics.keyHalfHeight
 
-        fun ry(row: Int) = (row + 0.5f) * qwertyRowHeight
+        fun ry(row: Int) = rowMetrics.centerY(row)
 
         fun getRectX(c: Float): Float {
             if (gapWidth <= 0f) {
