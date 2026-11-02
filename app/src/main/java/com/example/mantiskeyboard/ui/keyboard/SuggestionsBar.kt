@@ -52,6 +52,7 @@ import kotlinx.coroutines.flow.map
 fun SuggestionsBarSection(viewModel: KeyboardViewModel, theme: KeyboardTheme) {
     val currentView by viewModel.currentView.collectAsState()
     val suggestions by viewModel.suggestions.collectAsState()
+    val clipboardHistory by viewModel.clipboardHistory.collectAsState()
     val emojiSearchQuery by viewModel.emojiSearchQuery.collectAsState()
     val context = LocalContext.current
     val service = context as? KeyboardService
@@ -117,10 +118,25 @@ fun SuggestionsBarSection(viewModel: KeyboardViewModel, theme: KeyboardTheme) {
                             fontSize = 14.sp
                         )
                     } else if (suggestions.firstOrNull()?.startsWith("CLIPBOARD:") == true) {
-                        val clipContent = suggestions.first().removePrefix("CLIPBOARD:")
-                        ClipboardSuggestionChip(clipContent, theme) {
+                        val clipPayload = suggestions.first().removePrefix("CLIPBOARD:")
+                        val clipTimestamp = clipPayload.substringBefore("#").toLongOrNull()
+                        val clipDisplayText = if (clipTimestamp != null) clipPayload.substringAfter("#") else clipPayload
+
+                        val targetClipItem = if (clipTimestamp != null) {
+                            clipboardHistory.find { it.timestamp == clipTimestamp } ?: clipboardHistory.firstOrNull()
+                        } else {
+                            clipboardHistory.firstOrNull()
+                        }
+
+                        val itemToUse = targetClipItem ?: ClipboardItem(text = clipDisplayText)
+                        val displayContent = clipDisplayText.replace('\n', ' ').replace('\r', ' ')
+                        ClipboardSuggestionChip(
+                            clipText = displayContent,
+                            isImage = itemToUse.isImage,
+                            theme = theme
+                        ) {
                             FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                            viewModel.onClipboardItemClick(ClipboardItem(clipContent))
+                            viewModel.onClipboardItemClick(itemToUse)
                         }
                     } else if (suggestions.isNotEmpty()) {
                         val centerCandidate = suggestions.getOrNull(0) // Índice 0: Central (Principal / Autocorrección)
@@ -424,7 +440,12 @@ fun ShortcutIconCapsule(
  * Cápsula para sugerencia del portapapeles cuando el usuario no está escribiendo una palabra.
  */
 @Composable
-fun ClipboardSuggestionChip(clipText: String, theme: KeyboardTheme, onClick: () -> Unit) {
+fun ClipboardSuggestionChip(
+    clipText: String,
+    isImage: Boolean = false,
+    theme: KeyboardTheme,
+    onClick: () -> Unit
+) {
     val borderStroke = rememberKeyBorderStroke(theme)
     val baseColor = Color(theme.keyBackgroundColor)
     val bgColor = if (baseColor.alpha == 0f || baseColor == Color.Transparent) {
@@ -452,7 +473,7 @@ fun ClipboardSuggestionChip(clipText: String, theme: KeyboardTheme, onClick: () 
             horizontalArrangement = Arrangement.Center
         ) {
             Icon(
-                imageVector = Icons.AutoMirrored.Outlined.Assignment,
+                imageVector = if (isImage) Icons.Default.Image else Icons.AutoMirrored.Outlined.Assignment,
                 contentDescription = "Portapapeles",
                 tint = Color(theme.keyboardIconTint),
                 modifier = Modifier.size(16.dp)

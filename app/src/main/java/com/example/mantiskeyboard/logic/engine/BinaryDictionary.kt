@@ -114,10 +114,16 @@ class BinaryDictionary {
         if (hasMultipleChars) {
             while (true) {
                 val c = readChar(buffer) ?: break
-                sb.appendCodePoint(c)
+                if (Character.isValidCodePoint(c)) {
+                    sb.appendCodePoint(c)
+                }
             }
         } else {
-            readChar(buffer)?.let { sb.appendCodePoint(it) }
+            readChar(buffer)?.let { c ->
+                if (Character.isValidCodePoint(c)) {
+                    sb.appendCodePoint(c)
+                }
+            }
         }
         val fullWord = prefix + sb.toString()
 
@@ -224,10 +230,16 @@ class BinaryDictionary {
             if (hasMultipleChars) {
                 while (true) {
                     val c = readChar(buffer) ?: break
-                    sb.appendCodePoint(c)
+                    if (Character.isValidCodePoint(c)) {
+                        sb.appendCodePoint(c)
+                    }
                 }
             } else {
-                readChar(buffer)?.let { sb.appendCodePoint(it) }
+                readChar(buffer)?.let { c ->
+                    if (Character.isValidCodePoint(c)) {
+                        sb.appendCodePoint(c)
+                    }
+                }
             }
             val word = sb.toString()
 

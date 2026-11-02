@@ -777,7 +777,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                         title = "Guardar capturas de pantalla",
                         subtitle = "Detecta capturas de pantalla recientes y las guarda en el historial",
                         key = ThemeUtils.AUTO_COPY_SCREENSHOTS,
-                        defaultValue = false,
+                        defaultValue = true,
                         icon = Icons.Default.CameraAlt,
                         context = context,
                         onCheckedChange = { enabled ->

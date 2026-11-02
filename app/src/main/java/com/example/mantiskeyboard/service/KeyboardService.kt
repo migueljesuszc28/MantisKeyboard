@@ -88,6 +88,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -137,141 +139,345 @@ class KeyboardService : InputMethodService(),
 
     private lateinit var clipboardManager: ClipboardManager
     private var isSettingInternalClip = false
+    private var internalClipSetTimestamp: Long = 0L
+    private var lastImportedTextClipSignature: String? = null
+    private var lastImportedTextClipTimestamp: Long = 0L
+    private var lastImportedImageClipSignature: String? = null
+    private var lastImportedImageClipTimestamp: Long = 0L
+    private var inMemoryLastProcessedScreenshotUri: String? = null
+    private var checkScreenshotJob: Job? = null
+    private val screenshotLock = Mutex()
 
     private val clipboardListener = ClipboardManager.OnPrimaryClipChangedListener {
-        if (isSettingInternalClip) {
+        if (isSettingInternalClip || (System.currentTimeMillis() - internalClipSetTimestamp < 800L)) {
             isSettingInternalClip = false
             return@OnPrimaryClipChangedListener
         }
-        val clip = try { if (::clipboardManager.isInitialized) clipboardManager.primaryClip else null } catch (_: Exception) { null }
-        if ((clip != null) && (clip.itemCount > 0)) {
-            val item = clip.getItemAt(0)
-            val uri = item.uri
-            val text = item.text?.toString() ?: ""
-            val desc = clip.description
-            var mimeType = desc?.let { d ->
-                (0 until d.mimeTypeCount)
-                    .map { d.getMimeType(it) }
-                    .find { it.startsWith("image/") }
+        syncSystemClipboard(fromListener = true)
+    }
+
+    private fun resolveImageMimeType(uri: Uri, description: ClipDescription?): String? {
+        val descMime = description?.let { d ->
+            (0 until d.mimeTypeCount)
+                .map { d.getMimeType(it) }
+                .firstOrNull { it.startsWith("image/", ignoreCase = true) }
+        }
+        if (descMime != null && descMime != "image/*") {
+            return descMime.lowercase()
+        }
+
+        try {
+            val resolverType = contentResolver.getType(uri)
+            if (resolverType != null && resolverType.startsWith("image/", ignoreCase = true)) {
+                return resolverType.lowercase()
+            }
+        } catch (_: Exception) {}
+
+        val path = uri.toString().lowercase()
+        return when {
+            path.contains(".png") || path.contains("format=png") -> "image/png"
+            path.contains(".webp") || path.contains("format=webp") -> "image/webp"
+            path.contains(".gif") || path.contains("format=gif") -> "image/gif"
+            path.contains(".jpg") || path.contains(".jpeg") || path.contains("format=jpeg") -> "image/jpeg"
+            descMime != null -> "image/png"
+            path.contains("/images/") || path.contains("screenshot") || path.contains("clipboard") -> "image/png"
+            else -> null
+        }
+    }
+
+    private fun syncSystemClipboard(fromListener: Boolean = false) {
+        val clip = try {
+            if (::clipboardManager.isInitialized && clipboardManager.hasPrimaryClip()) {
+                clipboardManager.primaryClip
+            } else null
+        } catch (_: Exception) {
+            null
+        }
+
+        if (clip == null || clip.itemCount <= 0) {
+            return
+        }
+
+        val desc = clip.description
+        val clipTimestamp = desc?.timestamp ?: 0L
+        var foundUri: Uri? = null
+        var foundText = ""
+
+        for (i in 0 until clip.itemCount) {
+            val item = clip.getItemAt(i) ?: continue
+            if (foundUri == null && item.uri != null) {
+                foundUri = item.uri
+            }
+            val itemText = item.text?.toString() ?: try { item.coerceToText(this)?.toString() } catch (_: Exception) { null }
+            if (foundText.isBlank() && !itemText.isNullOrBlank()) {
+                foundText = itemText
+            }
+        }
+
+        // Evitar re-importar nuestro propio FileProvider URI
+        if (foundUri?.authority == "${packageName}.fileprovider") {
+            return
+        }
+
+        val mimeType = foundUri?.let { resolveImageMimeType(it, desc) }
+        if (foundUri != null && mimeType != null) {
+            val uriToSave = foundUri
+            val label = desc?.label?.toString().orEmpty()
+            val uriLower = uriToSave.toString().lowercase()
+            val isScreenshotClip = label.contains("screenshot", ignoreCase = true) ||
+                label.contains("captura", ignoreCase = true) ||
+                uriLower.contains("screenshot") ||
+                uriLower.contains("captura")
+            val caption = when {
+                foundText.isNotBlank() -> foundText
+                isScreenshotClip -> "Captura de pantalla"
+                else -> ""
             }
 
-            if (mimeType == null && uri != null) {
-                try {
-                    val resolverType = contentResolver.getType(uri)
-                    if (resolverType != null && resolverType.startsWith("image/")) {
-                        mimeType = resolverType
-                    }
-                } catch (_: Exception) {}
+            val signature = "${uriToSave}#$caption"
+            if (signature == lastImportedImageClipSignature && (clipTimestamp == 0L || clipTimestamp == lastImportedImageClipTimestamp)) {
+                return
             }
 
-            if (mimeType == null && uri != null) {
-                val path = uri.toString().lowercase()
-                if (path.contains("png") || path.contains("jpg") || path.contains("jpeg") || path.contains("webp") || path.contains("gif")) {
-                    mimeType = when {
-                        path.contains("png") -> "image/png"
-                        path.contains("webp") -> "image/webp"
-                        path.contains("gif") -> "image/gif"
-                        else -> "image/jpeg"
+            serviceScope.launch(Dispatchers.IO) {
+                if (isScreenshotClip) {
+                    val autoCopyScreenshots = ThemeUtils.getDataStore(this@KeyboardService)
+                        .data.first()[ThemeUtils.AUTO_COPY_SCREENSHOTS] ?: true
+                    if (!autoCopyScreenshots) return@launch
+
+                    val mediaId = try { ContentUris.parseId(uriToSave) } catch (_: Exception) { null }
+                    if (ClipboardHistoryManager.isRecentScreenshotCached(this@KeyboardService, uriToSave, mediaId)) {
+                        lastImportedImageClipSignature = signature
+                        lastImportedImageClipTimestamp = clipTimestamp
+                        return@launch
                     }
                 }
-            }
 
-            if (uri != null && mimeType != null) {
-                serviceScope.launch(Dispatchers.IO) {
-                    val cachedUri = ClipboardHistoryManager.saveImageToCache(this@KeyboardService, uri, mimeType)
-                    if (cachedUri != null) {
-                        ClipboardHistoryManager.addImageItem(this@KeyboardService, cachedUri, mimeType, text)
+                val cachedUri = ClipboardHistoryManager.saveImageToCache(this@KeyboardService, uriToSave, mimeType)
+                if (cachedUri != null) {
+                    lastImportedImageClipSignature = signature
+                    lastImportedImageClipTimestamp = clipTimestamp
+                    val mediaId = try { ContentUris.parseId(uriToSave) } catch (_: Exception) { null }
+                    val added = ClipboardHistoryManager.addImageItem(
+                        this@KeyboardService,
+                        cachedUri,
+                        mimeType,
+                        caption,
+                        sourceUri = uriToSave,
+                        mediaStoreId = mediaId
+                    )
+                    if (added) {
                         lastUsedClipboardText = null
                         refreshClipboardHistory(triggerSuggestionsUpdate = true)
                     }
                 }
-            } else if (text.isNotBlank()) {
-                serviceScope.launch(Dispatchers.IO) {
-                    ClipboardHistoryManager.addItem(this@KeyboardService, text)
-                    lastUsedClipboardText = null
-                    refreshClipboardHistory(triggerSuggestionsUpdate = true)
+            }
+        } else if (foundText.isNotBlank()) {
+            val signature = "#${foundText.trim()}"
+            if (signature == lastImportedTextClipSignature && (clipTimestamp == 0L || clipTimestamp == lastImportedTextClipTimestamp)) {
+                return
+            }
+
+            serviceScope.launch(Dispatchers.IO) {
+                val effectiveTimestamp = if (clipTimestamp > 0L) clipTimestamp else System.currentTimeMillis()
+                val currentHistory = ClipboardHistoryManager.getHistoryRaw(this@KeyboardService)
+                val topItem = currentHistory.firstOrNull()
+
+                // Si no es un evento directo de copia de usuario (sync pasivo) y el texto ya existe en historial,
+                // no lo desplazamos al índice 0 para no tapar capturas recientes.
+                val alreadyExists = currentHistory.any { !it.isImage && it.text == foundText }
+                if (!fromListener && alreadyExists) {
+                    lastImportedTextClipSignature = signature
+                    lastImportedTextClipTimestamp = clipTimestamp
+                    return@launch
                 }
-            } else {
-                lastUsedClipboardText = null
+
+                // Si hay un item superior más reciente (ej. captura) y este clip tiene timestamp más antiguo, no desplazar
+                if (topItem != null && clipTimestamp > 0L && clipTimestamp < topItem.timestamp && alreadyExists) {
+                    lastImportedTextClipSignature = signature
+                    lastImportedTextClipTimestamp = clipTimestamp
+                    return@launch
+                }
+
+                lastImportedTextClipSignature = signature
+                lastImportedTextClipTimestamp = clipTimestamp
+
+                ClipboardHistoryManager.addItem(
+                    this@KeyboardService,
+                    foundText,
+                    timestamp = effectiveTimestamp,
+                    fromUserCopy = fromListener
+                )
+
+                if (fromListener || foundText.trim() != lastUsedClipboardText?.trim()) {
+                    lastUsedClipboardText = null
+                }
                 refreshClipboardHistory(triggerSuggestionsUpdate = true)
             }
-        } else {
-            lastUsedClipboardText = null
-            refreshClipboardHistory(triggerSuggestionsUpdate = true)
         }
     }
 
     private var screenshotObserver: ContentObserver? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
-    private fun registerScreenshotObserver() {
-        if (screenshotObserver != null) return
-        val handler = Handler(Looper.getMainLooper())
-        screenshotObserver = object : ContentObserver(handler) {
-            private var lastProcessedUriString: String? = null
-
-            override fun onChange(selfChange: Boolean, uri: Uri?) {
-                super.onChange(selfChange, uri)
-                checkLatestScreenshot()
+    private var lastProcessedScreenshotUri: String?
+        get() {
+            if (inMemoryLastProcessedScreenshotUri != null) return inMemoryLastProcessedScreenshotUri
+            return try {
+                val prefs = getSharedPreferences("mantis_keyboard_prefs", MODE_PRIVATE)
+                val stored = prefs.getString("last_processed_screenshot_uri", null)
+                inMemoryLastProcessedScreenshotUri = stored
+                stored
+            } catch (_: Exception) {
+                null
             }
+        }
+        set(value) {
+            inMemoryLastProcessedScreenshotUri = value
+            try {
+                val prefs = getSharedPreferences("mantis_keyboard_prefs", MODE_PRIVATE)
+                prefs.edit {
+                    if (value == null) {
+                        remove("last_processed_screenshot_uri")
+                    } else {
+                        putString("last_processed_screenshot_uri", value)
+                    }
+                }
+            } catch (_: Exception) {}
+        }
 
-            private fun checkLatestScreenshot() {
-                if (!hasMediaPermission(this@KeyboardService)) return
+    fun scheduleScreenshotCheck(delayMs: Long = 300L, retryCount: Int = 0) {
+        checkScreenshotJob?.cancel()
+        checkScreenshotJob = serviceScope.launch(Dispatchers.IO) {
+            if (delayMs > 0) {
+                delay(delayMs.milliseconds)
+            }
+            if (!isActive) return@launch
+            checkLatestScreenshot(retryCount)
+        }
+    }
 
-                serviceScope.launch(Dispatchers.IO) {
-                    try {
-                        val enabled = ThemeUtils.getDataStore(this@KeyboardService).data.first()[ThemeUtils.AUTO_COPY_SCREENSHOTS] ?: true
-                        if (!enabled) return@launch
+    private suspend fun checkLatestScreenshot(retryCount: Int = 0) {
+        if (!hasMediaPermission(this@KeyboardService)) return
 
-                        val projection = arrayOf(
-                            MediaStore.Images.Media._ID,
-                            MediaStore.Images.Media.DISPLAY_NAME,
-                            MediaStore.Images.Media.DATE_ADDED,
-                            MediaStore.Images.Media.MIME_TYPE
-                        )
-                        val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
+        screenshotLock.withLock {
+            try {
+                val enabled = ThemeUtils.getDataStore(this@KeyboardService).data.first()[ThemeUtils.AUTO_COPY_SCREENSHOTS] ?: true
+                if (!enabled) return
 
-                        contentResolver.query(
-                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                            projection,
-                            null,
-                            null,
-                            sortOrder
-                        )?.use { cursor ->
-                            if (cursor.moveToFirst()) {
-                                val idColumn = cursor.getColumnIndex(MediaStore.Images.Media._ID)
-                                val nameColumn = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME)
-                                val dateColumn = cursor.getColumnIndex(MediaStore.Images.Media.DATE_ADDED)
-                                val mimeColumn = cursor.getColumnIndex(MediaStore.Images.Media.MIME_TYPE)
+                val projection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    arrayOf(
+                        MediaStore.Images.Media._ID,
+                        MediaStore.Images.Media.DISPLAY_NAME,
+                        MediaStore.Images.Media.DATE_ADDED,
+                        MediaStore.Images.Media.DATE_MODIFIED,
+                        MediaStore.Images.Media.MIME_TYPE,
+                        MediaStore.Images.Media.RELATIVE_PATH,
+                        MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
+                        MediaStore.Images.Media.IS_PENDING
+                    )
+                } else {
+                    arrayOf(
+                        MediaStore.Images.Media._ID,
+                        MediaStore.Images.Media.DISPLAY_NAME,
+                        MediaStore.Images.Media.DATE_ADDED,
+                        MediaStore.Images.Media.DATE_MODIFIED,
+                        MediaStore.Images.Media.MIME_TYPE
+                    )
+                }
+                val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
 
-                                if (idColumn != -1) {
-                                    val id = cursor.getLong(idColumn)
-                                    val name = if (nameColumn != -1) cursor.getString(nameColumn) ?: "" else ""
-                                    val dateAdded = if (dateColumn != -1) cursor.getLong(dateColumn) else 0L
-                                    val mimeType = if (mimeColumn != -1) cursor.getString(mimeColumn) ?: "image/png" else "image/png"
+                contentResolver.query(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    projection,
+                    null,
+                    null,
+                    sortOrder
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idColumn = cursor.getColumnIndex(MediaStore.Images.Media._ID)
+                        val nameColumn = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME)
+                        val dateColumn = cursor.getColumnIndex(MediaStore.Images.Media.DATE_ADDED)
+                        val dateModColumn = cursor.getColumnIndex(MediaStore.Images.Media.DATE_MODIFIED)
+                        val mimeColumn = cursor.getColumnIndex(MediaStore.Images.Media.MIME_TYPE)
+                        val relPathColumn = cursor.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
+                        val bucketColumn = cursor.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+                        val pendingColumn = cursor.getColumnIndex(MediaStore.Images.Media.IS_PENDING)
 
-                                    val currentTimeSeconds = System.currentTimeMillis() / 1000
-                                    val isRecent = (currentTimeSeconds - dateAdded) < 15
-                                    val isScreenshot = name.contains("screenshot", ignoreCase = true) ||
-                                                       name.contains("captura", ignoreCase = true) ||
-                                                       name.contains("screen", ignoreCase = true)
+                        if (idColumn != -1) {
+                            val id = cursor.getLong(idColumn)
+                            val name = if (nameColumn != -1) cursor.getString(nameColumn) ?: "" else ""
+                            val rawDateAdded = if (dateColumn != -1) cursor.getLong(dateColumn) else 0L
+                            val rawDateMod = if (dateModColumn != -1) cursor.getLong(dateModColumn) else 0L
+                            val mimeType = if (mimeColumn != -1) cursor.getString(mimeColumn) ?: "image/png" else "image/png"
+                            val relPath = if (relPathColumn != -1) cursor.getString(relPathColumn) ?: "" else ""
+                            val bucket = if (bucketColumn != -1) cursor.getString(bucketColumn) ?: "" else ""
+                            val isPending = if (pendingColumn != -1) cursor.getInt(pendingColumn) else 0
 
-                                    val contentUri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+                            val dateAddedSec = if (rawDateAdded > 10_000_000_000L) rawDateAdded / 1000L else rawDateAdded
+                            val dateModSec = if (rawDateMod > 10_000_000_000L) rawDateMod / 1000L else rawDateMod
+                            val effectiveDateSec = maxOf(dateAddedSec, dateModSec)
+                            val currentTimeSeconds = System.currentTimeMillis() / 1000L
+                            val isRecent = (currentTimeSeconds - effectiveDateSec) in -30L..300L
 
-                                    if (isRecent && isScreenshot && contentUri.toString() != lastProcessedUriString) {
-                                        lastProcessedUriString = contentUri.toString()
-                                        val cachedUri = ClipboardHistoryManager.saveImageToCache(this@KeyboardService, contentUri, mimeType)
-                                        if (cachedUri != null) {
-                                            ClipboardHistoryManager.addImageItem(this@KeyboardService, cachedUri, mimeType, "Captura de pantalla")
-                                            refreshClipboardHistory(triggerSuggestionsUpdate = true)
-                                        }
+                            val combinedMeta = "$name $relPath $bucket"
+                            val isScreenshot = combinedMeta.contains("screenshot", ignoreCase = true) ||
+                                combinedMeta.contains("captura", ignoreCase = true) ||
+                                combinedMeta.contains("screen_shot", ignoreCase = true) ||
+                                combinedMeta.contains("screen", ignoreCase = true)
+
+                            val contentUri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+                            val screenshotKey = id.toString()
+
+                            if (isRecent && isScreenshot && screenshotKey != lastProcessedScreenshotUri) {
+                                if (isPending == 1) {
+                                    if (retryCount < 5) {
+                                        scheduleScreenshotCheck(delayMs = 400L, retryCount = retryCount + 1)
                                     }
+                                    return
+                                }
+
+                                if (ClipboardHistoryManager.isRecentScreenshotCached(this@KeyboardService, contentUri, id)) {
+                                    lastProcessedScreenshotUri = screenshotKey
+                                    return
+                                }
+
+                                val cachedUri = ClipboardHistoryManager.saveImageToCache(this@KeyboardService, contentUri, mimeType)
+                                if (cachedUri != null) {
+                                    lastProcessedScreenshotUri = screenshotKey
+                                    lastImportedImageClipSignature = "${contentUri}#Captura de pantalla"
+                                    lastImportedImageClipTimestamp = System.currentTimeMillis()
+                                    val added = ClipboardHistoryManager.addImageItem(
+                                        this@KeyboardService,
+                                        cachedUri,
+                                        mimeType,
+                                        "Captura de pantalla",
+                                        sourceUri = contentUri,
+                                        mediaStoreId = id
+                                    )
+                                    if (added) {
+                                        lastUsedClipboardText = null
+                                        refreshClipboardHistory(triggerSuggestionsUpdate = true)
+                                    }
+                                } else if (retryCount < 4) {
+                                    scheduleScreenshotCheck(delayMs = 500L, retryCount = retryCount + 1)
                                 }
                             }
                         }
-                    } catch (e: Exception) {
-                        e.printStackTrace()
                     }
                 }
+            } catch (e: Exception) {
+                android.util.Log.e("KeyboardService", "Error checking latest screenshot", e)
+            }
+        }
+    }
+
+    private fun registerScreenshotObserver() {
+        if (screenshotObserver != null) return
+        screenshotObserver = object : ContentObserver(mainHandler) {
+            override fun onChange(selfChange: Boolean, uri: Uri?) {
+                super.onChange(selfChange, uri)
+                scheduleScreenshotCheck(delayMs = 300L)
             }
         }
 
@@ -282,11 +488,12 @@ class KeyboardService : InputMethodService(),
                 screenshotObserver!!
             )
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.e("KeyboardService", "Error registering screenshot observer", e)
         }
     }
 
     private fun unregisterScreenshotObserver() {
+        checkScreenshotJob?.cancel()
         screenshotObserver?.let {
             try {
                 contentResolver.unregisterContentObserver(it)
@@ -572,7 +779,10 @@ class KeyboardService : InputMethodService(),
                     }.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
                     startActivity(intent)
                 }
-                KeyboardViewModel.Action.RefreshClipboard -> refreshClipboardHistory()
+                KeyboardViewModel.Action.RefreshClipboard -> {
+                    syncSystemClipboard(fromListener = false)
+                    refreshClipboardHistory(triggerSuggestionsUpdate = false)
+                }
                 KeyboardViewModel.Action.SwitchToNextLanguage -> switchToNextLanguage()
                 KeyboardViewModel.Action.ShowLanguagePicker -> showLanguagePicker()
                 is KeyboardViewModel.Action.ToggleFloatingMode -> {
@@ -748,8 +958,10 @@ class KeyboardService : InputMethodService(),
 
         mLifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
         mLifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        syncSystemClipboard(fromListener = false)
+        scheduleScreenshotCheck(delayMs = 0L)
         updateShiftState()
-        updateSuggestions()
+        updateSuggestions(force = true)
 
         val isFloating = viewModel.isFloatingMode.value
         updateImeWindowForFloatingMode(isFloating)
@@ -887,6 +1099,8 @@ class KeyboardService : InputMethodService(),
             mKeyboardView?.layoutMode = KeyboardLayoutEngine.LayoutMode.ALPHA
         }
         
+        syncSystemClipboard(fromListener = false)
+        scheduleScreenshotCheck(delayMs = 0L)
         updateShiftState()
 
         if (CredentialsManager.isKeyboardUnlocked.value) {
@@ -917,7 +1131,10 @@ class KeyboardService : InputMethodService(),
     private var lastProcessedTextBefore: String? = null
     private var updateSuggestionsJob: Job? = null
 
-    fun updateSuggestions() {
+    fun updateSuggestions(force: Boolean = false) {
+        if (force) {
+            lastProcessedTextBefore = null
+        }
         updateSuggestionsJob?.cancel()
         updateSuggestionsJob = serviceScope.launch(Dispatchers.Default) {
             delay(15.milliseconds)
@@ -932,20 +1149,29 @@ class KeyboardService : InputMethodService(),
             val isShifted = mKeyboardView?.shifted == true
             val shouldCapitalize = (capsMode != 0) || isShifted
 
-            if (textBefore == lastProcessedTextBefore) return@launch
+            if (!force && textBefore == lastProcessedTextBefore) return@launch
             lastProcessedTextBefore = textBefore
 
             val history = viewModel.clipboardHistory.value
             val topHistoryItem = history.firstOrNull()
-            val topHistoryText = topHistoryItem?.text?.trim()
+            val topClipIdentifier = when {
+                topHistoryItem == null -> null
+                topHistoryItem.isImage -> topHistoryItem.imageUri
+                else -> topHistoryItem.text.trim().takeIf { it.isNotEmpty() }
+            }
             val now = System.currentTimeMillis()
             val isRecentClip = topHistoryItem != null && (now - topHistoryItem.timestamp) < CLIPBOARD_SUGGESTION_MAX_AGE_MS
 
-            val clipToSuggest = if (!topHistoryText.isNullOrEmpty() &&
+            val clipToSuggest = if (topHistoryItem != null &&
+                !topClipIdentifier.isNullOrEmpty() &&
                 isRecentClip &&
-                topHistoryText != lastUsedClipboardText?.trim()
+                topClipIdentifier != lastUsedClipboardText?.trim()
             ) {
-                topHistoryText
+                if (topHistoryItem.isImage) {
+                    topHistoryItem.text.trim().ifEmpty { "Captura de pantalla" }
+                } else {
+                    topHistoryItem.text.trim()
+                }
             } else null
 
             val rawTokens = textBefore.trim().split(" ", "\n", "\t").filter { it.isNotEmpty() }
@@ -1015,8 +1241,13 @@ class KeyboardService : InputMethodService(),
                     spellCheckerManager.fetchSuggestions(cleanLastWord)
                 }
             } else {
-                if (clipToSuggest != null) {
-                    localSuggestions.add("CLIPBOARD:$clipToSuggest")
+                if (clipToSuggest != null && topHistoryItem != null) {
+                    val displayLabel = if (topHistoryItem.isImage) {
+                        topHistoryItem.text.trim().ifEmpty { "Imagen copiada" }
+                    } else {
+                        topHistoryItem.text.trim()
+                    }
+                    localSuggestions.add("CLIPBOARD:${topHistoryItem.timestamp}#$displayLabel")
                 } else {
                     val nextWordPredictions = predictionEngine.getSuggestions("", previousWord = prev1, prev2 = prev2, limit = 3).map { it.text }.distinct()
                     localSuggestions.addAll(nextWordPredictions.take(3))
@@ -1202,11 +1433,18 @@ class KeyboardService : InputMethodService(),
         if (item.isImage) {
             commitImageContent(item)
         } else {
-            val latestClip = viewModel.clipboardHistory.value.firstOrNull()?.text ?: ""
-            if (item.text.trim() == latestClip.trim()) {
-                lastUsedClipboardText = latestClip
+            val itemIdentifier = if (item.isImage) item.imageUri else item.text.trim()
+            lastUsedClipboardText = itemIdentifier
+            val ic = currentInputConnection
+            if (ic != null) {
+                ic.beginBatchEdit()
+                ic.commitText(item.text, 1)
+                ic.endBatchEdit()
+                currentWordTouchPoints.clear()
+                updateShiftState()
+                lastProcessedTextBefore = null
+                updateSuggestions()
             }
-            handleChar(item.text)
         }
     }
 
@@ -1220,32 +1458,41 @@ class KeyboardService : InputMethodService(),
             val imageUri = imageUriString.toUri()
             val editorMimeTypes = EditorInfoCompat.getContentMimeTypes(info)
             val isSupported = editorMimeTypes.any { editorMime ->
-                ClipDescription.compareMimeTypes(editorMime, mimeType) || editorMime == "*/*"
+                ClipDescription.compareMimeTypes(mimeType, editorMime) ||
+                    ClipDescription.compareMimeTypes(editorMime, mimeType) ||
+                    editorMime == "*/*" ||
+                    editorMime.equals("image/*", ignoreCase = true)
             }
 
-            if (isSupported) {
-                val inputContentInfo = InputContentInfoCompat(
-                    imageUri,
-                    ClipDescription("Clipboard Image", arrayOf(mimeType)),
-                    null
-                )
-                
-                val flags = InputConnectionCompat.INPUT_CONTENT_GRANT_READ_URI_PERMISSION
-                
+            if (!info.packageName.isNullOrBlank()) {
+                try {
+                    grantUriPermission(info.packageName, imageUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (_: Exception) {}
+            }
+
+            val inputContentInfo = InputContentInfoCompat(
+                imageUri,
+                ClipDescription(item.text.ifBlank { "Clipboard Image" }, arrayOf(mimeType)),
+                null
+            )
+            val flags = InputConnectionCompat.INPUT_CONTENT_GRANT_READ_URI_PERMISSION
+
+            if (isSupported || editorMimeTypes.isEmpty()) {
                 val committed = InputConnectionCompat.commitContent(ic, info, inputContentInfo, flags, null)
                 if (committed) {
-                    val latestClip = viewModel.clipboardHistory.value.firstOrNull()?.imageUri ?: ""
-                    if (item.imageUri == latestClip) {
-                        lastUsedClipboardText = latestClip
-                    }
+                    lastUsedClipboardText = item.imageUri
+                    updateSuggestions(force = true)
                     return
                 }
             }
 
             val clipData = ClipData.newUri(contentResolver, "Clipboard Image", imageUri)
             isSettingInternalClip = true
+            internalClipSetTimestamp = System.currentTimeMillis()
             @Suppress("UsePropertyAccessSyntax")
             clipboardManager.setPrimaryClip(clipData)
+            lastUsedClipboardText = item.imageUri
+            updateSuggestions(force = true)
             Toast.makeText(this, "Imagen copiada al portapapeles. Usa Pegar.", Toast.LENGTH_SHORT).show()
         } catch (e: Exception) {
             e.printStackTrace()
@@ -1297,6 +1544,7 @@ class KeyboardService : InputMethodService(),
 
             if (textMatches || uriMatches) {
                 isSettingInternalClip = true
+                internalClipSetTimestamp = System.currentTimeMillis()
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     clipboardManager.clearPrimaryClip()
                 } else {
@@ -1313,6 +1561,10 @@ class KeyboardService : InputMethodService(),
         serviceScope.launch(Dispatchers.IO) {
             clearSystemClipboardIfMatches(item)
             ClipboardHistoryManager.deleteItem(this@KeyboardService, item)
+            val itemIdentifier = item.imageUri ?: item.text.trim()
+            if (lastUsedClipboardText == itemIdentifier) {
+                lastUsedClipboardText = null
+            }
             refreshClipboardHistory(triggerSuggestionsUpdate = true)
         }
     }
@@ -1324,8 +1576,7 @@ class KeyboardService : InputMethodService(),
             withContext(Dispatchers.Main) {
                 viewModel.updateClipboardHistory(history)
                 if (triggerSuggestionsUpdate) {
-                    lastProcessedTextBefore = null
-                    updateSuggestions()
+                    updateSuggestions(force = true)
                 }
             }
         }

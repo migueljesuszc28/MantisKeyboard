@@ -30,6 +30,11 @@ import kotlin.math.min
 
 class KeyboardRenderer(private val context: Context) {
 
+    companion object {
+        /** Opacidad atenuada (~53%) para el carácter/icono al presionar una tecla sin animación de rebote (estilo Gboard). */
+        const val PRESSED_FLAT_CONTENT_ALPHA = 135
+    }
+
     // Paints
     val pFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     val pSpec = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -270,6 +275,7 @@ class KeyboardRenderer(private val context: Context) {
     var language: String = "es"
     var layoutMode: KeyboardLayoutEngine.LayoutMode = KeyboardLayoutEngine.LayoutMode.ALPHA
     var showLongPressIndicators: Boolean = true
+    var keyBounceEnabled: Boolean = true
 
     fun drawSingleKey(
         canvas: Canvas,
@@ -292,6 +298,8 @@ class KeyboardRenderer(private val context: Context) {
             KeyboardLayoutEngine.KeyType.LANGUAGE, KeyboardLayoutEngine.KeyType.DELETE
         ) || (layoutMode == KeyboardLayoutEngine.LayoutMode.PURE_NUMERIC && key.type == KeyboardLayoutEngine.KeyType.CHAR && (key.value.isEmpty() || !key.value.first().isDigit()))
 
+        val isFlatTransparentPress = pressed && !keyBounceEnabled
+
         val fill = when {
             pressed -> { pPress.color = colorPress; pPress }
             key.type == KeyboardLayoutEngine.KeyType.SHIFT && (shifted || capsLock) -> { pFill.color = colorShiftActive; pFill }
@@ -300,17 +308,23 @@ class KeyboardRenderer(private val context: Context) {
             isSpecialKey -> { pSpec.color = colorSpec; pSpec }
             else -> { pFill.color = colorFill; pFill }
         }
-        activeBgColor = fill.color
+        activeBgColor = if (isFlatTransparentPress) {
+            if (themeObj.backgroundColor != Color.TRANSPARENT) themeObj.backgroundColor else colorFill
+        } else {
+            fill.color
+        }
         val targetAlpha = (themeObj.keysOpacity * 255).toInt().coerceIn(0, 255)
         fill.alpha = if (pressed) 255 else targetAlpha
 
-        canvas.drawPath(key.path, fill)
+        if (!isFlatTransparentPress) {
+            canvas.drawPath(key.path, fill)
 
-        if (strokeWidth > 0) {
-            val oldWidth = pStroke.strokeWidth
-            pStroke.strokeWidth = strokeWidth / appliedScale
-            canvas.drawPath(key.strokePath, pStroke)
-            pStroke.strokeWidth = oldWidth
+            if (strokeWidth > 0) {
+                val oldWidth = pStroke.strokeWidth
+                pStroke.strokeWidth = strokeWidth / appliedScale
+                canvas.drawPath(key.strokePath, pStroke)
+                pStroke.strokeWidth = oldWidth
+            }
         }
 
         if (key.isHalfLeft || key.isHalfRight) return
@@ -432,6 +446,8 @@ class KeyboardRenderer(private val context: Context) {
             colorText
         }
 
+        val contentAlpha = if (isFlatTransparentPress) PRESSED_FLAT_CONTENT_ALPHA else 255
+
         if (dr != null) {
             val s = if (key.isRectangular) {
                 (min(key.rx * 1.45f, key.ry * 1.15f)).toInt()
@@ -440,18 +456,21 @@ class KeyboardRenderer(private val context: Context) {
             }
             dr.setBounds((drawCx - s / 2).toInt(), (key.cy - s / 2).toInt(), (drawCx + s / 2).toInt(), (key.cy + s / 2).toInt())
             val tint = when {
+                isFlatTransparentPress -> textColorCalculated
                 individualColor != null -> if (isLightBg) Color.BLACK else Color.WHITE
                 key.type == KeyboardLayoutEngine.KeyType.SHIFT && (shifted || capsLock) -> if (isLightBg) Color.BLACK else Color.WHITE
                 isLightBg -> Color.BLACK
                 key.type in listOf(KeyboardLayoutEngine.KeyType.EMOJI, KeyboardLayoutEngine.KeyType.FUNCTIONS, KeyboardLayoutEngine.KeyType.LANGUAGE) -> colorIcon
                 else -> textColorCalculated
             }
-            dr.mutate().setTint(tint)
-            dr.alpha = 255
-            dr.draw(canvas)
+            val mutated = dr.mutate()
+            mutated.setTint(tint)
+            mutated.alpha = contentAlpha
+            mutated.draw(canvas)
+            mutated.alpha = 255
         } else {
             pText.color = textColorCalculated
-            pText.alpha = 255
+            pText.alpha = contentAlpha
             var drawLabel = customLabel ?: label
             if (customLabel == null && themeObj.id == "default" && (key.type == KeyboardLayoutEngine.KeyType.ENTER && layoutMode != KeyboardLayoutEngine.LayoutMode.PURE_NUMERIC)) {
                 drawLabel = ""
@@ -462,7 +481,7 @@ class KeyboardRenderer(private val context: Context) {
                 val dx = if (key.isRectangular) drawCx + key.rx * 0.58f else key.cx + key.rx * 0.42f
                 val dy = if (key.isRectangular) key.cy - key.ry * 0.58f else key.cy - key.ry * 0.50f
                 pPopupBg.color = pText.color
-                pPopupBg.alpha = 150
+                pPopupBg.alpha = (150 * contentAlpha) / 255
                 canvas.drawCircle(dx, dy, dotR, pPopupBg)
                 pPopupBg.alpha = 255
             }

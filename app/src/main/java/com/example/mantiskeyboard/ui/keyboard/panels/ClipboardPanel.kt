@@ -161,6 +161,12 @@ fun ClipboardPanel(
                         )
                     }
                 } else {
+                    val sortedHistory = remember(history) {
+                        history.sortedWith(
+                            compareByDescending<ClipboardItem> { it.isPinned }
+                                .thenByDescending { it.timestamp }
+                        )
+                    }
                     LazyVerticalStaggeredGrid(
                         columns = StaggeredGridCells.Fixed(2),
                         modifier = Modifier.fillMaxSize(),
@@ -173,7 +179,7 @@ fun ClipboardPanel(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalItemSpacing = 8.dp
                     ) {
-                        items(history, key = { "${it.timestamp}_${it.text.hashCode()}" }) { item ->
+                        items(sortedHistory, key = { "${it.timestamp}_${it.imageUri.orEmpty()}_${it.text.hashCode()}" }) { item ->
                             val cardInteractionSource = remember { MutableInteractionSource() }
                             val cardShape = rememberMorphingShape(
                                 interactionSource = cardInteractionSource,
