@@ -305,7 +305,7 @@ class KeyboardLayoutEngine {
         return hexGridHeight(hexRadiusForWidth(vw), 4f, QWERTY_REFERENCE_KEY_SCALE) * QWERTY_HEIGHT_SCALE
     }
 
-    /** Altura total del teclado para el [layoutType] y [layoutMode] actuales; única fuente de verdad para la medición. */
+    /** Altura total del teclado para él [layoutType] y [layoutMode] actuales; única fuente de verdad para la medición. */
     fun getTotalHeight(vw: Float, layoutMode: LayoutMode): Float = when {
         layoutType == "qwerty" -> getQwertyTotalHeight(vw)
         layoutMode == LayoutMode.PURE_NUMERIC -> getNumericTotalHeight(vw)
