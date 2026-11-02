@@ -186,7 +186,7 @@ class BinaryDictionary {
         stripAccentsFn: (String) -> String
     ): List<Pair<String, Double>> {
         val cleanPrev = previousWord.trim().lowercase()
-        if (cleanPrev.length < 2) return emptyList()
+        if (cleanPrev.isEmpty()) return emptyList()
 
         val results = mutableListOf<Pair<String, Double>>()
 
@@ -195,7 +195,7 @@ class BinaryDictionary {
             dup.position(langBuf.headerSize)
             val langWeight = if (langBuf.isPrimary) 1.0 else 0.95
 
-            val bigrams = findBigramsInBinary(dup, cleanPrev, langWeight, stripAccentsFn)
+            val bigrams = findBigramsInBinary(dup, langBuf.headerSize, cleanPrev, langWeight, stripAccentsFn)
             results.addAll(bigrams)
         }
 
@@ -210,6 +210,7 @@ class BinaryDictionary {
 
     private fun findBigramsInBinary(
         buffer: ByteBuffer,
+        rootHeaderSize: Int,
         targetWord: String,
         langWeight: Double,
         stripAccentsFn: (String) -> String
@@ -302,9 +303,8 @@ class BinaryDictionary {
 
                 for ((targetAddr, bFreq) in bigramEntries) {
                     if (targetAddr in 0 until buffer.limit()) {
-                        val dup = buffer.duplicate().order(ByteOrder.BIG_ENDIAN)
-                        dup.position(buffer.position())
                         val rootBuf = buffer.duplicate().order(ByteOrder.BIG_ENDIAN)
+                        rootBuf.position(rootHeaderSize)
                         val targetWordResolved = resolveWordAtAddress(rootBuf, targetAddr)
                         if (targetWordResolved != null) {
                             val score = (bFreq / 255.0) * langWeight
@@ -332,7 +332,7 @@ class BinaryDictionary {
             if (childrenAddr != null && targetWord.startsWith(word.lowercase())) {
                 val savedPos = buffer.position()
                 buffer.position(addressBase + childrenAddr)
-                results.addAll(findBigramsInBinary(buffer, targetWord, langWeight, stripAccentsFn))
+                results.addAll(findBigramsInBinary(buffer, rootHeaderSize, targetWord, langWeight, stripAccentsFn))
                 buffer.position(savedPos)
             }
         }

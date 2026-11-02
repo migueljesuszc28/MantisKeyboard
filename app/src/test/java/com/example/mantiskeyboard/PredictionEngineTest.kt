@@ -122,4 +122,195 @@ class PredictionEngineTest {
         val bigrams = predictionEngine.getBinaryBigramPredictions("de", limit = 5)
         assertNotNull("La lista de predicciones de bigramas no debe ser nula", bigrams)
     }
+
+    @Test
+    fun testNextWordPredictionAfterSpaceDoesNotShutOff() {
+        val nextWordsHola = predictionEngine.getSuggestions("", previousWord = "hola", limit = 3)
+        assertTrue("El motor de predicción no debe apagarse tras presionar espacio", nextWordsHola.isNotEmpty())
+        assertTrue("Las predicciones deben marcarse como isNextWord", nextWordsHola.first().isNextWord)
+
+        val nextWordsBuenos = predictionEngine.getSuggestions("", previousWord = "buenos", limit = 3)
+        assertTrue("Debe predecir la siguiente palabra para 'buenos'", nextWordsBuenos.isNotEmpty())
+        assertEquals("días", nextWordsBuenos.first().text.lowercase())
+    }
+
+    @Test
+    fun testNextWordPredictionForArbitraryWordReturnsFallbackWords() {
+        // Para cualquier palabra incluso no aprendida previamente, no debe devolver lista vacía estilo Gboard
+        val nextWordsArbitrary = predictionEngine.getSuggestions("", previousWord = "computadora", limit = 3)
+        assertTrue("Debe proveer sugerencias de fallback de alta frecuencia", nextWordsArbitrary.isNotEmpty())
+        assertEquals("Debe rellenar las 3 posiciones solicitadas", 3, nextWordsArbitrary.size)
+    }
+
+    @Test
+    fun testEmptyPrefixWithoutPreviousWordReturnsEmpty() {
+        val emptyResult = predictionEngine.getSuggestions("", previousWord = null, limit = 3)
+        assertTrue("Cuando no hay palabra previa ni prefijo (caja vacía), las sugerencias deben estar vacías para mostrar atajos", emptyResult.isEmpty())
+    }
+
+    @Test
+    fun testTouchCalibrationRegistration() {
+        val keyCenters = mapOf(
+            'h' to PointF(100f, 100f),
+            'o' to PointF(200f, 100f),
+            'l' to PointF(300f, 100f),
+            'a' to PointF(400f, 100f)
+        )
+        predictionEngine.updateKeyCenters(keyCenters)
+
+        val touchPoints = listOf(
+            TouchPoint('h', 105f, 102f),
+            TouchPoint('o', 205f, 103f),
+            TouchPoint('l', 304f, 102f),
+            TouchPoint('a', 406f, 103f)
+        )
+        predictionEngine.registerConfirmedWordTouch(touchPoints, "hola")
+        // La calibración debe haberse actualizado sin excepciones
+        val suggestions = predictionEngine.getSuggestions("hola", touchPoints = touchPoints, limit = 3)
+        assertTrue("Debe obtener sugerencias usando la calibración aprendida", suggestions.isNotEmpty())
+    }
+
+    @Test
+    fun testUnconditionalAccentsAndInitialAccentWords() {
+        // Palabras con tilde en la primera letra o intermedia donde la forma sin tilde NO existe
+        val corrArbol = predictionEngine.getAutocorrection("arbol")
+        assertEquals("árbol", corrArbol?.text?.lowercase())
+
+        val corrFacil = predictionEngine.getAutocorrection("facil")
+        assertEquals("fácil", corrFacil?.text?.lowercase())
+
+        val corrTelefono = predictionEngine.getAutocorrection("telefono")
+        assertEquals("teléfono", corrTelefono?.text?.lowercase())
+
+        // También deben aparecer como primera sugerencia en la barra mientras se escribe
+        val suggArbol = predictionEngine.getSuggestions("arbol", limit = 3)
+        assertTrue(suggArbol.isNotEmpty())
+        assertEquals("árbol", suggArbol.first().text.lowercase())
+    }
+
+    @Test
+    fun testContextualDiacriticsEstaVsEsta() {
+        // "en esta" -> demostrativo (sin tilde)
+        val corrEnEsta = predictionEngine.getAutocorrection("esta", previousWord = "en")
+        assertNull("En 'en esta' no debe autocorregir a 'está'", corrEnEsta)
+        val suggEnEsta = predictionEngine.getSuggestions("esta", previousWord = "en", limit = 3)
+        assertEquals("esta", suggEnEsta.first().text.lowercase())
+
+        // "ya está" -> verbo (con tilde)
+        val corrYaEsta = predictionEngine.getAutocorrection("esta", previousWord = "ya")
+        assertNotNull("En 'ya esta' debe autocorregir a 'está'", corrYaEsta)
+        assertEquals("está", corrYaEsta?.text?.lowercase())
+        val suggYaEsta = predictionEngine.getSuggestions("esta", previousWord = "ya", limit = 3)
+        assertEquals("está", suggYaEsta.first().text.lowercase())
+    }
+
+    @Test
+    fun testContextualDiacriticsMonosyllables() {
+        // "para mí" vs "mi casa"
+        val corrParaMi = predictionEngine.getAutocorrection("mi", previousWord = "para")
+        assertEquals("mí", corrParaMi?.text?.lowercase())
+        val corrEnMi = predictionEngine.getAutocorrection("mi", previousWord = "en")
+        assertNull("En 'en mi' (ej. 'en mi casa') no debe forzar 'mí'", corrEnMi)
+
+        // "no sé" vs "se fue"
+        val corrNoSe = predictionEngine.getAutocorrection("se", previousWord = "no")
+        assertEquals("sé", corrNoSe?.text?.lowercase())
+        val corrQueSe = predictionEngine.getAutocorrection("se", previousWord = "que")
+        assertNull("En 'que se' no debe forzar 'sé'", corrQueSe)
+
+        // "dijo que" vs "dime qué"
+        val corrDijoQue = predictionEngine.getAutocorrection("que", previousWord = "dijo")
+        assertNull("En 'dijo que' no debe poner tilde a 'que'", corrDijoQue)
+        val corrDimeQue = predictionEngine.getAutocorrection("que", previousWord = "dime")
+        assertEquals("qué", corrDimeQue?.text?.lowercase())
+    }
+
+    @Test
+    fun testContextualHomographsPasoAndHablo() {
+        // "el paso" -> sustantivo sin tilde
+        val corrElPaso = predictionEngine.getAutocorrection("paso", previousWord = "el")
+        assertNull("En 'el paso' no debe corregir a 'pasó'", corrElPaso)
+        val suggElPaso = predictionEngine.getSuggestions("paso", previousWord = "el", limit = 3)
+        assertEquals("paso", suggElPaso.first().text.lowercase())
+
+        // "qué pasó" -> verbo pasado con tilde
+        val corrQuePaso = predictionEngine.getAutocorrection("paso", previousWord = "qué")
+        assertEquals("pasó", corrQuePaso?.text?.lowercase())
+
+        // "yo hablo" -> presente sin tilde
+        val corrYoHablo = predictionEngine.getAutocorrection("hablo", previousWord = "yo")
+        assertNull("En 'yo hablo' no debe corregir a 'habló'", corrYoHablo)
+
+        // "él habló" -> pasado con tilde
+        val corrElHablo = predictionEngine.getAutocorrection("hablo", previousWord = "él")
+        assertEquals("habló", corrElHablo?.text?.lowercase())
+    }
+
+    @Test
+    fun testLearnFromInputDoesNotForceAccentsOnValidUnaccentedWords() {
+        // Aprender repetidamente "en esta" no debe contaminar el motor con "en está"
+        repeat(4) {
+            predictionEngine.learnFromInput("esta", prev1 = "en", prev2 = "estoy")
+        }
+        val corrEnEsta = predictionEngine.getAutocorrection("esta", previousWord = "en", prev2 = "estoy")
+        assertNull("Aprender 'esta' sin tilde no debe registrarla como 'está'", corrEnEsta)
+        val suggEnEsta = predictionEngine.getSuggestions("esta", previousWord = "en", prev2 = "estoy", limit = 3)
+        assertEquals("esta", suggEnEsta.first().text.lowercase())
+    }
+
+    @Test
+    fun testCachePreservesCorrectCasingAcrossHits() {
+        val upperSuggestions = predictionEngine.getSuggestions("ARBOL", limit = 3)
+        assertEquals("ÁRBOL", upperSuggestions.first().text)
+
+        val titleSuggestions = predictionEngine.getSuggestions("Arbol", limit = 3)
+        assertEquals("Árbol", titleSuggestions.first().text)
+
+        val lowerSuggestions = predictionEngine.getSuggestions("arbol", limit = 3)
+        assertEquals("árbol", lowerSuggestions.first().text)
+    }
+
+    @Test
+    fun testDiacriticRulesForSiAunAndInterrogativeSe() {
+        // "por si" -> sin tilde; "claro que sí" / "dijo que sí" -> con tilde
+        assertNull("En 'por si' no debe forzar 'sí'", predictionEngine.getAutocorrection("si", previousWord = "por"))
+        assertEquals("sí", predictionEngine.getAutocorrection("si", previousWord = "que", prev2 = "claro")?.text?.lowercase())
+        assertEquals("sí", predictionEngine.getAutocorrection("si", previousWord = "que", prev2 = "dijo")?.text?.lowercase())
+
+        // "llegado aún" / "más aún" -> con tilde; "ni aun" -> sin tilde
+        assertEquals("aún", predictionEngine.getAutocorrection("aun", previousWord = "llegado")?.text?.lowercase())
+        assertEquals("aún", predictionEngine.getAutocorrection("aun", previousWord = "más")?.text?.lowercase())
+        assertNull("En 'ni aun' debe mantenerse sin tilde", predictionEngine.getAutocorrection("aun", previousWord = "ni"))
+
+        // "yo sé que" -> sin tilde; "no sé qué" -> con tilde
+        assertNull("En 'yo sé que' no debe poner tilde a 'que'", predictionEngine.getAutocorrection("que", previousWord = "sé", prev2 = "yo"))
+        assertEquals("qué", predictionEngine.getAutocorrection("que", previousWord = "sé", prev2 = "no")?.text?.lowercase())
+    }
+
+    @Test
+    fun testTouchPointsCoherenceAndDiacriticPreservation() {
+        val keyCenters = mapOf(
+            'e' to PointF(100f, 100f),
+            's' to PointF(200f, 100f),
+            't' to PointF(300f, 100f),
+            'a' to PointF(400f, 100f)
+        )
+        predictionEngine.updateKeyCenters(keyCenters)
+
+        val matchingTouchPoints = listOf(
+            TouchPoint('e', 100f, 100f),
+            TouchPoint('s', 200f, 100f),
+            TouchPoint('t', 300f, 100f),
+            TouchPoint('a', 400f, 100f)
+        )
+        val suggestionsWithTouches = predictionEngine.getSuggestions("esta", previousWord = "ya", touchPoints = matchingTouchPoints, limit = 3)
+        val topTwoTexts = suggestionsWithTouches.take(2).map { it.text.lowercase() }
+        assertTrue("Debe preservar tanto 'está' como 'esta' al usar touchPoints", topTwoTexts.contains("está") && topTwoTexts.contains("esta"))
+        assertEquals("está", suggestionsWithTouches.first().text.lowercase())
+
+        // Si touchPoints está desincronizado (ej. 1 solo toque para una palabra de 5 letras tras borrar espacio), no debe degradar sugerencias
+        val mismatchedTouchPoints = listOf(TouchPoint('l', 900f, 900f))
+        val suggArbol = predictionEngine.getSuggestions("arbol", touchPoints = mismatchedTouchPoints, limit = 3)
+        assertEquals("árbol", suggArbol.first().text.lowercase())
+    }
 }

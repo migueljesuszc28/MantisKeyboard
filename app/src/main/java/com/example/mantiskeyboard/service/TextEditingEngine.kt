@@ -191,10 +191,6 @@ class TextEditingEngine(
             }
         }
 
-        if (isSeparator) {
-            currentWordTouchPoints.clear()
-        }
-
         if (isSeparator && !performedAutocorrect && !lastKeyWasSpace) {
             val before = ic.getTextBeforeCursor(60, 0) ?: ""
             val rawTokens = before.split(" ", "\n", "\t").filter { it.isNotEmpty() }
@@ -207,6 +203,12 @@ class TextEditingEngine(
                 val prev1Clean = WordSanitizer.sanitizeToken(prev1Raw ?: "").cleanWord
                 val prev2Clean = WordSanitizer.sanitizeToken(prev2Raw ?: "").cleanWord
 
+                if (currentClean.isNotEmpty()) {
+                    if (currentWordTouchPoints.isNotEmpty()) {
+                        predictionEngine.registerConfirmedWordTouch(ArrayList(currentWordTouchPoints), currentClean)
+                    }
+                }
+
                 val emailRegex = Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
                 if (emailRegex.matches(currentRaw)) {
                     predictionEngine.addUserWord(currentRaw)
@@ -214,6 +216,10 @@ class TextEditingEngine(
                     predictionEngine.learnFromInput(currentClean, prev1Clean, prev2Clean)
                 }
             }
+        }
+
+        if (isSeparator) {
+            currentWordTouchPoints.clear()
         }
 
         if (text == " ") {
@@ -265,6 +271,7 @@ class TextEditingEngine(
                     ic.deleteSurroundingText(correction.corrected.length + 1, 0)
                     ic.commitText(correction.original, 1)
                     ic.endBatchEdit()
+                    currentWordTouchPoints.clear()
                     lastUndoneCorrection = correction.original
                     lastAutoCorrection = null
                     onStateUpdated()
@@ -283,7 +290,11 @@ class TextEditingEngine(
         if (hasSelection || hasTextBefore) {
             keyboardView?.triggerVibration(FeedbackManager.HapticType.DELETE)
             keyboardView?.triggerSound()
-            if (currentWordTouchPoints.isNotEmpty()) currentWordTouchPoints.removeAt(currentWordTouchPoints.size - 1)
+            if (hasSelection || textBefore?.lastOrNull()?.isLetter() != true) {
+                currentWordTouchPoints.clear()
+            } else if (currentWordTouchPoints.isNotEmpty()) {
+                currentWordTouchPoints.removeAt(currentWordTouchPoints.size - 1)
+            }
             if (symbolsTypedCount > 0) onSymbolsTypedCountChanged(symbolsTypedCount - 1)
         } else {
             return
@@ -352,6 +363,8 @@ class TextEditingEngine(
         val effectiveAction = getEffectiveImeAction(editorInfo)
 
         if (effectiveAction != EditorInfo.IME_ACTION_NONE && effectiveAction != EditorInfo.IME_ACTION_UNSPECIFIED) {
+            lastAutoCorrection = null
+            lastUndoneCorrection = null
             ic.performEditorAction(effectiveAction)
         } else {
             ic.commitText("\n", 1)

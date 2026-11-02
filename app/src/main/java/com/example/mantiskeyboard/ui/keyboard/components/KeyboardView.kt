@@ -397,6 +397,7 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
     private var popupVisibleKey: KeyboardLayoutEngine.Key? = null
     private val activePointers = mutableMapOf<Int, KeyboardLayoutEngine.Key>()
     private val initialPointerKeys = mutableMapOf<Int, KeyboardLayoutEngine.Key>()
+    private val pointerDownCoords = mutableMapOf<Int, PointF>()
     private val pointerStartTime = mutableMapOf<Int, Long>()
     private val handler = Handler(Looper.getMainLooper())
     private var customPopupOnSelect: ((String) -> Unit)? = null
@@ -845,6 +846,7 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
                     clearPendingFlatRelease(hit)
                     activePointers[pointerId] = hit
                     initialPointerKeys[pointerId] = hit
+                    pointerDownCoords[pointerId] = PointF(x, y)
                     hit.isPressed = true
                     updateGroupPressStates()
                     pointerStartTime[pointerId] = System.currentTimeMillis()
@@ -959,6 +961,9 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 val hit = activePointers[pointerId] ?: initialPointerKeys[pointerId]
+                val downCoord = pointerDownCoords.remove(pointerId)
+                val touchX = downCoord?.x ?: x
+                val touchY = downCoord?.y ?: y
                 if (hit != null) {
                     hit.isPressed = false; animateKeyToScale(hit, 1.0f)
                     scheduleFlatRelease(hit)
@@ -972,18 +977,18 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
                             if (gesturePoints.size >= 5 && netDist >= gestureThreshold * 1.2f) {
                                 listener?.onGesture(ArrayList(gesturePoints))
                             } else {
-                                fireKey(hit)
+                                fireKey(hit, touchX, touchY)
                             }
                             isGestureActive = false; gesturePath.reset(); gesturePoints.clear(); invalidate()
                         } else if (longPressPopupManager.isShowing) {
                             onLongPressRelease()
                         } else {
-                            if (!longPressTriggered) { fireKey(hit); performClick() }
+                            if (!longPressTriggered) { fireKey(hit, touchX, touchY); performClick() }
                             keyPreviewManager.dismissPreviewForPointer(pointerId, immediate = false)
                         }
                         pressedKey = null; longPressTriggered = false; longPressStarted = false; isScrollingCursor = false
                     } else {
-                        fireKey(hit)
+                        fireKey(hit, touchX, touchY)
                         keyPreviewManager.dismissPreviewForPointer(pointerId, immediate = false)
                     }
                     activePointers.remove(pointerId); initialPointerKeys.remove(pointerId); updateGroupPressStates(); invalidate()
@@ -994,7 +999,7 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
                 releaseRunnables.clear()
                 recentlyReleasedKeys.clear()
                 keys.forEach { it.isPressed = false; animateKeyToScale(it, 1.0f) }
-                activePointers.clear(); initialPointerKeys.clear(); pointerStartTime.clear(); spacePressed = false; shiftPressed = false; deletePressed = false; enterPressed = false
+                activePointers.clear(); initialPointerKeys.clear(); pointerDownCoords.clear(); pointerStartTime.clear(); spacePressed = false; shiftPressed = false; deletePressed = false; enterPressed = false
                 isGestureActive = false; gesturePath.reset(); gesturePoints.clear(); cancelKeyLongPress(); cancelDeleteRepeat()
                 hidePopup(immediate = true)
                 keyPreviewManager.dismissAllPreviews(immediate = true)

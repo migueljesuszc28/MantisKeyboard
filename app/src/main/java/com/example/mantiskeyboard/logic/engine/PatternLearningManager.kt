@@ -37,6 +37,9 @@ class PatternLearningManager(private val context: Context) {
     // Bigramas: "w1" -> { "w2" -> Frecuencia }
     private val bigrams = ConcurrentHashMap<String, ConcurrentHashMap<String, Int>>()
 
+    // Unigramas: "w" -> Frecuencia de uso del usuario
+    private val unigrams = ConcurrentHashMap<String, Int>()
+
     init {
         loadFromDisk()
     }
@@ -57,6 +60,13 @@ class PatternLearningManager(private val context: Context) {
                 }
 
                 val root = JSONObject(jsonStr)
+
+                if (root.has("unigrams")) {
+                    val ugObj = root.getJSONObject("unigrams")
+                    ugObj.keys().forEach { key ->
+                        unigrams[key] = ugObj.getInt(key)
+                    }
+                }
 
                 if (root.has("bigrams")) {
                     val bgObj = root.getJSONObject("bigrams")
@@ -95,16 +105,29 @@ class PatternLearningManager(private val context: Context) {
     }
 
     private fun loadDefaultPatterns() {
-        addBigramInternal("muchas", "gracias", 10)
-        addBigramInternal("buenos", "días", 10)
-        addBigramInternal("buenas", "noches", 10)
-        addBigramInternal("hola", "cómo", 8)
-        addBigramInternal("cómo", "estás", 8)
-        addBigramInternal("estoy", "bien", 8)
-        addBigramInternal("por", "favor", 10)
-        addBigramInternal("de", "nada", 10)
-        addBigramInternal("nos", "vemos", 8)
-        addBigramInternal("hasta", "luego", 8)
+        // Conversación habitual en español
+        addBigramInternal("muchas", "gracias", 15)
+        addBigramInternal("buenos", "días", 15)
+        addBigramInternal("buenas", "noches", 15)
+        addBigramInternal("buenas", "tardes", 15)
+        addBigramInternal("hola", "cómo", 15)
+        addBigramInternal("cómo", "estás", 15)
+        addBigramInternal("estoy", "bien", 15)
+        addBigramInternal("por", "favor", 15)
+        addBigramInternal("de", "nada", 15)
+        addBigramInternal("nos", "vemos", 15)
+        addBigramInternal("hasta", "luego", 15)
+        addBigramInternal("hasta", "mañana", 15)
+        addBigramInternal("hasta", "pronto", 15)
+        addBigramInternal("mucho", "gusto", 15)
+        addBigramInternal("qué", "tal", 15)
+        addBigramInternal("te", "quiero", 15)
+        addBigramInternal("me", "gusta", 15)
+        addBigramInternal("lo", "sé", 15)
+        addBigramInternal("ya", "voy", 15)
+        addBigramInternal("todo", "bien", 15)
+        addBigramInternal("claro", "que", 15)
+        addBigramInternal("de", "acuerdo", 15)
 
         // Semilla de contexto diacrítico (el vs él)
         addBigramInternal("en", "el", 12)
@@ -123,7 +146,7 @@ class PatternLearningManager(private val context: Context) {
         addBigramInternal("esta", "semana", 12)
         addBigramInternal("está", "bien", 15)
         addBigramInternal("está", "listo", 15)
-        addBigramInternal("ya", "está", "15".toIntOrNull() ?: 15)
+        addBigramInternal("ya", "está", 15)
 
         // Semilla de contexto diacrítico (si vs sí)
         addBigramInternal("si", "vienes", 12)
@@ -138,11 +161,31 @@ class PatternLearningManager(private val context: Context) {
         addBigramInternal("tú", "eres", 15)
         addBigramInternal("tú", "sabes", 15)
 
-        addTrigramInternal("hola", "cómo", "estás", 8)
-        addTrigramInternal("espero", "que", "estés", 8)
-        addTrigramInternal("que", "estés", "bien", 8)
-        addTrigramInternal("que", "está", "bien", 12)
+        // Inglés habitual
+        addBigramInternal("how", "are", 15)
+        addBigramInternal("thank", "you", 15)
+        addBigramInternal("see", "you", 15)
+        addBigramInternal("good", "morning", 15)
+        addBigramInternal("good", "night", 15)
+        addBigramInternal("let", "me", 15)
+        addBigramInternal("of", "course", 15)
+        addBigramInternal("have", "a", 15)
+
+        // Trigramas clave
+        addTrigramInternal("hola", "cómo", "estás", 15)
+        addTrigramInternal("espero", "que", "estés", 15)
+        addTrigramInternal("que", "estés", "bien", 15)
+        addTrigramInternal("que", "está", "bien", 15)
         addTrigramInternal("dijo", "que", "sí", 15)
+        addTrigramInternal("muchas", "gracias", "por", 15)
+        addTrigramInternal("how", "are", "you", 15)
+        addTrigramInternal("thank", "you", "so", 15)
+        addTrigramInternal("thank", "you", "very", 15)
+        addTrigramInternal("see", "you", "later", 15)
+        addTrigramInternal("see", "you", "soon", 15)
+        addTrigramInternal("have", "a", "good", 15)
+        addTrigramInternal("have", "a", "great", 15)
+        addTrigramInternal("let", "me", "know", 15)
     }
 
     private fun scheduleSave() {
@@ -156,6 +199,10 @@ class PatternLearningManager(private val context: Context) {
     private suspend fun saveToDisk() = withContext(Dispatchers.IO) {
         try {
             val root = JSONObject()
+
+            val ugObj = JSONObject()
+            unigrams.forEach { (k, v) -> ugObj.put(k, v) }
+            root.put("unigrams", ugObj)
 
             val bgObj = JSONObject()
             bigrams.forEach { (key, innerMap) ->
@@ -222,19 +269,21 @@ class PatternLearningManager(private val context: Context) {
 
     /**
      * Registra una secuencia de escritura (hasta 3 palabras consecutivas) para
-     * alimentar los trigramas y bigramas.
+     * alimentar los trigramas, bigramas y unigramas.
      */
     fun recordSequence(w1: String?, w2: String?, w3: String) {
         val clean3 = WordSanitizer.sanitizeToken(w3).cleanWord.lowercase()
-        if (clean3.length < 2 || clean3.any { !it.isLetter() }) return
+        if (clean3.isEmpty() || clean3.any { !it.isLetter() }) return
+
+        unigrams[clean3] = (unigrams[clean3] ?: 0) + 1
 
         val clean2 = w2?.let { WordSanitizer.sanitizeToken(it).cleanWord.lowercase() }
         val clean1 = w1?.let { WordSanitizer.sanitizeToken(it).cleanWord.lowercase() }
 
-        if (!clean2.isNullOrEmpty() && clean2.length >= 2 && clean2.all { it.isLetter() }) {
+        if (!clean2.isNullOrEmpty() && clean2.all { it.isLetter() }) {
             addBigramInternal(clean2, clean3, 1)
 
-            if (!clean1.isNullOrEmpty() && clean1.length >= 2 && clean1.all { it.isLetter() }) {
+            if (!clean1.isNullOrEmpty() && clean1.all { it.isLetter() }) {
                 addTrigramInternal(clean1, clean2, clean3, 1)
             }
             scheduleSave()
@@ -242,10 +291,52 @@ class PatternLearningManager(private val context: Context) {
     }
 
     /**
-     * Devuelve las predicciones de la siguiente palabra evaluando primero trigramas
-     * y luego bigramas para lograr alta tasa de acierto.
+     * Obtiene palabras de alta frecuencia y conectores de fallback para asegurar
+     * que la barra de sugerencias nunca quede vacía tras pulsar espacio.
      */
-    fun predictNextWords(prev2: String?, prev1: String?, limit: Int = 5): List<Pair<String, Double>> {
+    fun getTopFallbackWords(language: String = "es", limit: Int = 3, exclude: Set<String> = emptySet()): List<String> {
+        val result = LinkedHashSet<String>()
+        val lowExclude = exclude.map { it.lowercase() }.toSet()
+
+        // 1. Unigramas más frecuentes aprendidos del propio usuario
+        val topUserWords = unigrams.entries
+            .sortedByDescending { it.value }
+            .map { it.key }
+            .filter { it !in lowExclude }
+
+        for (word in topUserWords) {
+            if (result.size >= limit) break
+            result.add(word)
+        }
+
+        // 2. Vocabulario y conectores de altísima frecuencia según el idioma
+        val defaultWords = if (language.startsWith("en", ignoreCase = true)) {
+            listOf("the", "to", "and", "a", "in", "is", "it", "you", "that", "he", "was", "for", "on", "are", "with", "as", "I", "his", "they", "be", "at", "one", "have", "this", "from", "or", "had", "by", "not", "but", "what", "we", "can")
+        } else {
+            listOf("que", "de", "no", "a", "la", "el", "y", "en", "es", "por", "me", "te", "se", "lo", "un", "una", "con", "para", "si", "ya", "yo", "tu", "su", "al", "los", "las", "pero", "más", "bien", "todo")
+        }
+
+        for (word in defaultWords) {
+            if (result.size >= limit) break
+            if (word !in lowExclude && word !in result) {
+                result.add(word)
+            }
+        }
+
+        return result.take(limit)
+    }
+
+    /**
+     * Devuelve las predicciones de la siguiente palabra evaluando primero trigramas,
+     * luego bigramas y complementando con palabras de alta frecuencia para lograr
+     * una experiencia intuitiva estilo Gboard.
+     */
+    fun predictNextWords(
+        prev2: String?,
+        prev1: String?,
+        limit: Int = 5,
+        language: String = "es"
+    ): List<Pair<String, Double>> {
         val results = mutableMapOf<String, Double>()
 
         val clean1 = prev2?.let { WordSanitizer.sanitizeToken(it).cleanWord.lowercase() }
@@ -264,6 +355,19 @@ class PatternLearningManager(private val context: Context) {
             bigrams[clean2]?.entries?.forEach { (nextWord, freq) ->
                 val currentScore = results[nextWord] ?: 0.0
                 results[nextWord] = currentScore + (freq.toDouble() * 100.0)
+            }
+        }
+
+        // 3. Complementar con conectores y palabras de alta frecuencia si no se alcanza el límite
+        if (results.size < limit) {
+            val fallbacks = getTopFallbackWords(language, limit - results.size, results.keys)
+            var fallbackScore = 20.0
+            for (word in fallbacks) {
+                if (results.size >= limit) break
+                if (!results.containsKey(word)) {
+                    results[word] = fallbackScore
+                    fallbackScore = maxOf(1.0, fallbackScore - 2.0)
+                }
             }
         }
 

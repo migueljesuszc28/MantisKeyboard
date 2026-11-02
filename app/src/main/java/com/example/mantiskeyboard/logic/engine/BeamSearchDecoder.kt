@@ -3,7 +3,6 @@ package com.example.mantiskeyboard.logic.engine
 import android.graphics.PointF
 import kotlin.math.exp
 import kotlin.math.ln
-import kotlin.math.pow
 
 /**
  * Decodificador Beam Search probabilístico inspirado en la arquitectura de Gboard.
@@ -17,8 +16,19 @@ class BeamSearchDecoder(
     companion object {
         private const val DEFAULT_BEAM_WIDTH = 15
         private const val DEFAULT_KEY_SIGMA = 40.0f // Desviación estándar espacial base en px
-        private const val SPATIAL_WEIGHT = 0.65
-        private const val LM_WEIGHT = 0.35
+        private const val SPATIAL_WEIGHT = 0.60
+        private const val LM_WEIGHT = 0.40
+
+        private fun normalizeKeyChar(c: Char): Char {
+            return when (c.lowercaseChar()) {
+                'á', 'à', 'ä', 'â' -> 'a'
+                'é', 'è', 'ë', 'ê' -> 'e'
+                'í', 'ì', 'ï', 'î' -> 'i'
+                'ó', 'ò', 'ö', 'ô' -> 'o'
+                'ú', 'ù', 'ü', 'û' -> 'u'
+                else -> c.lowercaseChar()
+            }
+        }
     }
 
     data class CandidateHypothesis(
@@ -74,7 +84,8 @@ class BeamSearchDecoder(
     fun scoreWordSpatial(
         touchPoints: List<TouchPoint>,
         candidateWord: String,
-        keyCenters: Map<Char, PointF>
+        keyCenters: Map<Char, PointF>,
+        isCompletion: Boolean = false
     ): Double {
         if (touchPoints.isEmpty() || candidateWord.isEmpty()) return 1.0
 
@@ -84,21 +95,29 @@ class BeamSearchDecoder(
 
         for (i in 0 until minLen) {
             val tp = touchPoints[i]
-            val candidateChar = candidateWord[i].lowercaseChar()
-            val center = keyCenters[candidateChar]
+            val rawChar = candidateWord[i].lowercaseChar()
+            val normalizedChar = normalizeKeyChar(rawChar)
+            // Busca primero la tecla exacta (ej. 'ñ') y si es vocal acentuada usa la tecla base ('a', 'e', 'i', 'o', 'u')
+            val center = keyCenters[rawChar] ?: keyCenters[normalizedChar]
 
             val spatialProb = if (center != null) {
                 calculateSpatialProbability(tp.x, tp.y, center.x, center.y, sigma = adaptiveSigma)
             } else {
-                0.25 // Probabilidad por defecto para caracteres sin centro conocido
+                0.50 // Probabilidad neutra para caracteres sin centro conocido
             }
 
             totalSpatialProb *= spatialProb.coerceAtLeast(0.01)
         }
 
-        // Penalizar diferencia de longitud entre los toques y la palabra candidata
+        // Si es un completado de prefijo legítimo (candidateWord es más larga que los toques),
+        // aplicamos solo un decaimiento suave por longitud para preferir completaciones concisas
+        // sin destruir palabras largas válidas; si es una corrección fuzzy de distinta longitud, penalizar más.
         val lenDiff = kotlin.math.abs(touchPoints.size - candidateWord.length)
-        val lenPenalty = exp(-0.4 * lenDiff)
+        val lenPenalty = if (isCompletion && candidateWord.length >= touchPoints.size) {
+            exp(-0.08 * lenDiff)
+        } else {
+            exp(-0.40 * lenDiff)
+        }
 
         return totalSpatialProb * lenPenalty
     }
@@ -119,8 +138,9 @@ class BeamSearchDecoder(
 
         return suggestions.map { suggestion ->
             val candidateText = suggestion.text
+            val isCompletion = !suggestion.isCorrection && candidateText.length >= touchPoints.size
             val spatialProb = if (touchPoints.isNotEmpty() && keyCenters.isNotEmpty()) {
-                scoreWordSpatial(touchPoints, candidateText, keyCenters)
+                scoreWordSpatial(touchPoints, candidateText, keyCenters, isCompletion = isCompletion)
             } else {
                 1.0
             }
@@ -131,7 +151,7 @@ class BeamSearchDecoder(
                 prev2 = prev2
             ) ?: 1.0
 
-            val lmScore = ln(suggestion.score + 2.0) * ngramScore
+            val lmScore = ln(suggestion.score.coerceAtLeast(0.1) + 2.0) * ngramScore
             val spatialScoreNorm = ln(spatialProb * 100.0 + 1.0)
 
             val combinedScore = (spatialScoreNorm * SPATIAL_WEIGHT) + (lmScore * LM_WEIGHT)

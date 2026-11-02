@@ -7,8 +7,8 @@ package com.example.mantiskeyboard.logic.engine
 class Autocorrector(
     private val diacriticManager: DiacriticManager = DiacriticManager(),
     private val patternLearningManager: PatternLearningManager? = null,
-    private val stripAccentsFn: (String) -> String,
     private val isKnownWordFn: (String) -> Boolean,
+    private val isKnownWordExactFn: (String) -> Boolean = isKnownWordFn,
     private val weightedDistanceFn: (String, String) -> Double
 ) {
 
@@ -27,33 +27,35 @@ class Autocorrector(
     ): PredictionEngine.Suggestion? {
         val sanitized = WordSanitizer.sanitizeToken(typedWord)
         val cleaned = sanitized.cleanWord
-        if (cleaned.length < AUTOCORRECT_MIN_WORD_LEN) return null
+        val isDiacritic = diacriticManager.isDiacriticWord(cleaned)
+        if (cleaned.length < AUTOCORRECT_MIN_WORD_LEN && !isDiacritic) return null
         if (WordSanitizer.isAutocorrectImmune(typedWord, cleaned)) return null
 
-        val normCleaned = stripAccentsFn(cleaned.lowercase())
-
-        // 1. Evaluar tildes y diacríticos
+        // 1. Evaluar tildes (incondicionales, pares diacríticos y homógrafos contextuales)
         val resolvedDiacritic = diacriticManager.resolveDiacriticCandidate(
             typedWord = cleaned,
             candidates = candidates,
             previousWord = previousWord,
             prev2 = prev2,
-            patternLearningManager = patternLearningManager
+            patternLearningManager = patternLearningManager,
+            isKnownWordExactFn = isKnownWordExactFn
         )
 
-        if (diacriticManager.isDiacriticWord(cleaned)) {
-            if (resolvedDiacritic != null) {
-                if (resolvedDiacritic.text.lowercase() != cleaned.lowercase()) {
-                    return resolvedDiacritic.copy(isCorrection = true)
-                }
-                return null
+        if (resolvedDiacritic != null) {
+            if (resolvedDiacritic.text.lowercase() != cleaned.lowercase()) {
+                return resolvedDiacritic.copy(
+                    isCorrection = true,
+                    confidence = maxOf(resolvedDiacritic.confidence, 0.9f)
+                )
             }
-        } else if (resolvedDiacritic != null && cleaned.lowercase() == normCleaned) {
-            return resolvedDiacritic.copy(isCorrection = true)
+            // La forma escrita coincide exactamente con la variante preferida por el contexto/diccionario
+            return null
         }
 
-        // Si la palabra escrita ya es una palabra válida y conocida, no reemplazar automáticamente
-        if (isKnownWordFn(cleaned)) return null
+        if (cleaned.length < AUTOCORRECT_MIN_WORD_LEN) return null
+
+        // Si la palabra escrita ya es una palabra válida exacta (con sus tildes correctas), no reemplazar automáticamente
+        if (isKnownWordExactFn(cleaned)) return null
 
         // Filtrar solo verdaderas correcciones (excluir completaciones de prefijos incompletos)
         val corrections = candidates

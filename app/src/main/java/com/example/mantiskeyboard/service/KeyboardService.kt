@@ -503,7 +503,6 @@ class KeyboardService : InputMethodService(),
     }
 
     internal var mKeyboardView: KeyboardView? = null
-    private var lastSwipedWord: String? = null
     private var mComposeView: ComposeView? = null
 
     private lateinit var viewModel: KeyboardViewModel
@@ -531,8 +530,6 @@ class KeyboardService : InputMethodService(),
                 e.printStackTrace()
             }
         }
-    private var lastAutoCorrection: LastCorrection? = null
-    private var lastUndoneCorrection: String? = null
     internal var symbolsTypedCount = 0
 
     private val currentWordTouchPoints = java.util.concurrent.CopyOnWriteArrayList<TouchPoint>()
@@ -560,9 +557,6 @@ class KeyboardService : InputMethodService(),
         predictionEngine.updateKeyCenters(centers)
     }
 
-    data class LastCorrection(val original: String, val corrected: String)
-    private var lastKeyTime: Long = 0
-    private var lastKeyWasSpace: Boolean = false
     private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
     private var autoCapitalize = true
@@ -1059,6 +1053,11 @@ class KeyboardService : InputMethodService(),
         if (attribute == null) return
         val effectiveAction = getEffectiveImeAction(attribute)
         mKeyboardView?.setImeAction(effectiveAction)
+        if (restarting) {
+            currentWordTouchPoints.clear()
+            lastProcessedTextBefore = null
+            updateSuggestions(force = true)
+        }
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
@@ -1088,6 +1087,7 @@ class KeyboardService : InputMethodService(),
         autoCorrectForField = !isPassword && !isUrlOrEmail
         allowPersonalizedLearning = !isPassword && !isUrlOrEmail && !noPersonalizedLearning
         currentWordTouchPoints.clear()
+        lastProcessedTextBefore = null
 
         mKeyboardView?.setImeAction(effectiveAction)
         mKeyboardView?.isMultiLine = isMultiLine
@@ -1102,6 +1102,7 @@ class KeyboardService : InputMethodService(),
         syncSystemClipboard(fromListener = false)
         scheduleScreenshotCheck(delayMs = 0L)
         updateShiftState()
+        updateSuggestions(force = true)
 
         if (CredentialsManager.isKeyboardUnlocked.value) {
             viewModel.setCurrentView("credentials", this)
@@ -1241,16 +1242,30 @@ class KeyboardService : InputMethodService(),
                     spellCheckerManager.fetchSuggestions(cleanLastWord)
                 }
             } else {
-                if (clipToSuggest != null && topHistoryItem != null) {
-                    val displayLabel = if (topHistoryItem.isImage) {
-                        topHistoryItem.text.trim().ifEmpty { "Imagen copiada" }
-                    } else {
-                        topHistoryItem.text.trim()
+                if (textBefore.isEmpty()) {
+                    currentWordTouchPoints.clear()
+                    if (clipToSuggest != null && topHistoryItem != null) {
+                        val displayLabel = if (topHistoryItem.isImage) {
+                            topHistoryItem.text.trim().ifEmpty { "Imagen copiada" }
+                        } else {
+                            topHistoryItem.text.trim()
+                        }
+                        localSuggestions.add("CLIPBOARD:${topHistoryItem.timestamp}#$displayLabel")
                     }
-                    localSuggestions.add("CLIPBOARD:${topHistoryItem.timestamp}#$displayLabel")
+                    // Si el campo está vacío y no hay portapapeles reciente, localSuggestions queda vacío
+                    // para que SuggestionsBar muestre los 3 accesos directos personalizables sin sugerencias residuales.
                 } else {
-                    val nextWordPredictions = predictionEngine.getSuggestions("", previousWord = prev1, prev2 = prev2, limit = 3).map { it.text }.distinct()
-                    localSuggestions.addAll(nextWordPredictions.take(3))
+                    if (clipToSuggest != null && topHistoryItem != null) {
+                        val displayLabel = if (topHistoryItem.isImage) {
+                            topHistoryItem.text.trim().ifEmpty { "Imagen copiada" }
+                        } else {
+                            topHistoryItem.text.trim()
+                        }
+                        localSuggestions.add("CLIPBOARD:${topHistoryItem.timestamp}#$displayLabel")
+                    } else if (prev1.isNotEmpty()) {
+                        val nextWordPredictions = predictionEngine.getSuggestions("", previousWord = prev1, prev2 = prev2, limit = 3).map { it.text }.distinct()
+                        localSuggestions.addAll(nextWordPredictions.take(3))
+                    }
                 }
             }
             
@@ -1287,7 +1302,12 @@ class KeyboardService : InputMethodService(),
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         updateShiftState()
-        updateSuggestions()
+        if (newSelStart == 0 && newSelEnd == 0) {
+            currentWordTouchPoints.clear()
+            updateSuggestions(force = true)
+        } else {
+            updateSuggestions(force = false)
+        }
     }
 
     private val textEditingEngine by lazy { TextEditingEngine(this, predictionEngine) }
@@ -1334,9 +1354,21 @@ class KeyboardService : InputMethodService(),
         if (newWord.trim() == latestClip.trim()) {
             lastUsedClipboardText = latestClip
         }
+        if (currentWordTouchPoints.isNotEmpty()) {
+            predictionEngine.registerConfirmedWordTouch(ArrayList(currentWordTouchPoints), newWord.trim())
+            currentWordTouchPoints.clear()
+        }
         textEditingEngine.replaceLastWord(newWord, ic)
+        val cleanWord = WordSanitizer.sanitizeToken(newWord.trim()).cleanWord
+        val textBefore = ic.getTextBeforeCursor(40, 0)?.toString() ?: ""
+        val words = textBefore.split(" ", "\n", "\t").filter { it.isNotEmpty() }
+        val prev1 = if (words.size > 1) words[words.size - 2] else null
+        val prev2 = if (words.size > 2) words[words.size - 3] else null
+        if (cleanWord.isNotEmpty()) {
+            learnFromInputSafely(cleanWord, prev1, prev2)
+        }
         updateShiftState()
-        updateSuggestions()
+        updateSuggestions(force = true)
     }
 
     fun getEffectiveImeAction(info: EditorInfo?): Int {
@@ -1346,13 +1378,28 @@ class KeyboardService : InputMethodService(),
     fun handleEnter() {
         val ic = currentInputConnection ?: return
         val ei = currentInputEditorInfo ?: return
+        val action = getEffectiveImeAction(ei)
+        val isEditorAction = action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED
+
         textEditingEngine.handleEnter(
             ic = ic,
             editorInfo = ei,
             allowPersonalizedLearning = allowPersonalizedLearning,
             onStateUpdated = {
                 updateShiftState()
-                updateSuggestions()
+                if (isEditorAction) {
+                    currentWordTouchPoints.clear()
+                    lastProcessedTextBefore = null
+                    viewModel.updateSuggestions(emptyList())
+                    serviceScope.launch {
+                        delay(60.milliseconds)
+                        updateSuggestions(force = true)
+                        delay(120.milliseconds)
+                        updateSuggestions(force = true)
+                    }
+                } else {
+                    updateSuggestions()
+                }
             }
         )
     }
@@ -1400,7 +1447,7 @@ class KeyboardService : InputMethodService(),
                         ic?.beginBatchEdit()
                         ic?.commitText("$textToCommit ", 1)
                         ic?.endBatchEdit()
-                        lastSwipedWord = textToCommit
+                        textEditingEngine.lastSwipedWord = textToCommit
 
                         val textBefore = ic?.getTextBeforeCursor(40, 0) ?: ""
                         val words = textBefore.split(" ", "\n", "\t").filter { it.isNotEmpty() }
@@ -1422,6 +1469,7 @@ class KeyboardService : InputMethodService(),
 
     fun moveCursor(direction: Int) {
         val ic = currentInputConnection ?: return
+        currentWordTouchPoints.clear()
         if (direction > 0) {
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT))
         } else {
