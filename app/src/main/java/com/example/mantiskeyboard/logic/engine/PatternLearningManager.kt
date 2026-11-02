@@ -44,6 +44,15 @@ class PatternLearningManager(private val context: Context) {
         loadFromDisk()
     }
 
+    fun reloadFromDisk() {
+        saveJob?.cancel()
+        saveJob = null
+        unigrams.clear()
+        bigrams.clear()
+        trigrams.clear()
+        loadFromDisk()
+    }
+
     private fun loadFromDisk() {
         scope.launch {
             try {

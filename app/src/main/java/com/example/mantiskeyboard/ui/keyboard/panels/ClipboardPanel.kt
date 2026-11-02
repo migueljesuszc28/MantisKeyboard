@@ -304,11 +304,31 @@ fun ClipboardImageThumbnail(imageUriString: String, modifier: Modifier = Modifie
         withContext(Dispatchers.IO) {
             try {
                 val uri = imageUriString.toUri()
+                val boundsOptions = BitmapFactory.Options().apply {
+                    inJustDecodeBounds = true
+                }
                 context.contentResolver.openInputStream(uri)?.use { inputStream ->
-                    val options = BitmapFactory.Options().apply {
-                        inSampleSize = 2 // Scale down for thumbnail
+                    BitmapFactory.decodeStream(inputStream, null, boundsOptions)
+                }
+
+                val targetMaxDim = 360
+                var sampleSize = 1
+                val w = boundsOptions.outWidth
+                val h = boundsOptions.outHeight
+                if (w > targetMaxDim || h > targetMaxDim) {
+                    val halfW = w / 2
+                    val halfH = h / 2
+                    while ((halfW / sampleSize) >= targetMaxDim && (halfH / sampleSize) >= targetMaxDim) {
+                        sampleSize *= 2
                     }
-                    bitmap = BitmapFactory.decodeStream(inputStream, null, options)
+                }
+
+                context.contentResolver.openInputStream(uri)?.use { inputStream ->
+                    val decodeOptions = BitmapFactory.Options().apply {
+                        inSampleSize = sampleSize.coerceAtLeast(2)
+                        inPreferredConfig = Bitmap.Config.RGB_565
+                    }
+                    bitmap = BitmapFactory.decodeStream(inputStream, null, decodeOptions)
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -320,7 +340,7 @@ fun ClipboardImageThumbnail(imageUriString: String, modifier: Modifier = Modifie
     if (loadedBitmap != null) {
         Image(
             bitmap = loadedBitmap.asImageBitmap(),
-            contentDescription = "Imagen copiada",
+            contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = modifier
                 .fillMaxWidth()

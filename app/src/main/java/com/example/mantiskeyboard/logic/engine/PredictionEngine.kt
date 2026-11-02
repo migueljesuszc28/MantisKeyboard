@@ -902,4 +902,15 @@ class PredictionEngine(private val context: Context) {
         userDictionary.removeAllUserWords()
         predictionCache.evictAll()
     }
+
+    fun reloadUserDataFromDisk(reloadUserDict: Boolean = true, reloadNgrams: Boolean = true) {
+        if (reloadUserDict) {
+            userDictionary.loadUserDictionary()
+            isUserLoaded = true
+        }
+        if (reloadNgrams) {
+            patternLearningManager.reloadFromDisk()
+        }
+        predictionCache.evictAll()
+    }
 }

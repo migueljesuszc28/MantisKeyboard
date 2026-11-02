@@ -32,10 +32,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.repository.KeyboardTheme
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.data.repository.ThemeUtils.enableMaxRefreshRate
@@ -128,7 +130,7 @@ fun ThemeSettingsScreen(
             Box(modifier = Modifier.fillMaxWidth().background(brush = topBarMaskBrush)) {
                 LargeTopAppBar(
                     title = {
-                        Text("Temas del Teclado", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(stringResource(R.string.theme_settings_title), fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     },
                     navigationIcon = {
                         FilledTonalIconButton(
@@ -137,7 +139,7 @@ fun ThemeSettingsScreen(
                             interactionSource = backInteraction,
                             modifier = Modifier.padding(start = 4.dp).size(48.dp)
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Atrás")
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.btn_back))
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent),
@@ -149,7 +151,7 @@ fun ThemeSettingsScreen(
             ExtendedFloatingActionButton(
                 onClick = onCreateTheme,
                 icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                text = { Text("Crear Tema", fontWeight = FontWeight.Bold) },
+                text = { Text(stringResource(R.string.create_theme), fontWeight = FontWeight.Bold) },
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
                 shape = fabShape,
@@ -188,7 +190,7 @@ fun ThemeSettingsScreen(
                                     )
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Text(
-                                        text = "Tema activo: ${theme.name}",
+                                        text = stringResource(R.string.theme_active_label, getLocalizedThemeName(theme)),
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.primary
@@ -205,7 +207,7 @@ fun ThemeSettingsScreen(
             }
 
             // Temas Predeterminados
-            item { CategoryHeader("Temas Predeterminados", Icons.Outlined.Palette) }
+            item { CategoryHeader(stringResource(R.string.themes_default_section), Icons.Outlined.Palette) }
             item {
                 SettingsCardContainer {
                     systemThemes.forEachIndexed { index, theme ->
@@ -222,7 +224,7 @@ fun ThemeSettingsScreen(
             }
 
             // Temas Personalizados
-            item { CategoryHeader("Mis Temas", Icons.Default.Brush) }
+            item { CategoryHeader(stringResource(R.string.themes_custom_section), Icons.Default.Brush) }
             item {
                 SettingsCardContainer {
                     if (customThemes.isEmpty()) {
@@ -231,7 +233,7 @@ fun ThemeSettingsScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "Aún no has creado temas personalizados.",
+                                text = stringResource(R.string.themes_custom_empty),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -257,8 +259,8 @@ fun ThemeSettingsScreen(
     showDeleteDialog?.let { theme ->
         AlertDialog(
             onDismissRequest = { showDeleteDialog = null },
-            title = { Text("¿Eliminar tema?", fontWeight = FontWeight.Bold) },
-            text = { Text("Se eliminará el tema '${theme.name}'. Esta acción no se puede deshacer.") },
+            title = { Text(stringResource(R.string.delete_theme_title), fontWeight = FontWeight.Bold) },
+            text = { Text(stringResource(R.string.delete_theme_message, getLocalizedThemeName(theme))) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -269,13 +271,24 @@ fun ThemeSettingsScreen(
                     },
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
                 ) {
-                    Text("Eliminar")
+                    Text(stringResource(R.string.delete))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteDialog = null }) { Text("Cancelar") }
+                TextButton(onClick = { showDeleteDialog = null }) { Text(stringResource(R.string.btn_cancel)) }
             }
         )
+    }
+}
+
+@Composable
+fun getLocalizedThemeName(theme: KeyboardTheme): String {
+    return when (theme.id) {
+        "default" -> stringResource(R.string.theme_default)
+        "m3_dynamic", "dynamic" -> stringResource(R.string.theme_m3_dynamic)
+        "light" -> stringResource(R.string.theme_light)
+        "dark" -> stringResource(R.string.theme_dark)
+        else -> theme.name
     }
 }
 
@@ -292,7 +305,7 @@ fun ThemeItem(
     ListItem(
         headlineContent = {
             Text(
-                text = theme.name,
+                text = getLocalizedThemeName(theme),
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
                 color = if (isSelected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface
@@ -316,16 +329,16 @@ fun ThemeItem(
                     if (isSelected) {
                         Icon(
                             Icons.Default.Check,
-                            contentDescription = "Seleccionado",
+                            contentDescription = stringResource(R.string.status_selected),
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.padding(end = 12.dp).size(20.dp)
                         )
                     }
                     IconButton(onClick = onEdit) {
-                        Icon(Icons.Default.Edit, contentDescription = "Editar", tint = MaterialTheme.colorScheme.primary)
+                        Icon(Icons.Default.Edit, contentDescription = stringResource(R.string.edit), tint = MaterialTheme.colorScheme.primary)
                     }
                     IconButton(onClick = onDelete) {
-                        Icon(Icons.Default.Delete, contentDescription = "Eliminar", tint = MaterialTheme.colorScheme.error)
+                        Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.delete), tint = MaterialTheme.colorScheme.error)
                     }
                 }
             } else if (isSelected) {
@@ -335,7 +348,7 @@ fun ThemeItem(
                 ) {
                     Icon(
                         Icons.Default.Check,
-                        contentDescription = "Seleccionado",
+                        contentDescription = stringResource(R.string.status_selected),
                         tint = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier.padding(4.dp).size(16.dp)
                     )

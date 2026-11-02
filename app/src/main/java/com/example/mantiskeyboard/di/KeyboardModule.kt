@@ -11,6 +11,7 @@ import com.example.mantiskeyboard.logic.managers.VoiceRecognitionHelper
 import com.example.mantiskeyboard.service.SpellCheckerManager
 import dagger.Module
 import dagger.Provides
+import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
@@ -19,6 +20,12 @@ import javax.inject.Singleton
 @Module
 @InstallIn(SingletonComponent::class)
 object KeyboardModule {
+
+    @EntryPoint
+    @InstallIn(SingletonComponent::class)
+    interface PredictionEngineEntryPoint {
+        fun predictionEngine(): PredictionEngine
+    }
 
     @Provides
     @Singleton

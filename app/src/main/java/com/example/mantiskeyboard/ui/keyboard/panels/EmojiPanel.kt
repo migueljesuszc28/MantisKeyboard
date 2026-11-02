@@ -38,6 +38,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.res.painterResource
+import com.example.mantiskeyboard.ui.keyboard.components.keyboardStringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -61,6 +62,7 @@ import com.example.mantiskeyboard.ui.keyboard.components.EmojiSearchBar
 import com.example.mantiskeyboard.ui.keyboard.components.bounceClick
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -116,11 +118,9 @@ fun EmojiPanel(
     }
 
     LaunchedEffect(Unit) {
-        ThemeUtils.getDataStore(context).data.map { it[ThemeUtils.RECENT_EMOJIS] ?: "" }
-            .collect { json ->
-                val list = json.split(",").filter { it.isNotEmpty() }
-                viewModel?.updateRecentEmojis(list)
-            }
+        val json = ThemeUtils.getDataStore(context).data.map { it[ThemeUtils.RECENT_EMOJIS] ?: "" }.first()
+        val list = json.split(",").filter { it.isNotEmpty() }
+        viewModel?.updateRecentEmojis(list)
     }
 
     val gridState = rememberLazyGridState()
@@ -135,6 +135,7 @@ fun EmojiPanel(
 
     DisposableEffect(Unit) {
         onDispose {
+            viewModel?.commitPendingRecentEmojis()
             val service = context as? KeyboardService
             service?.mKeyboardView?.hidePopup()
         }
@@ -152,6 +153,10 @@ fun EmojiPanel(
                 }
             }
         }
+    }
+
+    LaunchedEffect(currentCategoryIndex) {
+        viewModel?.commitPendingRecentEmojis()
     }
 
     CompositionLocalProvider(
@@ -177,7 +182,7 @@ fun EmojiPanel(
                             )
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "No se encontraron emojis",
+                                text = keyboardStringResource(R.string.emoji_no_results),
                                 color = Color(theme.keyTextColor),
                                 style = MaterialTheme.typography.bodyMedium
                             )
@@ -284,9 +289,12 @@ fun EmojiPanel(
                         modifier = Modifier.weight(1f),
                         selectedTabIndex = currentCategoryIndex,
                         onCategoryClick = { categoryName ->
-                            val index = emojiList.indexOfFirst { it is EmojiProvider.EmojiGridItem.Header && it.name == categoryName }
+                            viewModel?.commitPendingRecentEmojis()
+                            val updatedList = viewModel?.filteredEmojiList?.value ?: emojiList
+                            val index = updatedList.indexOfFirst { it is EmojiProvider.EmojiGridItem.Header && it.name == categoryName }
                             if (index >= 0) {
                                 scope.launch {
+                                    withFrameNanos { }
                                     gridState.scrollToItem(index)
                                 }
                             }
@@ -343,7 +351,7 @@ fun EmojiBackButton(
     ) {
         Icon(
             imageVector = Icons.Default.Keyboard,
-            contentDescription = "Volver",
+            contentDescription = keyboardStringResource(R.string.btn_back),
             tint = iconColor,
             modifier = Modifier.size(24.dp)
         )
@@ -353,9 +361,22 @@ fun EmojiBackButton(
 @Composable
 fun EmojiHeader(name: String, theme: KeyboardTheme) {
     val textColor = Color(theme.keyTextColor)
+    val localizedName = when (name) {
+        "Recientes" -> keyboardStringResource(R.string.emoji_cat_recent)
+        "Principales" -> keyboardStringResource(R.string.emoji_cat_smileys)
+        "Personas" -> keyboardStringResource(R.string.emoji_cat_people)
+        "Animales" -> keyboardStringResource(R.string.emoji_cat_animals)
+        "Comida" -> keyboardStringResource(R.string.emoji_cat_food)
+        "Actividades" -> keyboardStringResource(R.string.emoji_cat_activities)
+        "Lugares" -> keyboardStringResource(R.string.emoji_cat_places)
+        "Objetos" -> keyboardStringResource(R.string.emoji_cat_objects)
+        "Símbolos" -> keyboardStringResource(R.string.emoji_cat_symbols)
+        "Banderas" -> keyboardStringResource(R.string.emoji_cat_flags)
+        else -> name
+    }
 
     Text(
-        text = name,
+        text = localizedName,
         style = MaterialTheme.typography.labelMedium,
         fontWeight = FontWeight.Medium,
         color = textColor,
@@ -514,7 +535,7 @@ fun EmojiDeleteButton(
     ) {
         Icon(
             imageVector = if (isPressed) Icons.AutoMirrored.Filled.Backspace else Icons.AutoMirrored.Outlined.Backspace,
-            contentDescription = "Borrar",
+            contentDescription = keyboardStringResource(R.string.menu_delete),
             tint = iconColor,
             modifier = Modifier.size(24.dp).offset(x = (-1).dp)
         )

@@ -15,9 +15,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
+import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.repository.ThemeUtils.enableMaxRefreshRate
 import com.example.mantiskeyboard.logic.managers.ClipboardHistoryManager
 import com.example.mantiskeyboard.logic.managers.ClipboardItem
@@ -66,7 +68,7 @@ class ClipboardEditActivity : ComponentActivity() {
                                 verticalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
                                 Text(
-                                    text = "Editar",
+                                    text = stringResource(R.string.menu_edit),
                                     style = MaterialTheme.typography.titleLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface
@@ -84,7 +86,7 @@ class ClipboardEditActivity : ComponentActivity() {
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     TextButton(onClick = { finish() }) {
-                                        Text("Cancelar")
+                                        Text(stringResource(R.string.btn_cancel))
                                     }
                                     Spacer(Modifier.width(8.dp))
                                     Button(
@@ -120,7 +122,7 @@ class ClipboardEditActivity : ComponentActivity() {
                                         },
                                         shape = RoundedCornerShape(12.dp)
                                     ) {
-                                        Text("Guardar")
+                                        Text(stringResource(R.string.btn_save))
                                     }
                                 }
                             }

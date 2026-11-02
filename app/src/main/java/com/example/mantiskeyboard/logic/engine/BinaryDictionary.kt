@@ -46,9 +46,13 @@ class BinaryDictionary {
     private fun loadDictionary(context: Context, lang: String, isPrimary: Boolean): LanguageBuffer? {
         val fileName = "main_$lang.dict"
         return try {
-            val afd = context.assets.openFd(fileName)
-            val fileChannel = afd.createInputStream().channel
-            val buffer = fileChannel.map(FileChannel.MapMode.READ_ONLY, afd.startOffset, afd.length)
+            val buffer = context.assets.openFd(fileName).use { afd ->
+                afd.createInputStream().use { inputStream ->
+                    inputStream.channel.use { fileChannel ->
+                        fileChannel.map(FileChannel.MapMode.READ_ONLY, afd.startOffset, afd.length)
+                    }
+                }
+            }
             buffer.order(ByteOrder.BIG_ENDIAN)
 
             val magic = buffer.int

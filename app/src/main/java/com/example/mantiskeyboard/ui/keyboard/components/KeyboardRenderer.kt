@@ -176,6 +176,8 @@ class KeyboardRenderer(private val context: Context) {
     var colorStroke = 0
     var strokeWidth = 1f
     var colorText = 0
+    var colorSpecialText: Int? = null
+    var colorShiftActiveText: Int? = null
     var colorIcon = 0
     var colorShiftActive = 0
     var colorShiftInactive = 0
@@ -214,6 +216,8 @@ class KeyboardRenderer(private val context: Context) {
         colorStroke = theme.keyStrokeColor
         strokeWidth = theme.keyStrokeWidth
         colorText = theme.keyTextColor
+        colorSpecialText = theme.keySpecialTextColor
+        colorShiftActiveText = theme.keyShiftActiveTextColor
         colorIcon = theme.keyboardIconTint
         colorShiftActive = theme.keyShiftActiveColor ?: theme.keyTextColor
         colorShiftInactive = theme.keyShiftInactiveColor ?: theme.keyBackgroundSpecialColor
@@ -293,16 +297,31 @@ class KeyboardRenderer(private val context: Context) {
 
         val isSpecialKey = key.type in listOf(
             KeyboardLayoutEngine.KeyType.TOGGLE, KeyboardLayoutEngine.KeyType.ENTER,
-            KeyboardLayoutEngine.KeyType.SYMBOL_PAGE, KeyboardLayoutEngine.KeyType.EMOJI,
-            KeyboardLayoutEngine.KeyType.FUNCTIONS, KeyboardLayoutEngine.KeyType.CLIPBOARD,
-            KeyboardLayoutEngine.KeyType.LANGUAGE, KeyboardLayoutEngine.KeyType.DELETE
+            KeyboardLayoutEngine.KeyType.SYMBOL_PAGE, KeyboardLayoutEngine.KeyType.FONT_PAGE,
+            KeyboardLayoutEngine.KeyType.EMOJI, KeyboardLayoutEngine.KeyType.FUNCTIONS,
+            KeyboardLayoutEngine.KeyType.CLIPBOARD, KeyboardLayoutEngine.KeyType.LANGUAGE,
+            KeyboardLayoutEngine.KeyType.DELETE
         ) || (layoutMode == KeyboardLayoutEngine.LayoutMode.PURE_NUMERIC && key.type == KeyboardLayoutEngine.KeyType.CHAR && (key.value.isEmpty() || !key.value.first().isDigit()))
 
+        val isShiftActive = key.type == KeyboardLayoutEngine.KeyType.SHIFT && (shifted || capsLock)
+        val isActionKey = isSpecialKey || key.type == KeyboardLayoutEngine.KeyType.SHIFT || individualColor != null
         val isFlatTransparentPress = pressed && !keyBounceEnabled
 
         val fill = when {
-            pressed -> { pPress.color = colorPress; pPress }
-            key.type == KeyboardLayoutEngine.KeyType.SHIFT && (shifted || capsLock) -> { pFill.color = colorShiftActive; pFill }
+            pressed -> {
+                val resolvedPressColor = when {
+                    isShiftActive && themeObj.id == "m3_dynamic" ->
+                        ColorUtils.blendARGB(colorShiftActive, colorShiftActiveText ?: colorText, 0.16f)
+                    isActionKey && themeObj.id == "m3_dynamic" -> {
+                        val baseActionBg = individualColor ?: if (key.type == KeyboardLayoutEngine.KeyType.SHIFT) colorShiftInactive else colorSpec
+                        ColorUtils.blendARGB(baseActionBg, colorSpecialText ?: colorText, 0.16f)
+                    }
+                    else -> colorPress
+                }
+                pPress.color = resolvedPressColor
+                pPress
+            }
+            isShiftActive -> { pFill.color = colorShiftActive; pFill }
             key.type == KeyboardLayoutEngine.KeyType.SHIFT -> { pFill.color = colorShiftInactive; pFill }
             individualColor != null -> { pFill.color = individualColor; pFill }
             isSpecialKey -> { pSpec.color = colorSpec; pSpec }
@@ -436,14 +455,14 @@ class KeyboardRenderer(private val context: Context) {
 
         val isLightBg = ColorUtils.calculateLuminance(activeBgColor) > 0.5
         val isLightText = ColorUtils.calculateLuminance(colorText) > 0.5
-        val textColorCalculated = if (isKeyTextColorCustom) {
-            if (isLightBg) Color.BLACK else colorText
-        } else if (isLightBg == isLightText) {
-            if (isLightBg) Color.BLACK else Color.WHITE
-        } else if (isLightBg) {
-            Color.BLACK
-        } else {
-            colorText
+        val textColorCalculated = when {
+            isShiftActive && colorShiftActiveText != null -> colorShiftActiveText!!
+            isActionKey && colorSpecialText != null -> colorSpecialText!!
+            themeObj.id == "m3_dynamic" -> colorText
+            isKeyTextColorCustom -> if (isLightBg) Color.BLACK else colorText
+            isLightBg == isLightText -> if (isLightBg) Color.BLACK else Color.WHITE
+            isLightBg -> Color.BLACK
+            else -> colorText
         }
 
         val contentAlpha = if (isFlatTransparentPress) PRESSED_FLAT_CONTENT_ALPHA else 255
@@ -457,8 +476,18 @@ class KeyboardRenderer(private val context: Context) {
             dr.setBounds((drawCx - s / 2).toInt(), (key.cy - s / 2).toInt(), (drawCx + s / 2).toInt(), (key.cy + s / 2).toInt())
             val tint = when {
                 isFlatTransparentPress -> textColorCalculated
+                key.type == KeyboardLayoutEngine.KeyType.DELETE && pressed && themeObj.deletePressedIconColor != null -> colorDeletePressedIcon
+                isShiftActive && colorShiftActiveText != null -> colorShiftActiveText!!
+                isActionKey && colorSpecialText != null -> colorSpecialText!!
+                themeObj.id == "m3_dynamic" -> {
+                    if (key.type in listOf(KeyboardLayoutEngine.KeyType.EMOJI, KeyboardLayoutEngine.KeyType.FUNCTIONS, KeyboardLayoutEngine.KeyType.LANGUAGE)) {
+                        colorIcon
+                    } else {
+                        textColorCalculated
+                    }
+                }
                 individualColor != null -> if (isLightBg) Color.BLACK else Color.WHITE
-                key.type == KeyboardLayoutEngine.KeyType.SHIFT && (shifted || capsLock) -> if (isLightBg) Color.BLACK else Color.WHITE
+                isShiftActive -> if (isLightBg) Color.BLACK else Color.WHITE
                 isLightBg -> Color.BLACK
                 key.type in listOf(KeyboardLayoutEngine.KeyType.EMOJI, KeyboardLayoutEngine.KeyType.FUNCTIONS, KeyboardLayoutEngine.KeyType.LANGUAGE) -> colorIcon
                 else -> textColorCalculated

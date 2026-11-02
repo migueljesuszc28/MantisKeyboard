@@ -82,12 +82,16 @@ object EmojiProvider {
         val order: Int
     )
 
-    private var allEmojis: List<EmojibaseItem> = emptyList()
     private val emojiToFamily = mutableMapOf<String, EmojiFamily>()
-    private var emojiMap: Map<String, EmojibaseItem> = emptyMap()
+    private var skinVariantsMap: Map<String, List<String>> = emptyMap()
     @Volatile
     private var searchEntries: List<EmojiSearchEntry> = emptyList()
     private val skinToneRegex = "[\uD83C\uDFFB-\uD83C\uDFFF]".toRegex()
+    private val diacriticRegex = Regex("\\p{InCombiningDiacriticalMarks}+")
+    private val nonAlphaNumRegex = Regex("[^a-z0-9ñ\\s]")
+    private val whitespaceRegex = Regex("\\s+")
+    private val genderSuffixRegex = Regex("-200D-264[02]")
+    private val personPrefixRegex = Regex("(1F468|1F469|1F9D1)-200D-")
 
     var categories: List<EmojiCategory> = emptyList()
         private set
@@ -165,10 +169,10 @@ object EmojiProvider {
     fun normalizeText(text: String): String {
         if (text.isEmpty()) return ""
         val temp = Normalizer.normalize(text, Normalizer.Form.NFD)
-        val noDiacritics = temp.replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+        val noDiacritics = temp.replace(diacriticRegex, "")
         return noDiacritics.lowercase()
-            .replace(Regex("[^a-z0-9ñ\\s]"), " ")
-            .replace(Regex("\\s+"), " ")
+            .replace(nonAlphaNumRegex, " ")
+            .replace(whitespaceRegex, " ")
             .trim()
     }
 
@@ -193,7 +197,11 @@ object EmojiProvider {
             }
             val json = Json { ignoreUnknownKeys = true }
             val loadedEmojis = json.decodeFromString<List<EmojibaseItem>>(jsonString)
-            emojiMap = loadedEmojis.associateBy { it.unicode }
+            val tempEmojiMap = loadedEmojis.associateBy { it.unicode }
+            skinVariantsMap = loadedEmojis.mapNotNull { item ->
+                val skins = item.skins?.map { it.unicode }?.takeIf { it.isNotEmpty() }
+                if (skins != null) item.unicode to skins else null
+            }.toMap()
 
             // FASE 1: Identificación estricta de variaciones (Skins)
             val variationUnicodes = mutableSetOf<String>()
@@ -216,8 +224,8 @@ object EmojiProvider {
                 } else {
                     val isProfession = hex.contains("200D") && (hex.startsWith("1F468") || hex.startsWith("1F469") || hex.startsWith("1F9D1"))
                     val conceptHex = hex.replace("-FE0F", "")
-                                       .replace(Regex("-200D-264[02]"), "")
-                                       .replace(Regex("(1F468|1F469|1F9D1)-200D-"), "")
+                                       .replace(genderSuffixRegex, "")
+                                       .replace(personPrefixRegex, "")
                     
                     if (isProfession) "profession_$conceptHex" else "family_$conceptHex"
                 }
@@ -277,7 +285,7 @@ object EmojiProvider {
             val targetUnicodes = (rootsToInclude + loadedEmojis.map { it.unicode }).distinct()
             
             targetUnicodes.forEach { unicode ->
-                val item = emojiMap[unicode] ?: return@forEach
+                val item = tempEmojiMap[unicode] ?: return@forEach
                 val normLabel = normalizeText(item.label)
                 val keywords = mutableSetOf<String>()
 
@@ -332,8 +340,6 @@ object EmojiProvider {
             }
             flatGridItems = flatItems
             
-            allEmojis = emptyList()
-            
         } catch (e: Exception) {
             Log.e("EmojiProvider", "Error cargando emojis: ${e.message}", e)
             categories = listOf(EmojiCategory("Recientes", "🕒", emptyList()))
@@ -386,19 +392,19 @@ object EmojiProvider {
     fun supportsSkinTone(emoji: String): Boolean {
         val family = emojiToFamily[emoji]
         if (family != null) {
-            return family.allVariations.any { variant -> emojiMap[variant]?.skins?.isNotEmpty() == true }
+            return family.allVariations.any { variant -> !skinVariantsMap[variant].isNullOrEmpty() }
         }
-        return emojiMap[emoji.replace(skinToneRegex, "")]?.skins?.isNotEmpty() == true
+        return !skinVariantsMap[emoji.replace(skinToneRegex, "")].isNullOrEmpty()
     }
 
     fun applySkinTone(emoji: String, modifier: String): String {
         val baseEmoji = emoji.replace(skinToneRegex, "")
         if (modifier.isEmpty()) return baseEmoji
 
-        val item = emojiMap[baseEmoji]
-        if (item?.skins != null) {
-            val skinEmoji = item.skins.find { it.unicode.contains(modifier) }
-            if (skinEmoji != null) return skinEmoji.unicode
+        val skinList = skinVariantsMap[baseEmoji]
+        if (skinList != null) {
+            val skinEmoji = skinList.find { it.contains(modifier) }
+            if (skinEmoji != null) return skinEmoji
         }
 
         val family = emojiToFamily[baseEmoji]

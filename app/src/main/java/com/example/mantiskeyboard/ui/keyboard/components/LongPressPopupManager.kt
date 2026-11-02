@@ -16,6 +16,7 @@ import androidx.core.graphics.withTranslation
 import com.example.mantiskeyboard.data.repository.KeyboardTheme
 import com.example.mantiskeyboard.logic.managers.FeedbackManager
 import kotlin.math.min
+import androidx.core.graphics.drawable.toDrawable
 
 /**
  * Gestor desacoplado para la pulsación larga (Long Press) y menú de alternativas / acentos al estilo Gboard / Material 3.
@@ -43,6 +44,7 @@ class LongPressPopupManager(private val context: Context) {
     private var contentView: LongPressPopupView? = null
     private var currentLayout: PopupLayoutInfo? = null
     private var selectedIndex: Int = 0
+    private var keyboardRenderer: KeyboardRenderer? = null
 
     // Colores y diseño
     private var popupBgColor: Int = Color.WHITE
@@ -54,6 +56,7 @@ class LongPressPopupManager(private val context: Context) {
     private var typeface: Typeface = Typeface.DEFAULT
 
     fun updateTheme(renderer: KeyboardRenderer, theme: KeyboardTheme?) {
+        this.keyboardRenderer = renderer
         val bg = if (renderer.colorPopupBg != 0) renderer.colorPopupBg else (theme?.popupBackgroundColor ?: Color.WHITE)
         val text = if (renderer.colorPopupText != 0) renderer.colorPopupText else (theme?.popupTextColor ?: Color.BLACK)
         popupBgColor = if (bg != 0) bg else Color.WHITE
@@ -70,7 +73,8 @@ class LongPressPopupManager(private val context: Context) {
             popupSelectedTextColor,
             popupStrokeColor,
             popupShadowColor,
-            typeface
+            typeface,
+            renderer
         )
     }
 
@@ -168,7 +172,7 @@ class LongPressPopupManager(private val context: Context) {
                 elevation = 20f
                 isTouchable = true
                 isOutsideTouchable = true
-                setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                setBackgroundDrawable(Color.TRANSPARENT.toDrawable())
                 inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
                 isClippingEnabled = false
                 animationStyle = 0
@@ -183,7 +187,8 @@ class LongPressPopupManager(private val context: Context) {
                 popupSelectedTextColor,
                 popupStrokeColor,
                 popupShadowColor,
-                typeface
+                typeface,
+                keyboardRenderer
             )
             setLayoutInfo(layoutInfo, initialIndex)
             requestLayout()
@@ -263,6 +268,7 @@ class LongPressPopupManager(private val context: Context) {
 
         private var layoutInfo: PopupLayoutInfo? = null
         private var selectedIndex: Int = 0
+        private var renderer: KeyboardRenderer? = null
 
         private val path = Path()
         private val cellPath = Path()
@@ -287,7 +293,8 @@ class LongPressPopupManager(private val context: Context) {
             selTxtColor: Int,
             strokeColor: Int,
             shadowColor: Int,
-            tf: Typeface
+            tf: Typeface,
+            renderer: KeyboardRenderer? = null
         ) {
             pBg.color = if (bgColor != 0) bgColor else Color.WHITE
             pSelectedBg.color = if (selBgColor != 0) selBgColor else "#4285F4".toColorInt()
@@ -296,6 +303,7 @@ class LongPressPopupManager(private val context: Context) {
             pText.typeface = tf
             pStroke.color = strokeColor
             pShadow.color = if (shadowColor != 0) shadowColor else "#40000000".toColorInt()
+            if (renderer != null) this.renderer = renderer
         }
 
         fun setLayoutInfo(info: PopupLayoutInfo, initialIndex: Int) {
@@ -327,8 +335,8 @@ class LongPressPopupManager(private val context: Context) {
 
             val p = min(w, h) * 0.08f
             path.reset()
-            val cornerRadius = p * 1.5f
             rectF.set(p, p, w - p, h - p)
+            val cornerRadius = min(rectF.width() / 2f, rectF.height() / 2f) * 0.55f
             path.addRoundRect(rectF, cornerRadius, cornerRadius, Path.Direction.CW)
 
             // Sombras y fondo M3 del contenedor
@@ -350,10 +358,20 @@ class LongPressPopupManager(private val context: Context) {
                 val isSelected = i == selectedIndex
 
                 if (isSelected) {
-                    val cr = min(sW, sH) * 0.28f
-                    rectF.set(kx - sW * 0.48f, ky - sH * 0.48f, kx + sW * 0.48f, ky + sH * 0.48f)
-                    cellPath.reset()
-                    cellPath.addRoundRect(rectF, cr, cr, Path.Direction.CW)
+                    val r = renderer
+                    if (layout.key.isRectangular || r == null) {
+                        val cellRx = sW * 0.48f
+                        val cellRy = sH * 0.48f
+                        val cr = min(cellRx, cellRy) * 0.55f
+                        rectF.set(kx - cellRx, ky - cellRy, kx + cellRx, ky + cellRy)
+                        cellPath.reset()
+                        cellPath.addRoundRect(rectF, cr, cr, Path.Direction.CW)
+                    } else {
+                        // MODO HEXAGONAL: misma silueta hexagonal con esquinas redondeadas que las teclas principales
+                        val hexRx = sW * 0.54f
+                        val hexRy = sH * 0.48f
+                        r.updateHexPath(cellPath, kx, ky, hexRx, hexRy)
+                    }
                     canvas.drawPath(cellPath, pSelectedBg)
                     pText.color = selectedTextColor
                 } else {

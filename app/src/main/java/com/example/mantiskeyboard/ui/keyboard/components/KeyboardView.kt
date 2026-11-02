@@ -13,7 +13,6 @@ import android.view.inputmethod.EditorInfo
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.withSave
 import androidx.core.graphics.withTranslation
-import androidx.core.net.toUri
 import androidx.datastore.preferences.core.Preferences
 import androidx.dynamicanimation.animation.FloatPropertyCompat
 import androidx.dynamicanimation.animation.SpringAnimation
@@ -159,7 +158,28 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
 
     var drawBackground: Boolean = false
         set(value) {
-            field = value; invalidate()
+            if (field != value) {
+                field = value
+                if (!value) {
+                    bgLoadJob?.cancel()
+                    bgLoadJob = null
+                    backgroundImage?.recycle()
+                    backgroundBlurImage?.recycle()
+                    backgroundImage = null
+                    backgroundBlurImage = null
+                    currentBackgroundUri = null
+                    currentBackgroundBlur = -1f
+                } else {
+                    keyboardTheme?.let { theme ->
+                        if (theme.backgroundImageUri != null) {
+                            loadBackgroundImage(theme.backgroundImageUri, theme.backgroundBlur)
+                            currentBackgroundUri = theme.backgroundImageUri
+                            currentBackgroundBlur = theme.backgroundBlur
+                        }
+                    }
+                }
+                invalidate()
+            }
         }
 
     private var backgroundImage: Bitmap? = null
@@ -213,10 +233,21 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         longPressPopupManager.updateTheme(renderer, theme)
         pGesture.color = renderer.colorShiftActive
         setBackgroundColor(Color.TRANSPARENT)
-        if (theme.backgroundImageUri != currentBackgroundUri || theme.backgroundBlur != currentBackgroundBlur) {
-            loadBackgroundImage(theme.backgroundImageUri, theme.backgroundBlur)
-            currentBackgroundUri = theme.backgroundImageUri
-            currentBackgroundBlur = theme.backgroundBlur
+        if (drawBackground) {
+            if (theme.backgroundImageUri != currentBackgroundUri || theme.backgroundBlur != currentBackgroundBlur) {
+                loadBackgroundImage(theme.backgroundImageUri, theme.backgroundBlur)
+                currentBackgroundUri = theme.backgroundImageUri
+                currentBackgroundBlur = theme.backgroundBlur
+            }
+        } else {
+            bgLoadJob?.cancel()
+            bgLoadJob = null
+            backgroundImage?.recycle()
+            backgroundBlurImage?.recycle()
+            backgroundImage = null
+            backgroundBlurImage = null
+            currentBackgroundUri = null
+            currentBackgroundBlur = -1f
         }
         invalidate()
     }
@@ -225,7 +256,7 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
 
     private fun loadBackgroundImage(uriString: String?, blurRadius: Float) {
         bgLoadJob?.cancel()
-        if (uriString == null) {
+        if (uriString == null || !drawBackground) {
             backgroundImage?.recycle(); backgroundBlurImage?.recycle()
             backgroundImage = null; backgroundBlurImage = null
             invalidate()
@@ -233,16 +264,18 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         }
         bgLoadJob = viewScope.launch(Dispatchers.IO) {
             try {
-                val uri = uriString.toUri()
-                context.contentResolver.openInputStream(uri)?.use { inputStream ->
-                    val original = BitmapFactory.decodeStream(inputStream)
-                    val blurred = if (blurRadius > 0 && original != null) ThemeUtils.blurBitmap(original, blurRadius) else null
-                    withContext(Dispatchers.Main) {
-                        backgroundImage?.recycle(); backgroundBlurImage?.recycle()
-                        backgroundImage = original
-                        backgroundBlurImage = blurred
-                        invalidate()
+                val original = ThemeUtils.loadBitmapFromUri(context, uriString)
+                val blurred = if (blurRadius > 0 && original != null) ThemeUtils.blurBitmap(original, blurRadius) else null
+                withContext(Dispatchers.Main) {
+                    if (!isAttachedToWindow || !drawBackground) {
+                        original?.recycle()
+                        if (blurred !== original) blurred?.recycle()
+                        return@withContext
                     }
+                    backgroundImage?.recycle(); backgroundBlurImage?.recycle()
+                    backgroundImage = original
+                    backgroundBlurImage = blurred
+                    invalidate()
                 }
             } catch (e: Exception) {
                 Log.e("HexKB", "Error loading background image", e)
@@ -300,10 +333,23 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         super.onDetachedFromWindow()
         prefsJob?.cancel()
         prefsJob = null
+        bgLoadJob?.cancel()
+        bgLoadJob = null
+        viewScope.coroutineContext.cancelChildren()
         handler.removeCallbacksAndMessages(null)
+        releaseRunnables.clear()
+        recentlyReleasedKeys.clear()
         hidePopup(immediate = true)
+        keyPreviewManager.release()
+        keysCanvas.setBitmap(null)
         keysBitmap?.recycle()
         keysBitmap = null
+        backgroundImage?.recycle()
+        backgroundImage = null
+        backgroundBlurImage?.recycle()
+        backgroundBlurImage = null
+        currentBackgroundUri = null
+        currentBackgroundBlur = -1f
     }
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
@@ -751,7 +797,7 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
             cy = screenY,
             rx = rx,
             ry = ry,
-            isRectangular = true
+            isRectangular = layoutType == "qwerty"
         )
         customPopupOnSelect = onSelect
         isHybridLongPress = true
@@ -794,7 +840,7 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
 
     fun hidePopup(immediate: Boolean = false) {
         handler.removeCallbacks(longPressRunnable)
-        keyPreviewManager.dismissPreview(immediate)
+        keyPreviewManager.dismissAllPreviews(immediate)
         longPressPopupManager.dismissPopup()
         customPopupOnSelect = null
     }

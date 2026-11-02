@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -56,12 +57,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.repository.KeyboardTheme
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.ui.theme.MantisKeyboardTheme
 import com.example.mantiskeyboard.data.repository.ThemeUtils.enableMaxRefreshRate
 import com.github.skydoves.colorpicker.compose.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 // ---------------------------------------------------------------------------
@@ -209,18 +213,26 @@ fun ThemeEditorScreen(
             val uriString = result.data?.getStringExtra("cropped_uri")
             if (uriString != null) {
                 scope.launch {
-                    val bitmap = ThemeUtils.loadBitmapFromUri(context, uriString)
-                    if (bitmap != null) {
-                        currentTheme = ThemeUtils.extractDynamicTheme(bitmap, currentTheme).copy(
-                            backgroundImageUri = uriString,
-                            backgroundColor = android.graphics.Color.TRANSPARENT
-                        )
-                    } else {
-                        currentTheme = currentTheme.copy(
-                            backgroundImageUri = uriString,
-                            backgroundColor = android.graphics.Color.TRANSPARENT
-                        )
+                    val baseTheme = currentTheme
+                    val updatedTheme = withContext(Dispatchers.IO) {
+                        val bitmap = ThemeUtils.loadBitmapFromUri(context, uriString)
+                        if (bitmap != null) {
+                            try {
+                                ThemeUtils.extractDynamicTheme(bitmap, baseTheme).copy(
+                                    backgroundImageUri = uriString,
+                                    backgroundColor = android.graphics.Color.TRANSPARENT
+                                )
+                            } finally {
+                                bitmap.recycle()
+                            }
+                        } else {
+                            baseTheme.copy(
+                                backgroundImageUri = uriString,
+                                backgroundColor = android.graphics.Color.TRANSPARENT
+                            )
+                        }
                     }
+                    currentTheme = updatedTheme
                 }
             }
         }
@@ -287,7 +299,7 @@ fun ThemeEditorScreen(
                 LargeTopAppBar(
                     title = {
                         Text(
-                            if (initialThemeId == null) "Crear Tema" else "Editar Tema",
+                            if (initialThemeId == null) stringResource(R.string.create_theme) else stringResource(R.string.edit_theme),
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -302,7 +314,7 @@ fun ThemeEditorScreen(
                                 .padding(start = 4.dp)
                                 .size(48.dp)
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Atrás")
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.btn_back))
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
@@ -317,7 +329,7 @@ fun ThemeEditorScreen(
             ExtendedFloatingActionButton(
                 onClick = {
                     if (currentTheme.name.isBlank()) {
-                        Toast.makeText(context, "Por favor introduce un nombre para el tema", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, R.string.toast_enter_theme_name, Toast.LENGTH_SHORT).show()
                     } else {
                         scope.launch {
                             ThemeUtils.saveCustomTheme(context, currentTheme)
@@ -326,7 +338,7 @@ fun ThemeEditorScreen(
                     }
                 },
                 icon = { Icon(Icons.Default.Save, contentDescription = null) },
-                text = { Text("Guardar Tema", fontWeight = FontWeight.Bold) },
+                text = { Text(stringResource(R.string.save_theme), fontWeight = FontWeight.Bold) },
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
                 shape = fabShape,
@@ -364,7 +376,7 @@ fun ThemeEditorScreen(
                                 )
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Text(
-                                    text = "Vista previa en vivo",
+                                    text = stringResource(R.string.live_preview),
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.primary
@@ -392,15 +404,15 @@ fun ThemeEditorScreen(
             }
 
             // Section 1: Information
-            item { CategoryHeader("Información General", Icons.Default.Edit) }
+            item { CategoryHeader(stringResource(R.string.theme_editor_info), Icons.Default.Edit) }
             item {
                 SettingsCardContainer {
                     Box(modifier = Modifier.padding(16.dp)) {
                         OutlinedTextField(
                             value = currentTheme.name,
                             onValueChange = { currentTheme = currentTheme.copy(name = it) },
-                            label = { Text("Nombre del tema") },
-                            placeholder = { Text("Ej: Mi Tema Neón") },
+                            label = { Text(stringResource(R.string.theme_name_label)) },
+                            placeholder = { Text(stringResource(R.string.theme_name_placeholder)) },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
                             shape = RoundedCornerShape(16.dp),
@@ -414,7 +426,7 @@ fun ThemeEditorScreen(
             }
 
             // Section 2: Colors
-            item { CategoryHeader("Colores Principales", Icons.Outlined.Palette) }
+            item { CategoryHeader(stringResource(R.string.theme_editor_main_colors), Icons.Outlined.Palette) }
             item {
                 SettingsCardContainer {
                     Column(
@@ -423,13 +435,13 @@ fun ThemeEditorScreen(
                     ) {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Box(modifier = Modifier.weight(1f)) {
-                                ExpressiveColorButton("Fondo", currentTheme.backgroundColor) {
+                                ExpressiveColorButton(stringResource(R.string.color_bg), currentTheme.backgroundColor) {
                                     initialColorForPicker = currentTheme.backgroundColor
                                     showColorPickerFor = { currentTheme = currentTheme.copy(backgroundColor = it) }
                                 }
                             }
                             Box(modifier = Modifier.weight(1f)) {
-                                ExpressiveColorButton("Teclas", currentTheme.keyBackgroundColor) {
+                                ExpressiveColorButton(stringResource(R.string.color_keys), currentTheme.keyBackgroundColor) {
                                     initialColorForPicker = currentTheme.keyBackgroundColor
                                     showColorPickerFor = { currentTheme = currentTheme.copy(keyBackgroundColor = it) }
                                 }
@@ -437,13 +449,13 @@ fun ThemeEditorScreen(
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Box(modifier = Modifier.weight(1f)) {
-                                ExpressiveColorButton("Texto", currentTheme.keyTextColor) {
+                                ExpressiveColorButton(stringResource(R.string.color_text), currentTheme.keyTextColor) {
                                     initialColorForPicker = currentTheme.keyTextColor
                                     showColorPickerFor = { currentTheme = currentTheme.copy(keyTextColor = it, isKeyTextColorCustom = true) }
                                 }
                             }
                             Box(modifier = Modifier.weight(1f)) {
-                                ExpressiveColorButton("Bordes", currentTheme.keyStrokeColor) {
+                                ExpressiveColorButton(stringResource(R.string.color_borders), currentTheme.keyStrokeColor) {
                                     initialColorForPicker = currentTheme.keyStrokeColor
                                     showColorPickerFor = { currentTheme = currentTheme.copy(keyStrokeColor = it) }
                                 }
@@ -451,13 +463,13 @@ fun ThemeEditorScreen(
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Box(modifier = Modifier.weight(1f)) {
-                                ExpressiveColorButton("Pulsación", currentTheme.keyBackgroundPressedColor) {
+                                ExpressiveColorButton(stringResource(R.string.color_pressed), currentTheme.keyBackgroundPressedColor) {
                                     initialColorForPicker = currentTheme.keyBackgroundPressedColor
                                     showColorPickerFor = { currentTheme = currentTheme.copy(keyBackgroundPressedColor = it) }
                                 }
                             }
                             Box(modifier = Modifier.weight(1f)) {
-                                ExpressiveColorButton("Iconos", currentTheme.keyboardIconTint) {
+                                ExpressiveColorButton(stringResource(R.string.color_icons), currentTheme.keyboardIconTint) {
                                     initialColorForPicker = currentTheme.keyboardIconTint
                                     showColorPickerFor = { currentTheme = currentTheme.copy(keyboardIconTint = it) }
                                 }
@@ -465,13 +477,13 @@ fun ThemeEditorScreen(
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Box(modifier = Modifier.weight(1f)) {
-                                ExpressiveColorButton("Popup", currentTheme.popupBackgroundColor) {
+                                ExpressiveColorButton(stringResource(R.string.color_popup), currentTheme.popupBackgroundColor) {
                                     initialColorForPicker = currentTheme.popupBackgroundColor
                                     showColorPickerFor = { currentTheme = currentTheme.copy(popupBackgroundColor = it) }
                                 }
                             }
                             Box(modifier = Modifier.weight(1f)) {
-                                ExpressiveColorButton("Popup Texto", currentTheme.popupTextColor) {
+                                ExpressiveColorButton(stringResource(R.string.color_popup_text), currentTheme.popupTextColor) {
                                     initialColorForPicker = currentTheme.popupTextColor
                                     showColorPickerFor = { currentTheme = currentTheme.copy(popupTextColor = it) }
                                 }
@@ -479,13 +491,13 @@ fun ThemeEditorScreen(
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Box(modifier = Modifier.weight(1f)) {
-                                ExpressiveColorButton("Shift Activo", currentTheme.keyShiftActiveColor ?: currentTheme.keyTextColor) {
+                                ExpressiveColorButton(stringResource(R.string.color_shift_active), currentTheme.keyShiftActiveColor ?: currentTheme.keyTextColor) {
                                     initialColorForPicker = currentTheme.keyShiftActiveColor ?: currentTheme.keyTextColor
                                     showColorPickerFor = { currentTheme = currentTheme.copy(keyShiftActiveColor = it) }
                                 }
                             }
                             Box(modifier = Modifier.weight(1f)) {
-                                ExpressiveColorButton("Shift Inactivo", currentTheme.keyShiftInactiveColor ?: currentTheme.keyBackgroundSpecialColor) {
+                                ExpressiveColorButton(stringResource(R.string.color_shift_inactive), currentTheme.keyShiftInactiveColor ?: currentTheme.keyBackgroundSpecialColor) {
                                     initialColorForPicker = currentTheme.keyShiftInactiveColor ?: currentTheme.keyBackgroundSpecialColor
                                     showColorPickerFor = { currentTheme = currentTheme.copy(keyShiftInactiveColor = it) }
                                 }
@@ -496,12 +508,12 @@ fun ThemeEditorScreen(
             }
 
             // Section 3: Individual Key Colors
-            item { CategoryHeader("Colores Individuales", Icons.Default.TouchApp) }
+            item { CategoryHeader(stringResource(R.string.theme_editor_individual_colors), Icons.Default.TouchApp) }
             item {
                 SettingsCardContainer {
                     SwitchPreferenceItem(
-                        title = "Personalizar por tecla",
-                        subtitle = "Toca una tecla en la vista previa para cambiar su color",
+                        title = stringResource(R.string.theme_editor_customize_per_key),
+                        subtitle = stringResource(R.string.theme_editor_customize_per_key_summary),
                         checked = editIndividualKeys,
                         onCheckedChange = { editIndividualKeys = it },
                         icon = Icons.Default.TouchApp
@@ -513,7 +525,7 @@ fun ThemeEditorScreen(
                             TextButton(onClick = { currentTheme = currentTheme.copy(individualKeyColors = emptyMap()) }) {
                                 Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text("Restablecer colores")
+                                Text(stringResource(R.string.theme_editor_reset_colors))
                             }
                         }
                     }
@@ -521,12 +533,12 @@ fun ThemeEditorScreen(
             }
 
             // Section 4: Image and Effects
-            item { CategoryHeader("Imagen y Efectos", Icons.Default.Image) }
+            item { CategoryHeader(stringResource(R.string.theme_editor_image_effects), Icons.Default.Image) }
             item {
                 SettingsCardContainer {
                     ListItem(
-                        headlineContent = { Text(if (currentTheme.backgroundImageUri == null) "Fondo sin imagen" else "Imagen seleccionada", fontWeight = FontWeight.SemiBold) },
-                        supportingContent = { Text("Selecciona o recorta una foto de tu galería") },
+                        headlineContent = { Text(if (currentTheme.backgroundImageUri == null) stringResource(R.string.theme_editor_no_image) else stringResource(R.string.theme_editor_image_selected), fontWeight = FontWeight.SemiBold) },
+                        supportingContent = { Text(stringResource(R.string.theme_editor_pick_image_summary)) },
                         leadingContent = { Icon(Icons.Default.Image, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         modifier = Modifier.clickable { pickImageLauncher.launch("image/*") }
@@ -535,7 +547,7 @@ fun ThemeEditorScreen(
                     if (currentTheme.backgroundImageUri != null) {
                         SettingsGap()
                         ListItem(
-                            headlineContent = { Text("Eliminar imagen", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold) },
+                            headlineContent = { Text(stringResource(R.string.theme_editor_delete_image), color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold) },
                             leadingContent = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
                             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                             modifier = Modifier.clickable { currentTheme = currentTheme.copy(backgroundImageUri = null) }
@@ -543,23 +555,23 @@ fun ThemeEditorScreen(
                     }
 
                     SettingsGap()
-                    ExpressiveSliderSetting("Opacidad de fondo", currentTheme.backgroundOpacity, 0f..1f) {
+                    ExpressiveSliderSetting(stringResource(R.string.theme_editor_bg_opacity), currentTheme.backgroundOpacity, 0f..1f) {
                         currentTheme = currentTheme.copy(backgroundOpacity = it)
                     }
                     SettingsGap()
-                    ExpressiveSliderSetting("Desenfoque de fondo", currentTheme.backgroundBlur, 0f..25f) {
+                    ExpressiveSliderSetting(stringResource(R.string.theme_editor_bg_blur), currentTheme.backgroundBlur, 0f..25f) {
                         currentTheme = currentTheme.copy(backgroundBlur = it)
                     }
                     SettingsGap()
-                    ExpressiveSliderSetting("Desenfoque de teclas", currentTheme.keysBlur, 0f..25f) {
+                    ExpressiveSliderSetting(stringResource(R.string.theme_editor_keys_blur), currentTheme.keysBlur, 0f..25f) {
                         currentTheme = currentTheme.copy(keysBlur = it)
                     }
                     SettingsGap()
-                    ExpressiveSliderSetting("Opacidad de teclas", currentTheme.keysOpacity, 0f..1f) {
+                    ExpressiveSliderSetting(stringResource(R.string.theme_editor_keys_opacity), currentTheme.keysOpacity, 0f..1f) {
                         currentTheme = currentTheme.copy(keysOpacity = it)
                     }
                     SettingsGap()
-                    ExpressiveSliderSetting("Grosor de borde", currentTheme.keyStrokeWidth, 0f..10f) {
+                    ExpressiveSliderSetting(stringResource(R.string.theme_editor_stroke_width), currentTheme.keyStrokeWidth, 0f..10f) {
                         currentTheme = currentTheme.copy(keyStrokeWidth = it)
                     }
                 }
@@ -765,7 +777,7 @@ fun ColorPickerDialog(
         shape = RoundedCornerShape(28.dp),
         title = {
             Text(
-                text = "Seleccionar color",
+                text = stringResource(R.string.color_picker_title),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
@@ -788,7 +800,7 @@ fun ColorPickerDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("Original", style = MaterialTheme.typography.labelSmall)
+                        Text(stringResource(R.string.color_original), style = MaterialTheme.typography.labelSmall)
                         Spacer(Modifier.height(6.dp))
                         Box(
                             modifier = Modifier
@@ -805,7 +817,7 @@ fun ColorPickerDialog(
                     )
 
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("Nuevo", style = MaterialTheme.typography.labelSmall)
+                        Text(stringResource(R.string.color_new), style = MaterialTheme.typography.labelSmall)
                         Spacer(Modifier.height(6.dp))
                         Box(
                             modifier = Modifier
@@ -830,7 +842,7 @@ fun ColorPickerDialog(
                 )
 
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    Text("Brillo", style = MaterialTheme.typography.labelSmall)
+                    Text(stringResource(R.string.color_brightness), style = MaterialTheme.typography.labelSmall)
                     Spacer(Modifier.height(2.dp))
                     BrightnessSlider(
                         modifier = Modifier.fillMaxWidth().height(30.dp).clip(RoundedCornerShape(16.dp)),
@@ -839,7 +851,7 @@ fun ColorPickerDialog(
                 }
 
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    Text("Opacidad", style = MaterialTheme.typography.labelSmall)
+                    Text(stringResource(R.string.color_opacity), style = MaterialTheme.typography.labelSmall)
                     Spacer(Modifier.height(2.dp))
                     AlphaSlider(
                         modifier = Modifier.fillMaxWidth().height(30.dp).clip(RoundedCornerShape(16.dp)),
@@ -860,15 +872,15 @@ fun ColorPickerDialog(
                             isHexValid = false
                         }
                     },
-                    label = { Text("Código Hexadecimal") },
+                    label = { Text(stringResource(R.string.color_hex_code)) },
                     singleLine = true,
                     isError = !isHexValid,
-                    supportingText = if (!isHexValid) { { Text("Ej: #FF4285F4 o #4285F4") } } else null,
+                    supportingText = if (!isHexValid) { { Text(stringResource(R.string.color_hex_hint)) } } else null,
                     trailingIcon = {
                         if (isHexValid) {
-                            Icon(Icons.Default.CheckCircle, contentDescription = "Válido", tint = MaterialTheme.colorScheme.primary)
+                            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         } else {
-                            Icon(Icons.Default.Warning, contentDescription = "Inválido", tint = MaterialTheme.colorScheme.error)
+                            Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error)
                         }
                     },
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
@@ -877,7 +889,7 @@ fun ColorPickerDialog(
                 )
 
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    Text("Paleta rápida", style = MaterialTheme.typography.labelSmall)
+                    Text(stringResource(R.string.color_quick_palette), style = MaterialTheme.typography.labelSmall)
                     Spacer(Modifier.height(6.dp))
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -908,12 +920,12 @@ fun ColorPickerDialog(
         },
         confirmButton = {
             Button(onClick = { onConfirm(selectedColor.toArgb()) }, enabled = isHexValid) {
-                Text("Confirmar")
+                Text(stringResource(R.string.btn_confirm))
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancelar")
+                Text(stringResource(R.string.btn_cancel))
             }
         }
     )

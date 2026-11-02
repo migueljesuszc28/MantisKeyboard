@@ -83,6 +83,52 @@ fun KeyboardMainSection(
         }
     }
 
+    val currentIsResizeMode by rememberUpdatedState(isResizeMode)
+    val currentService by rememberUpdatedState(service)
+    val currentViewModel by rememberUpdatedState(viewModel)
+
+    val keyboardListener = remember {
+        object : KeyboardView.Listener {
+            override fun onChar(text: String) {
+                if (!currentIsResizeMode) currentViewModel.onCharTyped(text)
+            }
+            override fun onCharWithPoint(text: String, x: Float, y: Float) {
+                if (!currentIsResizeMode) currentService?.recordTouchPoint(text, x, y)
+            }
+            override fun onDelete() {
+                if (!currentIsResizeMode) currentViewModel.onDelete()
+            }
+            override fun onEnter() {
+                if (!currentIsResizeMode) currentViewModel.onEnter()
+            }
+            override fun onLongPressSelect(char: String) {
+                if (!currentIsResizeMode) currentViewModel.onCharTyped(char)
+            }
+            override fun onSymbolPageChange(page: String) {}
+            override fun onLayoutUpdated(keyCenters: Map<Char, PointF>) {
+                currentService?.updateKeyCenters(keyCenters)
+            }
+            override fun onGesture(points: List<PointF>) {
+                val kbView = currentService?.mKeyboardView ?: return
+                if (!currentIsResizeMode) currentService?.handleGesture(points, kbView.allKeys)
+            }
+            override fun onLiveGesture(points: List<PointF>) {
+                val kbView = currentService?.mKeyboardView ?: return
+                if (!currentIsResizeMode) currentService?.handleLiveGesture(points, kbView.allKeys)
+            }
+            override fun onKeyClick(key: KeyboardLayoutEngine.Key) {
+                if (currentIsResizeMode) return
+                when (key.type) {
+                    KeyboardLayoutEngine.KeyType.EMOJI -> currentViewModel.setCurrentView("emoji")
+                    KeyboardLayoutEngine.KeyType.CLIPBOARD -> currentViewModel.setCurrentView("clipboard")
+                    KeyboardLayoutEngine.KeyType.FUNCTIONS -> currentViewModel.setCurrentView("functions")
+                    KeyboardLayoutEngine.KeyType.TOGGLE -> currentService?.symbolsTypedCount = 0
+                    else -> {}
+                }
+            }
+        }
+    }
+
     AndroidView(
         factory = { ctx ->
             KeyboardView(ctx).apply {
@@ -95,48 +141,13 @@ fun KeyboardMainSection(
                 this.isSplitMode = isSplitMode
                 service?.mKeyboardView = this
                 this.drawBackground = !hasBackgroundImage
-                listener = object : KeyboardView.Listener {
-                    override fun onChar(text: String) {
-                        if (!isResizeMode) viewModel.onCharTyped(text)
-                    }
-                    override fun onCharWithPoint(text: String, x: Float, y: Float) {
-                        if (!isResizeMode) service?.recordTouchPoint(text, x, y)
-                    }
-                    override fun onDelete() {
-                        if (!isResizeMode) viewModel.onDelete()
-                    }
-                    override fun onEnter() {
-                        if (!isResizeMode) viewModel.onEnter()
-                    }
-                    override fun onLongPressSelect(char: String) {
-                        if (!isResizeMode) viewModel.onCharTyped(char)
-                    }
-                    override fun onSymbolPageChange(page: String) {}
-                    override fun onLayoutUpdated(keyCenters: Map<Char, PointF>) {
-                        service?.updateKeyCenters(keyCenters)
-                    }
-                    override fun onGesture(points: List<PointF>) {
-                        if (!isResizeMode) service?.handleGesture(points, allKeys)
-                    }
-                    override fun onLiveGesture(points: List<PointF>) {
-                        if (!isResizeMode) service?.handleLiveGesture(points, allKeys)
-                    }
-                    override fun onKeyClick(key: KeyboardLayoutEngine.Key) {
-                        if (isResizeMode) return
-                        when(key.type) {
-                            KeyboardLayoutEngine.KeyType.EMOJI -> viewModel.setCurrentView("emoji")
-                            KeyboardLayoutEngine.KeyType.CLIPBOARD -> viewModel.setCurrentView("clipboard")
-                            KeyboardLayoutEngine.KeyType.FUNCTIONS -> viewModel.setCurrentView("functions")
-                            KeyboardLayoutEngine.KeyType.TOGGLE -> service?.symbolsTypedCount = 0
-                            else -> {}
-                        }
-                    }
-                }
+                this.listener = keyboardListener
             }
         },
         update = { view ->
             view.isResizeMode = isResizeMode
             view.sharedTypeface = nunitoTypeface
+            view.drawBackground = !hasBackgroundImage
             view.keyboardTheme = theme
             view.language = currentLocale
             view.layoutType = layoutType
@@ -144,7 +155,6 @@ fun KeyboardMainSection(
             if (isResizeMode) {
                 view.setCustomKeyboardHeight(tempKeyboardHeight)
             }
-            view.drawBackground = !hasBackgroundImage
             view.visibility = if (keyboardVisible) View.VISIBLE else View.INVISIBLE
 
             view.fontPages = service?.fontPages ?: emptyList()
@@ -162,31 +172,7 @@ fun KeyboardMainSection(
                 view.isMultiLine = isMultiLine
             }
 
-            view.listener = object : KeyboardView.Listener {
-                override fun onChar(text: String) { viewModel.onCharTyped(text) }
-                override fun onCharWithPoint(text: String, x: Float, y: Float) {
-                    service?.recordTouchPoint(text, x, y)
-                }
-                override fun onDelete() { viewModel.onDelete() }
-                override fun onEnter() { viewModel.onEnter() }
-                override fun onLongPressSelect(char: String) { viewModel.onCharTyped(char) }
-                override fun onSymbolPageChange(page: String) {}
-                override fun onLayoutUpdated(keyCenters: Map<Char, PointF>) {
-                    service?.updateKeyCenters(keyCenters)
-                }
-                override fun onGesture(points: List<PointF>) {
-                    service?.handleGesture(points, view.allKeys)
-                }
-                override fun onKeyClick(key: KeyboardLayoutEngine.Key) {
-                    when(key.type) {
-                        KeyboardLayoutEngine.KeyType.EMOJI -> viewModel.setCurrentView("emoji")
-                        KeyboardLayoutEngine.KeyType.CLIPBOARD -> viewModel.setCurrentView("clipboard")
-                        KeyboardLayoutEngine.KeyType.FUNCTIONS -> viewModel.setCurrentView("functions")
-                        KeyboardLayoutEngine.KeyType.TOGGLE -> service?.symbolsTypedCount = 0
-                        else -> {}
-                    }
-                }
-            }
+            view.listener = keyboardListener
         },
         modifier = Modifier.fillMaxWidth().then(if (isSearchActive) Modifier.padding(top = 180.dp) else Modifier)
     )

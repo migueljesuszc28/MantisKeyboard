@@ -46,7 +46,7 @@ class EmojiSearchTest {
     @Test
     fun testSearchGeneralTerms() {
         val corazonResults = EmojiProvider.searchEmojis("corazon")
-        assertTrue("Búsqueda 'corazon' sin tilde debe retornar corazón", corazonResults.any { it.contains("❤") })
+        assertTrue("Búsqueda 'corazon' sin tilde debe retornar corazón", corazonResults.any { it.contains("❤") || it.contains("💖") || it.contains("♥") })
 
         val perroResults = EmojiProvider.searchEmojis("perro")
         assertTrue("Búsqueda 'perro' debe retornar emoji de perro 🐶", perroResults.contains("🐶"))

@@ -58,6 +58,7 @@ import com.example.mantiskeyboard.ui.component.GlassEffectConfig
 import com.example.mantiskeyboard.ui.component.liquidGlass
 import com.example.mantiskeyboard.ui.keyboard.components.FloatingKeyboardContainer
 import com.example.mantiskeyboard.ui.keyboard.components.LocalKeyBounceEnabled
+import com.example.mantiskeyboard.ui.keyboard.components.LocalKeyboardLocale
 import com.example.mantiskeyboard.ui.keyboard.components.ResizeOverlay
 import com.example.mantiskeyboard.ui.keyboard.components.rememberKeyBounceEnabled
 import com.example.mantiskeyboard.ui.keyboard.components.rememberMorphingShape
@@ -167,7 +168,10 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
     val isWideScreen = configuration.screenWidthDp > 600
     val maxDockedWidth = if (isLandscape || isWideScreen) 580.dp else Dp.Unspecified
 
+    val keyboardLocale by viewModel.currentLocale.collectAsState()
+
     CompositionLocalProvider(
+        LocalKeyboardLocale provides keyboardLocale,
         LocalKeyBounceEnabled provides keyBounceEnabled,
         LocalAppBackdrop provides keyboardBackdrop,
         LocalGlassEffectConfig provides glassConfig

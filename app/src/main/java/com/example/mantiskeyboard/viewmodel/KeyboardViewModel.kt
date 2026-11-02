@@ -84,6 +84,10 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     private val _recentEmojis = MutableStateFlow<List<String>>(emptyList())
     val recentEmojis: StateFlow<List<String>> = _recentEmojis.asStateFlow()
 
+    // Lista pendiente de emojis recientes para diferir el reordenamiento visual (estilo Gboard)
+    // hasta cambiar de categoría o cerrar el panel de emojis.
+    private var pendingRecentEmojis: List<String>? = null
+
     private val _filteredEmojiList = MutableStateFlow<List<EmojiProvider.EmojiGridItem>>(emptyList())
     val filteredEmojiList: StateFlow<List<EmojiProvider.EmojiGridItem>> = _filteredEmojiList.asStateFlow()
 
@@ -351,6 +355,9 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     }
 
     fun setCurrentView(view: String, context: Context? = null) {
+        if (_currentView.value == "emoji" && view != "emoji") {
+            commitPendingRecentEmojis()
+        }
         _currentView.value = view
         _isResizeMode.value = false
         _clipboardItemWithOptions.value = null
@@ -363,6 +370,8 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         if (view != "emoji") {
             _emojiSearchQuery.value = ""
             _isEmojiSearchActive.value = false
+        } else {
+            commitPendingRecentEmojis()
         }
         if (view != "credentials") {
             _credentialsSearchQuery.value = ""
@@ -451,22 +460,33 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     }
 
     fun updateRecentEmojis(emojis: List<String>) {
-        _recentEmojis.value = emojis
+        val effective = pendingRecentEmojis ?: emojis
+        pendingRecentEmojis = null
+        _recentEmojis.value = effective
         updateFilteredEmojiList()
     }
 
+    fun commitPendingRecentEmojis() {
+        val pending = pendingRecentEmojis ?: return
+        pendingRecentEmojis = null
+        if (_recentEmojis.value != pending) {
+            _recentEmojis.value = pending
+            updateFilteredEmojiList()
+        }
+    }
+
     fun saveRecentEmoji(context: Context, emoji: String) {
-        val current = _recentEmojis.value
+        val current = pendingRecentEmojis ?: _recentEmojis.value
         val targetCanonical = EmojiProvider.getCanonicalEmoji(emoji)
         val filtered = current.filter { EmojiProvider.getCanonicalEmoji(it) != targetCanonical }
         val newList = (listOf(emoji) + filtered).take(30)
-        _recentEmojis.value = newList
+        pendingRecentEmojis = newList
+        val appContext = context.applicationContext
         viewModelScope.launch(Dispatchers.IO) {
-            ThemeUtils.getDataStore(context).edit { prefs ->
+            ThemeUtils.getDataStore(appContext).edit { prefs ->
                 prefs[ThemeUtils.RECENT_EMOJIS] = newList.joinToString(",")
             }
         }
-        updateFilteredEmojiList()
     }
 
     fun updateEmojiSearchQuery(query: String) {

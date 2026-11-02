@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,6 +47,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.data.repository.ThemeUtils.enableMaxRefreshRate
 import com.example.mantiskeyboard.ui.component.ExpressiveLoadingScreen
@@ -141,7 +143,7 @@ fun FontSelectorScreen(onBack: () -> Unit) {
     }
 
     val showDefaultSystem = remember(searchQuery) {
-        searchQuery.isBlank() || "sistema".contains(searchQuery, ignoreCase = true)
+        searchQuery.isBlank() || "sistema".contains(searchQuery, ignoreCase = true) || "system".contains(searchQuery, ignoreCase = true)
     }
 
     val showDefaultNunito = remember(searchQuery) {
@@ -193,7 +195,7 @@ fun FontSelectorScreen(onBack: () -> Unit) {
                     LargeTopAppBar(
                         title = {
                             Text(
-                                "Fuente del Teclado",
+                                stringResource(R.string.setting_keyboard_font),
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -206,7 +208,7 @@ fun FontSelectorScreen(onBack: () -> Unit) {
                                 interactionSource = backInteraction,
                                 modifier = Modifier.padding(start = 4.dp).size(48.dp)
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Atrás")
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.btn_back))
                             }
                         },
                         actions = {
@@ -221,7 +223,7 @@ fun FontSelectorScreen(onBack: () -> Unit) {
                             ) {
                                 Icon(
                                     if (isSearchActive) Icons.Default.Close else Icons.Default.Search,
-                                    contentDescription = "Buscar"
+                                    contentDescription = stringResource(R.string.key_action_search)
                                 )
                             }
                         },
@@ -243,7 +245,7 @@ fun FontSelectorScreen(onBack: () -> Unit) {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 8.dp),
-                            placeholder = { Text("Buscar fuente...") },
+                            placeholder = { Text(stringResource(R.string.search_font_hint)) },
                             leadingIcon = { Icon(Icons.Default.Search, null) },
                             trailingIcon = {
                                 if (searchQuery.isNotEmpty()) {
@@ -276,8 +278,8 @@ fun FontSelectorScreen(onBack: () -> Unit) {
                         "application/x-zip-compressed"
                     ))
                 },
-                icon = { Icon(Icons.Default.Add, contentDescription = "Importar fuente") },
-                text = { Text("Importar fuente", fontWeight = FontWeight.Bold) },
+                icon = { Icon(Icons.Default.Add, contentDescription = stringResource(R.string.btn_import_font)) },
+                text = { Text(stringResource(R.string.btn_import_font), fontWeight = FontWeight.Bold) },
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
                 shape = fabShape,
@@ -295,8 +297,8 @@ fun FontSelectorScreen(onBack: () -> Unit) {
         ) { loading ->
             if (loading) {
                 ExpressiveLoadingScreen(
-                    title = "Cargando fuentes",
-                    subtitle = "Escaneando catálogo de fuentes...",
+                    title = stringResource(R.string.loading_fonts_title),
+                    subtitle = stringResource(R.string.loading_fonts_subtitle),
                     icon = Icons.Default.FontDownload,
                     modifier = Modifier.padding(padding)
                 )
@@ -310,12 +312,12 @@ fun FontSelectorScreen(onBack: () -> Unit) {
                 ) {
                     // FUENTES PREDETERMINADAS
                     if (showDefaultSystem || showDefaultNunito) {
-                        item { CategoryHeader("Fuentes Predeterminadas", Icons.Default.FontDownload) }
+                        item { CategoryHeader(stringResource(R.string.fonts_default_section), Icons.Default.FontDownload) }
                         item {
                             SettingsCardContainer {
                                 if (showDefaultSystem) {
                                     FontOptionItem(
-                                        name = "Sistema",
+                                        name = stringResource(R.string.font_system),
                                         isSelected = selectedFontPath == "system",
                                         fontFamily = FontFamily.Default,
                                         onClick = { scope.launch { dataStore.edit { it[customFontKey] = "system" } } }
@@ -338,7 +340,7 @@ fun FontSelectorScreen(onBack: () -> Unit) {
 
                     // FUENTES PERSONALIZADAS
                     if (customFonts.isNotEmpty() || (searchQuery.isNotBlank() && filteredCustomFonts.isNotEmpty())) {
-                        item { CategoryHeader("Fuentes Personalizadas", Icons.Default.Add) }
+                        item { CategoryHeader(stringResource(R.string.fonts_custom_section), Icons.Default.Add) }
                         item {
                             SettingsCardContainer {
                                 if (filteredCustomFonts.isEmpty()) {
@@ -349,7 +351,7 @@ fun FontSelectorScreen(onBack: () -> Unit) {
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
-                                            text = if (searchQuery.isBlank()) "No has importado fuentes (.ttf / .otf). Usa el botón inferior para añadir tus propias fuentes." else "No se encontraron fuentes personalizadas para \"$searchQuery\"",
+                                            text = if (searchQuery.isBlank()) stringResource(R.string.fonts_custom_empty) else stringResource(R.string.fonts_custom_no_results_for, searchQuery),
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -394,7 +396,7 @@ fun FontSelectorScreen(onBack: () -> Unit) {
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "No se encontraron resultados para \"$searchQuery\"",
+                                    text = stringResource(R.string.search_no_results_for, searchQuery),
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = MaterialTheme.colorScheme.outline
                                 )
@@ -444,7 +446,7 @@ fun FontOptionItem(
                 IconButton(onClick = onDelete) {
                     Icon(
                         Icons.Default.Delete,
-                        contentDescription = "Eliminar",
+                        contentDescription = stringResource(R.string.delete),
                         tint = MaterialTheme.colorScheme.error,
                         modifier = Modifier.size(20.dp)
                     )

@@ -26,21 +26,34 @@ object CredentialsManager {
 
     private const val PREFS_FILENAME = "secure_credentials_prefs"
 
+    @Volatile
+    private var cachedPrefs: SharedPreferences? = null
+
     @Suppress("DEPRECATION")
     private fun getPrefs(context: Context): SharedPreferences {
-        return try {
-            createEncryptedPrefs(context)
-        } catch (_: Exception) {
-            // Backup or reinstall invalidated the Keystore master key.
-            // Clear unreadable encrypted preferences file and recreate cleanly.
-            try {
-                context.deleteSharedPreferences(PREFS_FILENAME)
-            } catch (_: Exception) {}
-            try {
-                createEncryptedPrefs(context)
+        cachedPrefs?.let { return it }
+        synchronized(this) {
+            cachedPrefs?.let { return it }
+            val appCtx = context.applicationContext ?: context
+            val prefs = try {
+                createEncryptedPrefs(appCtx)
             } catch (_: Exception) {
-                context.getSharedPreferences(PREFS_FILENAME, Context.MODE_PRIVATE)
+                // Reintentar una vez antes de asumir corrupción de Keystore
+                try {
+                    createEncryptedPrefs(appCtx)
+                } catch (_: Exception) {
+                    try {
+                        appCtx.deleteSharedPreferences(PREFS_FILENAME)
+                    } catch (_: Exception) {}
+                    try {
+                        createEncryptedPrefs(appCtx)
+                    } catch (_: Exception) {
+                        appCtx.getSharedPreferences(PREFS_FILENAME, Context.MODE_PRIVATE)
+                    }
+                }
             }
+            cachedPrefs = prefs
+            return prefs
         }
     }
 

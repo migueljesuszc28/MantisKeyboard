@@ -30,9 +30,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.annotation.StringRes
+import com.example.mantiskeyboard.data.repository.ThemeUtils.getKeyboardString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.repository.KeyboardTheme
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.logic.managers.FeedbackManager
@@ -49,6 +52,17 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 
 val LocalKeyBounceEnabled = staticCompositionLocalOf { true }
+
+/** Idioma del teclado (independiente del idioma de la app). */
+val LocalKeyboardLocale = staticCompositionLocalOf { "es" }
+
+/** Resuelve un string usando el idioma del teclado en lugar del idioma de la app. */
+@Composable
+fun keyboardStringResource(@StringRes id: Int): String {
+    val context = LocalContext.current
+    val locale = LocalKeyboardLocale.current
+    return remember(id, locale, context) { context.getKeyboardString(id, locale) }
+}
 
 /**
  * Returns a [Shape] (RoundedCornerShape) that animates its corner radius
@@ -196,7 +210,7 @@ fun EmojiSearchBar(
             ) {
                 Icon(
                     imageVector = Icons.Default.Keyboard,
-                    contentDescription = "Cerrar",
+                    contentDescription = keyboardStringResource(R.string.btn_close),
                     tint = iconColor,
                     modifier = Modifier.size(20.dp)
                 )
@@ -234,7 +248,7 @@ fun EmojiSearchBar(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = query.ifEmpty { "Buscar emoji..." },
+                    text = query.ifEmpty { keyboardStringResource(R.string.emoji_search_hint) },
                     color = textColor,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium
@@ -290,7 +304,7 @@ fun CredentialsSearchBar(
         ) {
             Icon(
                 imageVector = Icons.Default.Keyboard,
-                contentDescription = "Cerrar",
+                contentDescription = keyboardStringResource(R.string.btn_close),
                 tint = iconColor,
                 modifier = Modifier.size(20.dp)
             )
@@ -327,7 +341,7 @@ fun CredentialsSearchBar(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = query.ifEmpty { "Buscar contraseña..." },
+                    text = query.ifEmpty { keyboardStringResource(R.string.credentials_search_hint) },
                     color = textColor,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium
@@ -378,7 +392,7 @@ fun PanelHeader(
         ) {
             Icon(
                 imageVector = Icons.Default.Keyboard,
-                contentDescription = "Volver",
+                contentDescription = keyboardStringResource(R.string.btn_back),
                 tint = iconColor,
                 modifier = Modifier.size(20.dp)
             )

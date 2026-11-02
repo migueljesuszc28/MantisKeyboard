@@ -29,12 +29,14 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
+import com.example.mantiskeyboard.R
 
 // --- IMPORTACIONES DEL SISTEMA LIQUID GLASS Y BACKDROP DE TU PROYECTO ---
 import com.example.mantiskeyboard.ui.component.*
@@ -113,7 +115,7 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                 LargeTopAppBar(
                     title = {
                         Text(
-                            "Efecto Liquid Glass",
+                            stringResource(R.string.setting_liquid_glass_title),
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -128,7 +130,7 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Atrás"
+                                contentDescription = stringResource(R.string.btn_back)
                             )
                         }
                     },
@@ -162,12 +164,12 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
             }
 
             // --- SECCIÓN 1: Estado y Estilo del Cristal ---
-            item { CategoryHeader("Estado y Estilo del Cristal", Icons.Default.AutoAwesome) }
+            item { CategoryHeader(stringResource(R.string.section_glass_status_style), Icons.Default.AutoAwesome) }
             item {
                 SettingsCardContainer {
                     SwitchPreference(
-                        title = "Efecto Liquid Glass",
-                        subtitle = "Activar efecto de cristal en la interfaz del teclado",
+                        title = stringResource(R.string.setting_liquid_glass_title),
+                        subtitle = stringResource(R.string.glass_enabled_summary),
                         key = ThemeUtils.GLASS_GLOBAL_ENABLED,
                         defaultValue = true,
                         icon = Icons.Default.WaterDrop,
@@ -179,13 +181,13 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                     var showStyleDialog by remember { mutableStateOf(false) }
 
                     ListItem(
-                        headlineContent = { Text("Estilo del Cristal", fontWeight = FontWeight.SemiBold) },
+                        headlineContent = { Text(stringResource(R.string.glass_style_title), fontWeight = FontWeight.SemiBold) },
                         supportingContent = {
                             Text(
                                 when (currentConfig.style) {
-                                    GlassStyle.LIQUID -> "Cristal Líquido Real (Lente, Brillo y Refracción)"
-                                    GlassStyle.BLUR -> "Difuminado Esmerilado (Solo Blur Suave)"
-                                    GlassStyle.TRANSPARENT -> "Translúcido Tintado Simple"
+                                    GlassStyle.LIQUID -> stringResource(R.string.glass_style_liquid_summary)
+                                    GlassStyle.BLUR -> stringResource(R.string.glass_style_blur_summary)
+                                    GlassStyle.TRANSPARENT -> stringResource(R.string.glass_style_transparent_summary)
                                 }
                             )
                         },
@@ -197,13 +199,13 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                     if (showStyleDialog) {
                         AlertDialog(
                             onDismissRequest = { showStyleDialog = false },
-                            title = { Text("Seleccionar estilo de cristal") },
+                            title = { Text(stringResource(R.string.select_glass_style_dialog)) },
                             text = {
                                 Column {
                                     listOf(
-                                        GlassStyle.LIQUID to "Cristal Líquido Real (Refracción M3)",
-                                        GlassStyle.BLUR to "Difuminado Esmerilado (Blur Suave)",
-                                        GlassStyle.TRANSPARENT to "Translúcido Tintado Simple"
+                                        GlassStyle.LIQUID to stringResource(R.string.glass_style_liquid_option),
+                                        GlassStyle.BLUR to stringResource(R.string.glass_style_blur_option),
+                                        GlassStyle.TRANSPARENT to stringResource(R.string.glass_style_transparent_summary)
                                     ).forEach { (styleOption, label) ->
                                         Row(
                                             modifier = Modifier
@@ -231,7 +233,7 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                                 }
                             },
                             confirmButton = {
-                                TextButton(onClick = { showStyleDialog = false }) { Text("Cancelar") }
+                                TextButton(onClick = { showStyleDialog = false }) { Text(stringResource(R.string.btn_cancel)) }
                             }
                         )
                     }
@@ -239,12 +241,12 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
             }
 
             // --- SECCIÓN 2: Desenfoque y Refracción ---
-            item { CategoryHeader("Desenfoque y Refracción", Icons.Default.BlurOn) }
+            item { CategoryHeader(stringResource(R.string.section_blur_refraction), Icons.Default.BlurOn) }
             item {
                 SettingsCardContainer {
                     FloatSliderPreference(
-                        title = "Radio de desenfoque (Blur)",
-                        subtitle = "Intensidad del difuminado de fondo",
+                        title = stringResource(R.string.glass_blur_radius),
+                        subtitle = stringResource(R.string.glass_blur_radius_summary),
                         value = currentConfig.blurRadius,
                         min = 0f,
                         max = 50f,
@@ -263,8 +265,8 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
                     FloatSliderPreference(
-                        title = "Vibrancia / Saturación",
-                        subtitle = "Intensidad de color reflejada a través del cristal",
+                        title = stringResource(R.string.glass_vibrancy),
+                        subtitle = stringResource(R.string.glass_vibrancy_summary),
                         value = currentConfig.vibrancy * 100f / 1.2f,
                         min = 0f,
                         max = 166f,
@@ -284,8 +286,8 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
                     FloatSliderPreference(
-                        title = "Altura de lente (Refracción)",
-                        subtitle = "Curvatura 3D en los bordes de la lente",
+                        title = stringResource(R.string.glass_lens_height),
+                        subtitle = stringResource(R.string.glass_lens_height_summary),
                         value = currentConfig.lensHeight * 100f,
                         min = 0f,
                         max = 100f,
@@ -304,8 +306,8 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
                     FloatSliderPreference(
-                        title = "Cantidad de lente",
-                        subtitle = "Magnitud del efecto de refracción óptica",
+                        title = stringResource(R.string.glass_lens_amount),
+                        subtitle = stringResource(R.string.glass_lens_amount_summary),
                         value = currentConfig.lensAmount * 100f,
                         min = 0f,
                         max = 100f,
@@ -324,12 +326,12 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
             }
 
             // --- SECCIÓN 3: Superficie y Efectos 3D ---
-            item { CategoryHeader("Superficie y Efectos 3D", Icons.Default.Layers) }
+            item { CategoryHeader(stringResource(R.string.section_surface_3d_effects), Icons.Default.Layers) }
             item {
                 SettingsCardContainer {
                     FloatSliderPreference(
-                        title = "Opacidad de superficie",
-                        subtitle = "Transparencia de la capa de color sobre el cristal",
+                        title = stringResource(R.string.glass_surface_opacity),
+                        subtitle = stringResource(R.string.glass_surface_opacity_summary),
                         value = currentConfig.surfaceOpacity * 100f,
                         min = 0f,
                         max = 100f,
@@ -348,8 +350,8 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
                     SwitchPreference(
-                        title = "Efecto de profundidad",
-                        subtitle = "Relieve tridimensional avanzado en bordes",
+                        title = stringResource(R.string.glass_depth_effect),
+                        subtitle = stringResource(R.string.glass_depth_effect_summary),
                         key = ThemeUtils.GLASS_DEPTH_EFFECT,
                         defaultValue = false,
                         icon = Icons.Default.ViewInAr,
@@ -359,8 +361,8 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
                     SwitchPreference(
-                        title = "Aberración cromática",
-                        subtitle = "Dispersión prismática de color en los contornos",
+                        title = stringResource(R.string.glass_chromatic_aberration),
+                        subtitle = stringResource(R.string.glass_chromatic_aberration_summary),
                         key = ThemeUtils.GLASS_CHROMATIC_ABERRATION,
                         defaultValue = false,
                         icon = Icons.Default.FilterVintage,
@@ -390,7 +392,7 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
-                        Text("Restablecer ajustes de Liquid Glass", fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.btn_reset_liquid_glass), fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -426,7 +428,7 @@ fun LiquidGlassLivePreviewCard(config: GlassEffectConfig) {
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "Previsualización en Vivo",
+                    text = stringResource(R.string.glass_live_preview),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary

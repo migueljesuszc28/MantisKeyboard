@@ -32,11 +32,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.data.repository.ThemeUtils.enableMaxRefreshRate
 import com.example.mantiskeyboard.ui.settings.rememberMorphingShape
@@ -184,7 +186,7 @@ fun CropImageScreen(
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = "Barra de sugerencias",
+                                text = stringResource(R.string.crop_suggestions_bar),
                                 color = Color.White.copy(alpha = 0.9f),
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold
@@ -205,7 +207,7 @@ fun CropImageScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "Margen inferior",
+                                text = stringResource(R.string.crop_bottom_margin),
                                 color = Color.White.copy(alpha = 0.75f),
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Medium
@@ -237,7 +239,7 @@ fun CropImageScreen(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "Pellizca para escalar • Arrastra para reencuadrar",
+                        text = stringResource(R.string.crop_gesture_instructions),
                         color = Color.White,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Medium
@@ -269,11 +271,11 @@ fun CropImageScreen(
                         ),
                         modifier = Modifier.size(48.dp)
                     ) {
-                        Icon(Icons.Default.Close, contentDescription = "Cancelar")
+                        Icon(Icons.Default.Close, contentDescription = stringResource(R.string.btn_cancel))
                     }
 
                     Text(
-                        text = "Recortar Imagen",
+                        text = stringResource(R.string.crop_image_title),
                         color = Color.White,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
@@ -284,6 +286,7 @@ fun CropImageScreen(
                             val cropped = cropImageViewInstance?.getCroppedBitmap()
                             if (cropped != null) {
                                 val savedUri = saveBitmap(context, cropped)
+                                cropped.recycle()
                                 if (savedUri != null) {
                                     onDone(savedUri)
                                 }
@@ -298,7 +301,7 @@ fun CropImageScreen(
                         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)
                     ) {
                         Text(
-                            text = "Siguiente",
+                            text = stringResource(R.string.btn_next),
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold
                         )
@@ -316,10 +319,10 @@ private fun LayoutCoordinates.positionInRoot(): Offset {
 private fun saveBitmap(context: Context, bitmap: Bitmap): Uri? {
     val file = File(context.filesDir, "keyboard_bg_${System.currentTimeMillis()}.jpg")
     return try {
-        val out = FileOutputStream(file)
-        bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
-        out.flush()
-        out.close()
+        FileOutputStream(file).use { out ->
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
+            out.flush()
+        }
         Uri.fromFile(file)
     } catch (e: Exception) {
         e.printStackTrace()

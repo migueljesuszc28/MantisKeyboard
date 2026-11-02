@@ -24,6 +24,7 @@ class MantisKeyboardApplication : Application() {
         applicationScope.launch(Dispatchers.IO) {
             EmojiProvider.initialize(this@MantisKeyboardApplication)
             val appLang = ThemeUtils.getDataStore(this@MantisKeyboardApplication).data.first()[ThemeUtils.APP_LANGUAGE] ?: "es"
+            ThemeUtils.cachedAppLanguage = appLang
             if (appLang.isNotEmpty()) {
                 withContext(Dispatchers.Main) {
                     AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(appLang))

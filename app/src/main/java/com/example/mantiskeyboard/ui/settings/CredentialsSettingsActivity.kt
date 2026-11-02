@@ -33,11 +33,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.mantiskeyboard.R
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
@@ -77,10 +79,10 @@ class CredentialsSettingsActivity : FragmentActivity() {
                     val result = CredentialsManager.importFromCsv(this@CredentialsSettingsActivity, uri)
                     result.fold(
                         onSuccess = { count ->
-                            Toast.makeText(this@CredentialsSettingsActivity, "Se importaron $count credenciales", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(this@CredentialsSettingsActivity, getString(R.string.toast_credentials_imported, count), Toast.LENGTH_SHORT).show()
                         },
                         onFailure = { err ->
-                            Toast.makeText(this@CredentialsSettingsActivity, "Error al importar: ${err.localizedMessage}", Toast.LENGTH_LONG).show()
+                            Toast.makeText(this@CredentialsSettingsActivity, getString(R.string.toast_import_error, err.localizedMessage), Toast.LENGTH_LONG).show()
                         }
                     )
                     val list = CredentialsManager.getAllCredentials(this@CredentialsSettingsActivity)
@@ -155,7 +157,7 @@ class CredentialsSettingsActivity : FragmentActivity() {
                         ) {
                             Column {
                                 LargeTopAppBar(
-                                    title = { Text("Cuentas y Contraseñas", fontWeight = FontWeight.Bold) },
+                                    title = { Text(stringResource(R.string.credentials_title), fontWeight = FontWeight.Bold) },
                                     navigationIcon = {
                                         FilledTonalIconButton(
                                             onClick = { finish() },
@@ -163,7 +165,7 @@ class CredentialsSettingsActivity : FragmentActivity() {
                                             interactionSource = backInteraction,
                                             modifier = Modifier.padding(start = 4.dp).size(48.dp)
                                         ) {
-                                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver")
+                                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.btn_back))
                                         }
                                     },
                                     actions = {
@@ -176,7 +178,7 @@ class CredentialsSettingsActivity : FragmentActivity() {
                                                 interactionSource = uploadInteraction,
                                                 modifier = Modifier.size(48.dp)
                                             ) {
-                                                Icon(Icons.Default.UploadFile, contentDescription = "Importar CSV Google")
+                                                Icon(Icons.Default.UploadFile, contentDescription = stringResource(R.string.import_csv_desc))
                                             }
                                             Spacer(Modifier.width(8.dp))
                                             FilledTonalIconButton(
@@ -190,7 +192,7 @@ class CredentialsSettingsActivity : FragmentActivity() {
                                             ) {
                                                 Icon(
                                                     if (isSearchActive) Icons.Default.Close else Icons.Default.Search,
-                                                    contentDescription = "Buscar"
+                                                    contentDescription = stringResource(R.string.key_action_search)
                                                 )
                                             }
                                         }
@@ -213,7 +215,7 @@ class CredentialsSettingsActivity : FragmentActivity() {
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(horizontal = 16.dp, vertical = 8.dp),
-                                        placeholder = { Text("Buscar sitio o correo...") },
+                                        placeholder = { Text(stringResource(R.string.search_credentials_hint)) },
                                         leadingIcon = { Icon(Icons.Default.Search, null) },
                                         trailingIcon = {
                                             if (searchQuery.isNotEmpty()) {
@@ -244,7 +246,7 @@ class CredentialsSettingsActivity : FragmentActivity() {
                                 shape = fabShape,
                                 interactionSource = fabInteraction
                             ) {
-                                Icon(Icons.Default.Add, contentDescription = "Añadir credencial")
+                                Icon(Icons.Default.Add, contentDescription = stringResource(R.string.add_credential_desc))
                             }
                         }
                     }
@@ -276,14 +278,14 @@ class CredentialsSettingsActivity : FragmentActivity() {
                                 }
                                 Spacer(Modifier.height(16.dp))
                                 Text(
-                                    text = "Acceso Protegido",
+                                    text = stringResource(R.string.protected_access_title),
                                     style = MaterialTheme.typography.titleLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    text = "Autentícate con tu huella dactilar, rostro o PIN para ver tus contraseñas",
+                                    text = stringResource(R.string.protected_access_summary),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = androidx.compose.ui.text.style.TextAlign.Center
@@ -295,7 +297,7 @@ class CredentialsSettingsActivity : FragmentActivity() {
                                 ) {
                                     Icon(Icons.Default.Fingerprint, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(8.dp))
-                                    Text("Desbloquear")
+                                    Text(stringResource(R.string.btn_unlock))
                                 }
                             }
                         }
@@ -311,8 +313,8 @@ class CredentialsSettingsActivity : FragmentActivity() {
                         ) { loading ->
                             if (loading) {
                                 ExpressiveLoadingScreen(
-                                    title = "Cargando contraseñas",
-                                    subtitle = "Desencriptando credenciales de forma segura...",
+                                    title = stringResource(R.string.loading_credentials_title),
+                                    subtitle = stringResource(R.string.loading_credentials_subtitle),
                                     icon = Icons.Default.Key,
                                     modifier = Modifier.padding(padding)
                                 )
@@ -334,8 +336,8 @@ class CredentialsSettingsActivity : FragmentActivity() {
                                             color = MaterialTheme.colorScheme.surfaceContainerLow
                                         ) {
                                             SwitchPreference(
-                                                title = "Requerir biometría en el teclado",
-                                                subtitle = "Solicita huella o PIN al abrir las contraseñas en el teclado",
+                                                title = stringResource(R.string.setting_require_biometric_keyboard),
+                                                subtitle = stringResource(R.string.setting_require_biometric_keyboard_summary),
                                                 key = booleanPreferencesKey("require_biometric_keyboard"),
                                                 defaultValue = false,
                                                 icon = Icons.Default.Fingerprint,
@@ -355,9 +357,9 @@ class CredentialsSettingsActivity : FragmentActivity() {
                                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                                     Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(64.dp), tint = MaterialTheme.colorScheme.outline)
                                                     Spacer(Modifier.height(12.dp))
-                                                    Text("No hay credenciales guardadas", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.outline)
+                                                    Text(stringResource(R.string.credentials_empty_title), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.outline)
                                                     Spacer(Modifier.height(4.dp))
-                                                    Text("Importa un archivo CSV de Google o añade una nueva", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outlineVariant)
+                                                    Text(stringResource(R.string.credentials_empty_subtitle), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outlineVariant)
                                                 }
                                             }
                                         }
@@ -369,7 +371,7 @@ class CredentialsSettingsActivity : FragmentActivity() {
                                                     .padding(vertical = 32.dp),
                                                 contentAlignment = Alignment.Center
                                             ) {
-                                                Text("No se encontraron resultados para \"$searchQuery\"", color = MaterialTheme.colorScheme.outline)
+                                                Text(stringResource(R.string.search_no_results_for, searchQuery), color = MaterialTheme.colorScheme.outline)
                                             }
                                         }
                                     } else {
@@ -443,8 +445,8 @@ class CredentialsSettingsActivity : FragmentActivity() {
         )
 
         val promptInfo = BiometricPrompt.PromptInfo.Builder()
-            .setTitle("Acceso a Contraseñas")
-            .setSubtitle("Autentícate para ver tus credenciales")
+            .setTitle(getString(R.string.biometric_prompt_title))
+            .setSubtitle(getString(R.string.biometric_prompt_subtitle))
             .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
             .build()
 
@@ -538,10 +540,10 @@ fun CredentialCard(
                     horizontalArrangement = Arrangement.End
                 ) {
                     IconButton(onClick = onEdit) {
-                        Icon(Icons.Default.Edit, contentDescription = "Editar", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(Icons.Default.Edit, contentDescription = stringResource(R.string.edit), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     IconButton(onClick = onDelete) {
-                        Icon(Icons.Default.Delete, contentDescription = "Borrar", tint = MaterialTheme.colorScheme.error)
+                        Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.delete), tint = MaterialTheme.colorScheme.error)
                     }
                 }
             }
@@ -566,20 +568,20 @@ fun CredentialCard(
                     IconButton(onClick = { showPassword = !showPassword }) {
                         Icon(
                             if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                            contentDescription = if (showPassword) "Ocultar" else "Ver",
+                            contentDescription = if (showPassword) stringResource(R.string.btn_hide) else stringResource(R.string.btn_show),
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(20.dp)
                         )
                     }
                     IconButton(onClick = {
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        val clip = ClipData.newPlainText("Contraseña", item.password)
+                        val clip = ClipData.newPlainText(context.getString(R.string.credential_field_password), item.password)
                         clipboard.setPrimaryClip(clip)
-                        Toast.makeText(context, "Contraseña copiada al portapapeles", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, R.string.toast_password_copied, Toast.LENGTH_SHORT).show()
                     }) {
                         Icon(
                             Icons.Default.ContentCopy,
-                            contentDescription = "Copiar contraseña",
+                            contentDescription = stringResource(R.string.btn_copy_password),
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(20.dp)
                         )
@@ -602,7 +604,7 @@ fun CredentialDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (initialItem == null) "Nueva Credencial" else "Editar Credencial", fontWeight = FontWeight.Bold) },
+        title = { Text(if (initialItem == null) stringResource(R.string.credential_dialog_new) else stringResource(R.string.credential_dialog_edit), fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -615,7 +617,7 @@ fun CredentialDialog(
                     OutlinedTextField(
                         value = title,
                         onValueChange = { title = it },
-                        label = { Text("Título / Sitio (ej. Google)") },
+                        label = { Text(stringResource(R.string.credential_field_title)) },
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -623,7 +625,7 @@ fun CredentialDialog(
                     OutlinedTextField(
                         value = username,
                         onValueChange = { username = it },
-                        label = { Text("Correo / Usuario") },
+                        label = { Text(stringResource(R.string.credential_field_username)) },
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -631,7 +633,7 @@ fun CredentialDialog(
                     OutlinedTextField(
                         value = password,
                         onValueChange = { password = it },
-                        label = { Text("Contraseña") },
+                        label = { Text(stringResource(R.string.credential_field_password)) },
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -655,12 +657,12 @@ fun CredentialDialog(
                 },
                 shape = RoundedCornerShape(12.dp)
             ) {
-                Text("Guardar")
+                Text(stringResource(R.string.btn_save))
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancelar")
+                Text(stringResource(R.string.btn_cancel))
             }
         },
         shape = RoundedCornerShape(28.dp)
@@ -685,8 +687,8 @@ fun PreviewCredentialsSettingsScreen() {
                     color = MaterialTheme.colorScheme.surfaceContainerLow
                 ) {
                     SwitchPreference(
-                        title = "Requerir biometría en el teclado",
-                        subtitle = "Solicita huella o PIN al abrir las contraseñas en el teclado",
+                        title = stringResource(R.string.setting_require_biometric_keyboard),
+                        subtitle = stringResource(R.string.setting_require_biometric_keyboard_summary),
                         key = booleanPreferencesKey("require_biometric_keyboard"),
                         defaultValue = false,
                         icon = Icons.Default.Fingerprint,

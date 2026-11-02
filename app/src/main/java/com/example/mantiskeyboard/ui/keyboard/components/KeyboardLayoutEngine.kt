@@ -4,10 +4,10 @@ import android.graphics.Path
 import kotlin.math.*
 
 /** Escala de la altura total del teclado QWERTY respecto a la del hexagonal (más compacto, estilo Gboard). */
-private const val QWERTY_HEIGHT_SCALE = 0.90f
+private const val QWERTY_HEIGHT_SCALE = 0.95f
 
 /** Fracción de la altura de cada fila que ocupa la tecla QWERTY (el resto es el espacio entre filas). */
-private const val QWERTY_KEY_FILL = 0.95f
+private const val QWERTY_KEY_FILL = 0.93f
 
 /**
  * Escala de tecla de referencia con la que se calcula la altura del teclado QWERTY.

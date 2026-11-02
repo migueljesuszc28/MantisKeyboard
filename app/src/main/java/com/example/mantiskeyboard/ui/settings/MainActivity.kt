@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -190,7 +191,7 @@ fun MainScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Probar Teclado",
+                                text = stringResource(R.string.test_keyboard_title),
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface
@@ -205,7 +206,7 @@ fun MainScreen(
                                 .height(52.dp),
                             placeholder = {
                                 Text(
-                                    "Escribe aquí para probar...",
+                                    stringResource(R.string.test_keyboard_hint),
                                     style = MaterialTheme.typography.bodyMedium
                                 )
                             },
@@ -224,7 +225,7 @@ fun MainScreen(
                                     IconButton(onClick = { textState = "" }) {
                                         Icon(
                                             imageVector = Icons.Default.Clear,
-                                            contentDescription = "Limpiar",
+                                            contentDescription = stringResource(R.string.btn_clear),
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
@@ -291,7 +292,7 @@ fun MainScreen(
                             Spacer(modifier = Modifier.height(4.dp))
 
                             Text(
-                                text = "Teclado personalizable, optimizado, inteligente y expresivo",
+                                text = stringResource(R.string.main_subtitle),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
@@ -320,7 +321,11 @@ fun MainScreen(
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = if (isImeEnabled && isImeSelected) "Teclado activo y listo" else "Configuración requerida",
+                                        text = if (isImeEnabled && isImeSelected) {
+                                            stringResource(R.string.ime_status_ready)
+                                        } else {
+                                            stringResource(R.string.ime_status_setup_required)
+                                        },
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = if (isImeEnabled && isImeSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer
@@ -332,7 +337,7 @@ fun MainScreen(
                 }
 
                 // --- CONFIGURACIÓN RÁPIDA ---
-                item { CategoryHeader("Configuración Rápida", Icons.Default.Tune) }
+                item { CategoryHeader(stringResource(R.string.quick_setup_title), Icons.Default.Tune) }
                 item {
                     SettingsCardContainer {
                         Column(
@@ -341,8 +346,12 @@ fun MainScreen(
                         ) {
                             SetupStepButton(
                                 stepNumber = "1",
-                                text = "Habilitar teclado en Ajustes",
-                                subtitle = if (isImeEnabled) "Habilitado en el sistema" else "Toca para habilitar en Ajustes de entrada",
+                                text = stringResource(R.string.step_enable_title),
+                                subtitle = if (isImeEnabled) {
+                                    stringResource(R.string.step_enable_done)
+                                } else {
+                                    stringResource(R.string.step_enable_pending)
+                                },
                                 icon = Icons.Default.Settings,
                                 isCompleted = isImeEnabled,
                                 isTonal = true,
@@ -351,8 +360,12 @@ fun MainScreen(
 
                             SetupStepButton(
                                 stepNumber = "2",
-                                text = "Seleccionar Mantis Keyboard",
-                                subtitle = if (isImeSelected) "Seleccionado como teclado activo" else "Toca para elegir como teclado predeterminado",
+                                text = stringResource(R.string.step_select_title),
+                                subtitle = if (isImeSelected) {
+                                    stringResource(R.string.step_select_done)
+                                } else {
+                                    stringResource(R.string.step_select_pending)
+                                },
                                 icon = Icons.Default.Keyboard,
                                 isCompleted = isImeSelected,
                                 isTonal = true,
@@ -361,8 +374,8 @@ fun MainScreen(
 
                             SetupStepButton(
                                 stepNumber = "3",
-                                text = "Personalizar e Idiomas",
-                                subtitle = "Temas, fuentes, idioma y cristal líquido",
+                                text = stringResource(R.string.step_customize_title),
+                                subtitle = stringResource(R.string.step_customize_subtitle),
                                 icon = Icons.Outlined.Palette,
                                 isCompleted = false,
                                 isTonal = false,
@@ -449,7 +462,7 @@ fun StepButtonContent(
                 if (isCompleted) {
                     Icon(
                         imageVector = Icons.Default.Check,
-                        contentDescription = "Completado",
+                        contentDescription = stringResource(R.string.status_completed),
                         tint = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier.size(18.dp)
                     )

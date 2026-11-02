@@ -5,6 +5,7 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.repository.CredentialsManager
 
 class BiometricAuthActivity : FragmentActivity() {
@@ -48,8 +49,8 @@ class BiometricAuthActivity : FragmentActivity() {
         )
 
         val promptInfo = BiometricPrompt.PromptInfo.Builder()
-            .setTitle("Autenticación para Teclado")
-            .setSubtitle("Desbloquea tus contraseñas guardadas")
+            .setTitle(getString(R.string.biometric_keyboard_title))
+            .setSubtitle(getString(R.string.biometric_keyboard_subtitle))
             .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
             .build()
 

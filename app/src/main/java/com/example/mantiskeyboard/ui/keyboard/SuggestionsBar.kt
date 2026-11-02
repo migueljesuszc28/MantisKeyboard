@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import com.example.mantiskeyboard.ui.keyboard.components.LocalKeyboardLocale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -97,7 +98,7 @@ fun SuggestionsBarSection(viewModel: KeyboardViewModel, theme: KeyboardTheme) {
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Extension,
-                        contentDescription = "Funciones",
+                        contentDescription = context.getKeyboardString(R.string.panel_title_functions, currentLocale),
                         tint = Color(theme.keyboardIconTint),
                         modifier = Modifier.size(24.dp)
                     )
@@ -255,7 +256,7 @@ fun SuggestionsBarSection(viewModel: KeyboardViewModel, theme: KeyboardTheme) {
                 ) {
                     Icon(
                         imageVector = if (isListening) Icons.Default.Done else Icons.Default.Mic,
-                        contentDescription = "Dictado por voz",
+                        contentDescription = context.getKeyboardString(R.string.voice_dictation, currentLocale),
                         tint = if (isListening) Color.Red else Color(theme.keyboardIconTint),
                         modifier = Modifier.size(24.dp)
                     )
@@ -335,7 +336,12 @@ fun GboardCapsule(
         pressedCorner = 10.dp
     )
 
-    val baseColor = Color(theme.keyBackgroundColor)
+    val isM3PrimaryAction = theme.id == "m3_dynamic" && isCenterPrimary
+    val baseColor = if (isM3PrimaryAction) {
+        Color(theme.keyBackgroundSpecialColor)
+    } else {
+        Color(theme.keyBackgroundColor)
+    }
     val bgColor = if (baseColor.alpha == 0f || baseColor == Color.Transparent) {
         Color.Transparent
     } else if (theme.keysOpacity >= 0.95f) {
@@ -347,7 +353,11 @@ fun GboardCapsule(
 
     val borderStroke = rememberKeyBorderStroke(theme)
 
-    val textColor = Color(theme.keyTextColor)
+    val textColor = if (isM3PrimaryAction && theme.keySpecialTextColor != null) {
+        Color(theme.keySpecialTextColor)
+    } else {
+        Color(theme.keyTextColor)
+    }
     val fontWeight = if (isCenterPrimary) FontWeight.Bold else FontWeight.Medium
     val fontSize = if (isCenterPrimary) 14.5.sp else 13.5.sp
 
@@ -447,7 +457,18 @@ fun ClipboardSuggestionChip(
     onClick: () -> Unit
 ) {
     val borderStroke = rememberKeyBorderStroke(theme)
-    val baseColor = Color(theme.keyBackgroundColor)
+    val isM3Dynamic = theme.id == "m3_dynamic"
+    val baseColor = if (isM3Dynamic) Color(theme.keyBackgroundSpecialColor) else Color(theme.keyBackgroundColor)
+    val contentColor = if (isM3Dynamic && theme.keySpecialTextColor != null) {
+        Color(theme.keySpecialTextColor)
+    } else {
+        Color(theme.keyTextColor)
+    }
+    val iconTintColor = if (isM3Dynamic && theme.keySpecialTextColor != null) {
+        Color(theme.keySpecialTextColor)
+    } else {
+        Color(theme.keyboardIconTint)
+    }
     val bgColor = if (baseColor.alpha == 0f || baseColor == Color.Transparent) {
         Color.Transparent
     } else if (theme.keysOpacity >= 0.95f) {
@@ -474,14 +495,14 @@ fun ClipboardSuggestionChip(
         ) {
             Icon(
                 imageVector = if (isImage) Icons.Default.Image else Icons.AutoMirrored.Outlined.Assignment,
-                contentDescription = "Portapapeles",
-                tint = Color(theme.keyboardIconTint),
+                contentDescription = LocalContext.current.getKeyboardString(R.string.panel_title_clipboard, LocalKeyboardLocale.current),
+                tint = iconTintColor,
                 modifier = Modifier.size(16.dp)
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = clipText,
-                color = Color(theme.keyTextColor),
+                color = contentColor,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,

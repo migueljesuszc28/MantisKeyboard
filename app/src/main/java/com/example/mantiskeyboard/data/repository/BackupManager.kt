@@ -11,8 +11,9 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import android.provider.OpenableColumns
 import com.example.mantiskeyboard.data.model.CredentialItem
-import com.example.mantiskeyboard.logic.engine.UserDictionary
+import com.example.mantiskeyboard.di.KeyboardModule
 import com.example.mantiskeyboard.ui.settings.fontselector.FontManager
+import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -265,16 +266,22 @@ object BackupManager {
                         if (entryName.startsWith(FONTS_DIR_ENTRY)) {
                             val fontName = entryName.substringAfterLast("/")
                             if (fontName.isNotBlank() && !fontName.startsWith(".")) {
-                                val destFile = File(FontManager.getCustomFontsDir(context), fontName)
-                                destFile.parentFile?.mkdirs()
-                                FileOutputStream(destFile).use { out -> out.write(bytes) }
-                                fontsCount++
+                                val fontsDir = FontManager.getCustomFontsDir(context)
+                                fontsDir.mkdirs()
+                                val destFile = File(fontsDir, fontName)
+                                if (destFile.canonicalPath.startsWith(fontsDir.canonicalPath + File.separator)) {
+                                    FileOutputStream(destFile).use { out -> out.write(bytes) }
+                                    fontsCount++
+                                }
                             }
                         } else if (entryName.startsWith(THEME_IMAGES_DIR_ENTRY)) {
                             val imageName = entryName.substringAfterLast("/")
                             if (imageName.isNotBlank() && !imageName.startsWith(".")) {
-                                val destFile = File(context.filesDir, imageName)
-                                FileOutputStream(destFile).use { out -> out.write(bytes) }
+                                val targetDir = context.filesDir
+                                val destFile = File(targetDir, imageName)
+                                if (destFile.canonicalPath.startsWith(targetDir.canonicalPath + File.separator)) {
+                                    FileOutputStream(destFile).use { out -> out.write(bytes) }
+                                }
                             }
                         } else if (entryName == USER_DICT_ENTRY) {
                             val destFile = File(context.filesDir, USER_DICT_ENTRY)
@@ -365,12 +372,19 @@ object BackupManager {
                 }
             }
 
-            // 5. Notificar recarga a componentes en memoria si es necesario
-            if (userDictRestored) {
+            // 5. Notificar recarga a componentes singleton en memoria
+            if (userDictRestored || ngramsRestored) {
                 try {
-                    UserDictionary(context).loadUserDictionary()
+                    val engine = EntryPointAccessors.fromApplication(
+                        context.applicationContext,
+                        KeyboardModule.PredictionEngineEntryPoint::class.java
+                    ).predictionEngine()
+                    engine.reloadUserDataFromDisk(
+                        reloadUserDict = userDictRestored,
+                        reloadNgrams = ngramsRestored
+                    )
                 } catch (e: Exception) {
-                    Log.e(TAG, "Error recargando diccionario de usuario tras restaurar", e)
+                    Log.e(TAG, "Error recargando datos de usuario tras restaurar", e)
                 }
             }
 

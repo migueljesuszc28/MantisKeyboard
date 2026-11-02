@@ -19,6 +19,7 @@ import androidx.core.graphics.toColorInt
 import androidx.core.graphics.withTranslation
 import com.example.mantiskeyboard.data.repository.KeyboardTheme
 import kotlin.math.min
+import androidx.core.graphics.drawable.toDrawable
 
 /**
  * Gestor desacoplado para la vista previa de teclas (Key Preview) al estilo Gboard / Material 3.
@@ -149,7 +150,7 @@ class KeyPreviewManager(private val context: Context) {
                 elevation = 16f
                 isTouchable = false
                 isOutsideTouchable = false
-                setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                setBackgroundDrawable(Color.TRANSPARENT.toDrawable())
                 inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
                 isClippingEnabled = false
                 animationStyle = 0
@@ -285,6 +286,17 @@ class KeyPreviewManager(private val context: Context) {
                 }
             }
         }
+    }
+
+    fun release() {
+        pool.forEach { holder ->
+            holder.cancelExitAnimation()
+            holder.dismissInternal()
+            holder.popupWindow = null
+            holder.previewView = null
+        }
+        pool.clear()
+        keyboardRenderer = null
     }
 
     val isShowing: Boolean get() = pool.any { it.popupWindow?.isShowing == true }

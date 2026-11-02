@@ -163,14 +163,14 @@ fun CredentialsPanel(
                             }
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                text = "Contraseñas bloqueadas",
+                                text = context.getKeyboardString(R.string.credentials_locked_title, currentLocale),
                                 color = Color(theme.keyTextColor),
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 15.sp
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "Requiere autenticación para ver credenciales",
+                                text = context.getKeyboardString(R.string.credentials_locked_subtitle, currentLocale),
                                 color = Color(theme.keyTextColor).copy(alpha = 0.7f),
                                 fontSize = 12.sp,
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
@@ -192,7 +192,7 @@ fun CredentialsPanel(
                             ) {
                                 Icon(Icons.Default.Fingerprint, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Desbloquear", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                Text(context.getKeyboardString(R.string.btn_unlock, currentLocale), fontSize = 13.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }

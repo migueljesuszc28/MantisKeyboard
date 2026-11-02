@@ -2,6 +2,7 @@ package com.example.mantiskeyboard.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.logic.engine.PredictionEngine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -23,7 +24,7 @@ data class UserDictionaryUiState(
     val sortType: UserDictionarySortType = UserDictionarySortType.ALPHABETICAL,
     val isLoading: Boolean = true,
     val isAddDialogOpen: Boolean = false,
-    val newWordError: String? = null
+    val newWordErrorResId: Int? = null
 )
 
 class UserDictionaryViewModel(private val engine: PredictionEngine) : ViewModel() {
@@ -83,18 +84,18 @@ class UserDictionaryViewModel(private val engine: PredictionEngine) : ViewModel(
     fun addWord(word: String) {
         val trimmed = word.trim()
         if (trimmed.isEmpty()) {
-            _uiState.update { it.copy(newWordError = "La palabra no puede estar vacía") }
+            _uiState.update { it.copy(newWordErrorResId = R.string.error_word_empty) }
             return
         }
-        if (_uiState.value.words.contains(trimmed.lowercase())) {
-            _uiState.update { it.copy(newWordError = "Esta palabra ya existe") }
+        if (_uiState.value.words.any { it.equals(trimmed, ignoreCase = true) }) {
+            _uiState.update { it.copy(newWordErrorResId = R.string.error_word_exists) }
             return
         }
 
         viewModelScope.launch {
             engine.addUserWord(trimmed)
             loadWords(showLoading = false)
-            _uiState.update { it.copy(isAddDialogOpen = false, newWordError = null) }
+            _uiState.update { it.copy(isAddDialogOpen = false, newWordErrorResId = null) }
         }
     }
 
@@ -113,7 +114,7 @@ class UserDictionaryViewModel(private val engine: PredictionEngine) : ViewModel(
     }
 
     fun toggleAddDialog(open: Boolean) {
-        _uiState.update { it.copy(isAddDialogOpen = open, newWordError = null) }
+        _uiState.update { it.copy(isAddDialogOpen = open, newWordErrorResId = null) }
     }
 
     private fun filterWords(words: List<String>, query: String): List<String> {

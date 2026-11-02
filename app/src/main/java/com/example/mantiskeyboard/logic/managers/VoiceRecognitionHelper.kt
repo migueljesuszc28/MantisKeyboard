@@ -54,16 +54,18 @@ class VoiceRecognitionHelper(private val context: Context) {
     }
 
     fun stopListening() {
-        speechRecognizer?.stopListening()
-        speechRecognizer?.destroy()
+        try {
+            speechRecognizer?.stopListening()
+            speechRecognizer?.destroy()
+        } catch (_: Exception) {}
         speechRecognizer = null
+        resultListener = null
         _isListening.value = false
         _partialResult.value = ""
     }
 
     fun destroy() {
         stopListening()
-        resultListener = null
     }
 
     private fun createRecognitionListener() = object : RecognitionListener {
@@ -80,16 +82,18 @@ class VoiceRecognitionHelper(private val context: Context) {
 
         override fun onError(error: Int) {
             Log.e("HexKB", "VoiceRecognitionHelper: onError: $error")
-            _isListening.value = false
-            resultListener?.onVoiceError(error)
+            val listener = resultListener
+            stopListening()
+            listener?.onVoiceError(error)
         }
 
         override fun onResults(results: Bundle?) {
             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-            if (!matches.isNullOrEmpty()) {
-                resultListener?.onVoiceResult(matches[0])
-            }
+            val listener = resultListener
             stopListening()
+            if (!matches.isNullOrEmpty()) {
+                listener?.onVoiceResult(matches[0])
+            }
         }
 
         override fun onPartialResults(partialResults: Bundle?) {

@@ -29,6 +29,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.view.inputmethod.InputMethodSubtype
 import android.widget.Toast
+import com.example.mantiskeyboard.R
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -948,8 +949,6 @@ class KeyboardService : InputMethodService(),
 
     override fun onWindowShown() {
         super.onWindowShown()
-        val theme = viewModel.keyboardTheme.value ?: return
-
         mLifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
         mLifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
         syncSystemClipboard(fromListener = false)
@@ -982,6 +981,7 @@ class KeyboardService : InputMethodService(),
 
         mComposeView?.setBackgroundColor(Color.TRANSPARENT)
 
+        val theme = viewModel.keyboardTheme.value
         window?.window?.let { win ->
             WindowCompat.setDecorFitsSystemWindows(win, false)
             win.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
@@ -994,7 +994,7 @@ class KeyboardService : InputMethodService(),
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     win.setBackgroundBlurRadius(0)
                 }
-            } else {
+            } else if (theme != null) {
                 @Suppress("DEPRECATION")
                 win.navigationBarColor = if (theme.id == "glass") Color.TRANSPARENT else theme.backgroundColor
 
@@ -1003,9 +1003,11 @@ class KeyboardService : InputMethodService(),
                 }
             }
 
-            val isDark = ColorUtils.calculateLuminance(theme.backgroundColor) < 0.5
-            WindowCompat.getInsetsController(win, win.decorView).apply {
-                isAppearanceLightNavigationBars = !isDark
+            if (theme != null) {
+                val isDark = ColorUtils.calculateLuminance(theme.backgroundColor) < 0.5
+                WindowCompat.getInsetsController(win, win.decorView).apply {
+                    isAppearanceLightNavigationBars = !isDark
+                }
             }
         }
     }
@@ -1013,6 +1015,7 @@ class KeyboardService : InputMethodService(),
     override fun onWindowHidden() {
         super.onWindowHidden()
         viewModel.cancelResizeMode()
+        voiceRecognitionHelper.stopListening()
 
         symbolsTypedCount = 0
         serviceScope.launch {
@@ -1541,10 +1544,10 @@ class KeyboardService : InputMethodService(),
             clipboardManager.setPrimaryClip(clipData)
             lastUsedClipboardText = item.imageUri
             updateSuggestions(force = true)
-            Toast.makeText(this, "Imagen copiada al portapapeles. Usa Pegar.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.toast_image_copied_use_paste), Toast.LENGTH_SHORT).show()
         } catch (e: Exception) {
             e.printStackTrace()
-            Toast.makeText(this, "No se pudo insertar la imagen en esta aplicación", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.toast_image_insert_failed), Toast.LENGTH_SHORT).show()
         }
     }
 

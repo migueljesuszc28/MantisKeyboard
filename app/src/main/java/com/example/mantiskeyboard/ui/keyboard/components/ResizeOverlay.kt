@@ -231,7 +231,7 @@ fun ResizeOverlay(
                     ) {
                         Icon(
                             imageVector = Icons.Default.OpenWith,
-                            contentDescription = "Mover",
+                            contentDescription = context.getKeyboardString(R.string.action_move, currentLocale),
                             modifier = Modifier.size(24.dp),
                             tint = accentColor
                         )

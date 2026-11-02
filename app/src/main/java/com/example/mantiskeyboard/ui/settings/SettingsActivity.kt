@@ -75,7 +75,6 @@ class SettingsActivity : AppCompatActivity() {
         super.attachBaseContext(ThemeUtils.getAppLanguageContext(newBase))
     }
 
-    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableMaxRefreshRate()
@@ -175,12 +174,15 @@ fun SettingsScreen(onBack: () -> Unit) {
                 isBackupExporting = false
                 if (result.isSuccess) {
                     val summary = result.getOrNull()
-                    val msg = "Copia exportada con éxito:\n\n" +
-                            "• Credenciales: ${summary?.credentialsCount ?: 0}\n" +
-                            "• Fuentes: ${summary?.fontsCount ?: 0}\n" +
-                            "• Temas: ${summary?.themesCount ?: 0}\n" +
-                            "• Ajustes: ${summary?.preferencesCount ?: 0}\n" +
-                            "• Diccionario: ${if (summary?.hasUserDict == true) "Sí" else "No"}"
+                    val appContext = context.applicationContext
+                    val msg = appContext.getString(
+                        R.string.backup_export_success_details,
+                        summary?.credentialsCount ?: 0,
+                        summary?.fontsCount ?: 0,
+                        summary?.themesCount ?: 0,
+                        summary?.preferencesCount ?: 0,
+                        if (summary?.hasUserDict == true) appContext.getString(R.string.label_yes) else appContext.getString(R.string.label_no)
+                    )
                     backupResultDialogMessage = msg
                 } else {
                     Toast.makeText(context, R.string.backup_export_failed, Toast.LENGTH_LONG).show()
@@ -203,12 +205,15 @@ fun SettingsScreen(onBack: () -> Unit) {
                 isBackupImporting = false
                 if (result.isSuccess) {
                     val summary = result.getOrNull()
-                    val msg = "Copia restaurada con éxito:\n\n" +
-                            "• Credenciales: ${summary?.credentialsCount ?: 0}\n" +
-                            "• Fuentes: ${summary?.fontsCount ?: 0}\n" +
-                            "• Temas: ${summary?.themesCount ?: 0}\n" +
-                            "• Ajustes restaurados: ${if (summary?.preferencesRestored == true) "Sí" else "No"}\n" +
-                            "• Diccionario restaurado: ${if (summary?.userDictRestored == true) "Sí" else "No"}"
+                    val appContext = context.applicationContext
+                    val msg = appContext.getString(
+                        R.string.backup_import_success_details,
+                        summary?.credentialsCount ?: 0,
+                        summary?.fontsCount ?: 0,
+                        summary?.themesCount ?: 0,
+                        if (summary?.preferencesRestored == true) appContext.getString(R.string.label_yes) else appContext.getString(R.string.label_no),
+                        if (summary?.userDictRestored == true) appContext.getString(R.string.label_yes) else appContext.getString(R.string.label_no)
+                    )
                     backupResultDialogMessage = msg
                 } else {
                     Toast.makeText(context, R.string.backup_import_failed, Toast.LENGTH_LONG).show()
@@ -279,7 +284,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Atrás"
+                                contentDescription = stringResource(R.string.btn_back)
                             )
                         }
                     },
@@ -333,6 +338,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                             onSelect = { value ->
                                 showAppLangDialog = false
                                 scope.launch {
+                                    ThemeUtils.cachedAppLanguage = value
                                     dataStore.edit { it[ThemeUtils.APP_LANGUAGE] = value }
                                     AppCompatDelegate.setApplicationLocales(
                                         LocaleListCompat.forLanguageTags(value)
@@ -468,8 +474,8 @@ fun SettingsScreen(onBack: () -> Unit) {
                     SettingsGap()
 
                     ListItem(
-                        headlineContent = { Text("Diccionario Personal", fontWeight = FontWeight.SemiBold) },
-                        supportingContent = { Text("Ver y administrar palabras aprendidas") },
+                        headlineContent = { Text(stringResource(R.string.setting_user_dictionary_title), fontWeight = FontWeight.SemiBold) },
+                        supportingContent = { Text(stringResource(R.string.setting_user_dictionary_summary)) },
                         leadingContent = { Icon(Icons.Default.Book, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         modifier = Modifier.clickable {
@@ -480,8 +486,8 @@ fun SettingsScreen(onBack: () -> Unit) {
                     SettingsGap()
 
                     ListItem(
-                        headlineContent = { Text("Cuentas y Contraseñas", fontWeight = FontWeight.SemiBold) },
-                        supportingContent = { Text("Gestionar credenciales e importar CSV") },
+                        headlineContent = { Text(stringResource(R.string.setting_credentials_title), fontWeight = FontWeight.SemiBold) },
+                        supportingContent = { Text(stringResource(R.string.setting_credentials_summary)) },
                         leadingContent = { Icon(Icons.Default.Key, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         modifier = Modifier.clickable {
@@ -492,7 +498,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             }
 
             // --- SECCIÓN 2: Tema y Apariencia ---
-            item { CategoryHeader("Tema y Apariencia", Icons.Outlined.Palette) }
+            item { CategoryHeader(stringResource(R.string.section_theme_appearance), Icons.Outlined.Palette) }
             item {
                 SettingsCardContainer {
                     val themeValueFlow = remember { dataStore.data.map { it[ThemeUtils.APP_THEME] ?: "system" } }
@@ -500,13 +506,13 @@ fun SettingsScreen(onBack: () -> Unit) {
                     var showThemeDialog by remember { mutableStateOf(false) }
 
                     ListItem(
-                        headlineContent = { Text("Tema de la aplicación", fontWeight = FontWeight.SemiBold) },
+                        headlineContent = { Text(stringResource(R.string.setting_app_theme_title), fontWeight = FontWeight.SemiBold) },
                         supportingContent = {
                             Text(when (themeValue ?: "system") {
-                                "light" -> "Claro"
-                                "dark" -> "Oscuro"
-                                "m3_dynamic", "dynamic" -> "Material 3 Dinámico"
-                                else -> "Seguir sistema"
+                                "light" -> stringResource(R.string.theme_light)
+                                "dark" -> stringResource(R.string.theme_dark)
+                                "m3_dynamic", "dynamic" -> stringResource(R.string.theme_m3_dynamic)
+                                else -> stringResource(R.string.theme_system)
                             })
                         },
                         leadingContent = { Icon(Icons.Outlined.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
@@ -516,15 +522,15 @@ fun SettingsScreen(onBack: () -> Unit) {
 
                     if (showThemeDialog) {
                         RadioOptionDialog(
-                            title = "Seleccionar tema",
+                            title = stringResource(R.string.setting_select_theme_dialog),
                             options = listOf(
-                                "system" to "Seguir sistema",
-                                "light" to "Claro",
-                                "dark" to "Oscuro",
-                                "m3_dynamic" to "Material 3 Dinámico"
+                                "system" to stringResource(R.string.theme_system),
+                                "light" to stringResource(R.string.theme_light),
+                                "dark" to stringResource(R.string.theme_dark),
+                                "m3_dynamic" to stringResource(R.string.theme_m3_dynamic)
                             ),
                             selected = if ((themeValue ?: "system") == "dynamic") "m3_dynamic" else (themeValue ?: "system"),
-                            dismissLabel = "Cancelar",
+                            dismissLabel = stringResource(R.string.btn_cancel),
                             onSelect = { value ->
                                 showThemeDialog = false
                                 scope.launch {
@@ -538,8 +544,8 @@ fun SettingsScreen(onBack: () -> Unit) {
                     SettingsGap()
 
                     ListItem(
-                        headlineContent = { Text("Personalización del Teclado", fontWeight = FontWeight.SemiBold) },
-                        supportingContent = { Text("Temas, colores y previsualización") },
+                        headlineContent = { Text(stringResource(R.string.setting_keyboard_theme_customization), fontWeight = FontWeight.SemiBold) },
+                        supportingContent = { Text(stringResource(R.string.setting_keyboard_theme_customization_summary)) },
                         leadingContent = { Icon(painter = painterResource(R.drawable.ic_hexagon), contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         modifier = Modifier.clickable {
@@ -552,10 +558,10 @@ fun SettingsScreen(onBack: () -> Unit) {
                     val fontPathFlow = remember { dataStore.data.map { it[ThemeUtils.CUSTOM_FONT_PATH] ?: "system" } }
                     val fontPath by fontPathFlow.collectAsState(initial = null)
                     ListItem(
-                        headlineContent = { Text("Fuente del Teclado", fontWeight = FontWeight.SemiBold) },
+                        headlineContent = { Text(stringResource(R.string.setting_keyboard_font), fontWeight = FontWeight.SemiBold) },
                         supportingContent = {
                             Text(when (fontPath ?: "system") {
-                                "system" -> "Sistema"
+                                "system" -> stringResource(R.string.font_system)
                                 "nunito" -> "Nunito"
                                 else -> (fontPath ?: "system").substringAfterLast("/")
                             })
@@ -570,8 +576,8 @@ fun SettingsScreen(onBack: () -> Unit) {
                     SettingsGap()
 
                     ListItem(
-                        headlineContent = { Text("Efecto Liquid Glass", fontWeight = FontWeight.SemiBold) },
-                        supportingContent = { Text("Ajustar desenfoque, refracción, vibrancia y estilo de cristal") },
+                        headlineContent = { Text(stringResource(R.string.setting_liquid_glass_title), fontWeight = FontWeight.SemiBold) },
+                        supportingContent = { Text(stringResource(R.string.setting_liquid_glass_summary)) },
                         leadingContent = { Icon(Icons.Default.WaterDrop, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         modifier = Modifier.clickable {
@@ -582,12 +588,12 @@ fun SettingsScreen(onBack: () -> Unit) {
             }
 
             // --- SECCIÓN 3: Dimensiones y Tamaño ---
-            item { CategoryHeader("Dimensiones y Tamaño", Icons.Default.Height) }
+            item { CategoryHeader(stringResource(R.string.section_dimensions_size), Icons.Default.Height) }
             item {
                 SettingsCardContainer {
                     SliderPreference(
-                        title = "Tamaño de las teclas",
-                        subtitle = "Escala visual de las teclas",
+                        title = stringResource(R.string.setting_key_size),
+                        subtitle = stringResource(R.string.setting_key_size_summary),
                         key = ThemeUtils.KEYBOARD_KEY_SIZE,
                         defaultValue = 90,
                         min = 50,
@@ -595,26 +601,16 @@ fun SettingsScreen(onBack: () -> Unit) {
                         icon = Icons.Default.FitScreen,
                         context = context
                     )
-                    SettingsGap()
-                    SliderPreference(
-                        title = "Escala teclado numérico",
-                        subtitle = "Ajusta el tamaño de la cuadrícula de números",
-                        key = ThemeUtils.NUMERIC_KEY_SIZE_SCALE,
-                        defaultValue = 85,
-                        min = 70,
-                        max = 120,
-                        context = context
-                    )
                 }
             }
 
             // --- SECCIÓN 4: Sonido y Vibración ---
-            item { CategoryHeader("Sonido y Vibración", Icons.AutoMirrored.Filled.VolumeUp) }
+            item { CategoryHeader(stringResource(R.string.section_sound_vibration), Icons.AutoMirrored.Filled.VolumeUp) }
             item {
                 SettingsCardContainer {
                     SwitchPreference(
-                        title = "Sonido al presionar",
-                        subtitle = "Emitir un tono táctil al presionar cada tecla",
+                        title = stringResource(R.string.setting_sound_press),
+                        subtitle = stringResource(R.string.setting_sound_press_summary),
                         key = ThemeUtils.KEYBOARD_SOUND,
                         defaultValue = true,
                         icon = Icons.AutoMirrored.Filled.VolumeUp,
@@ -622,7 +618,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                     )
                     SettingsGap()
                     SliderPreference(
-                        title = "Volumen del sonido",
+                        title = stringResource(R.string.setting_sound_volume),
                         key = ThemeUtils.KEYBOARD_SOUND_VOLUME,
                         defaultValue = 50,
                         min = 0,
@@ -631,8 +627,8 @@ fun SettingsScreen(onBack: () -> Unit) {
                     )
                     SettingsGap()
                     SwitchPreference(
-                        title = "Vibración al presionar",
-                        subtitle = "Respuesta háptica al escribir",
+                        title = stringResource(R.string.setting_vibration_press),
+                        subtitle = stringResource(R.string.setting_vibration_press_summary),
                         key = ThemeUtils.KEYBOARD_VIBRATION,
                         defaultValue = true,
                         icon = Icons.Default.Vibration,
@@ -640,7 +636,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                     )
                     SettingsGap()
                     SliderPreference(
-                        title = "Intensidad de vibración",
+                        title = stringResource(R.string.setting_vibration_intensity),
                         key = ThemeUtils.KEYBOARD_VIBRATION_INTENSITY,
                         defaultValue = 30,
                         min = 0,
@@ -651,12 +647,12 @@ fun SettingsScreen(onBack: () -> Unit) {
             }
 
             // --- SECCIÓN 5: Escritura y Corrección ---
-            item { CategoryHeader("Escritura y Corrección", Icons.Default.Spellcheck) }
+            item { CategoryHeader(stringResource(R.string.section_typing_correction), Icons.Default.Spellcheck) }
             item {
                 SettingsCardContainer {
                     SwitchPreference(
-                        title = "Escritura por deslizamiento",
-                        subtitle = "Escribir palabras deslizando el dedo por las teclas",
+                        title = stringResource(R.string.setting_gesture_typing),
+                        subtitle = stringResource(R.string.setting_gesture_typing_summary),
                         key = ThemeUtils.GESTURE_TYPING_ENABLED,
                         defaultValue = true,
                         icon = Icons.Default.Gesture,
@@ -664,8 +660,8 @@ fun SettingsScreen(onBack: () -> Unit) {
                     )
                     SettingsGap()
                     SwitchPreference(
-                        title = "Auto-corrección",
-                        subtitle = "Corregir automáticamente palabras al presionar espacio",
+                        title = stringResource(R.string.setting_auto_correct),
+                        subtitle = stringResource(R.string.setting_auto_correct_summary),
                         key = ThemeUtils.AUTO_CORRECT,
                         defaultValue = true,
                         icon = Icons.Default.Spellcheck,
@@ -673,24 +669,24 @@ fun SettingsScreen(onBack: () -> Unit) {
                     )
                     SettingsGap()
                     SwitchPreference(
-                        title = "Deshacer corrección al borrar",
-                        subtitle = "Restaurar la palabra original al pulsar retroceso",
+                        title = stringResource(R.string.setting_undo_correction),
+                        subtitle = stringResource(R.string.setting_undo_correction_summary),
                         key = ThemeUtils.UNDO_CORRECTION_ON_BACKSPACE,
                         defaultValue = true,
                         context = context
                     )
                     SettingsGap()
                     SwitchPreference(
-                        title = "Auto-mayúsculas",
-                        subtitle = "Iniciar cada oración con mayúscula",
+                        title = stringResource(R.string.setting_auto_capitalize),
+                        subtitle = stringResource(R.string.setting_auto_capitalize_summary),
                         key = ThemeUtils.AUTO_CAPITALIZE,
                         defaultValue = true,
                         context = context
                     )
                     SettingsGap()
                     SwitchPreference(
-                        title = "Punto automático",
-                        subtitle = "Insertar punto y espacio al presionar dos veces espacio",
+                        title = stringResource(R.string.setting_double_space_period),
+                        subtitle = stringResource(R.string.setting_double_space_period_summary),
                         key = ThemeUtils.DOUBLE_SPACE_PERIOD,
                         defaultValue = true,
                         context = context
@@ -699,12 +695,12 @@ fun SettingsScreen(onBack: () -> Unit) {
             }
 
             // --- SECCIÓN 6: Ajustes Avanzados ---
-            item { CategoryHeader("Ajustes Avanzados", Icons.Default.Tune) }
+            item { CategoryHeader(stringResource(R.string.section_advanced), Icons.Default.Tune) }
             item {
                 SettingsCardContainer {
                     SwitchPreference(
-                        title = "Animación de toque teclas",
-                        subtitle = "Efecto elástico al presionar las teclas",
+                        title = stringResource(R.string.setting_key_bounce),
+                        subtitle = stringResource(R.string.setting_key_bounce_summary),
                         key = ThemeUtils.KEY_BOUNCE_ANIMATION,
                         defaultValue = true,
                         icon = Icons.Default.TouchApp,
@@ -712,8 +708,8 @@ fun SettingsScreen(onBack: () -> Unit) {
                     )
                     SettingsGap()
                     SwitchPreference(
-                        title = "Mostrar Pop-Up de tecla",
-                        subtitle = "Vista previa ampliada de la tecla presionada",
+                        title = stringResource(R.string.setting_show_popup),
+                        subtitle = stringResource(R.string.setting_show_popup_summary),
                         key = ThemeUtils.SHOW_KEY_POPUP,
                         defaultValue = true,
                         icon = Icons.Default.SmartButton,
@@ -721,7 +717,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                     )
                     SettingsGap()
                     SliderPreference(
-                        title = "Tamaño del Pop-Up",
+                        title = stringResource(R.string.setting_popup_scale),
                         key = ThemeUtils.POPUP_SCALE,
                         defaultValue = 80,
                         min = 40,
@@ -730,8 +726,8 @@ fun SettingsScreen(onBack: () -> Unit) {
                     )
                     SettingsGap()
                     SliderPreference(
-                        title = "Duración toque prolongado",
-                        subtitle = "Tiempo para acceder a caracteres alternativos",
+                        title = stringResource(R.string.setting_long_press_duration),
+                        subtitle = stringResource(R.string.setting_long_press_duration_summary),
                         key = ThemeUtils.LONG_PRESS_DURATION,
                         defaultValue = 259,
                         min = 100,
@@ -742,16 +738,16 @@ fun SettingsScreen(onBack: () -> Unit) {
                     )
                     SettingsGap()
                     SwitchPreference(
-                        title = "Indicadores de acentos",
-                        subtitle = "Mostrar identificadores en teclas con opciones adicionales",
+                        title = stringResource(R.string.setting_long_press_indicators),
+                        subtitle = stringResource(R.string.setting_long_press_indicators_summary),
                         key = ThemeUtils.SHOW_LONG_PRESS_INDICATORS,
                         defaultValue = true,
                         context = context
                     )
                     SettingsGap()
                     SwitchPreference(
-                        title = "Reiniciar al cerrar",
-                        subtitle = "Volver a la vista principal al ocultar el teclado",
+                        title = stringResource(R.string.setting_reset_on_close),
+                        subtitle = stringResource(R.string.setting_reset_on_close_summary),
                         key = ThemeUtils.RESET_ON_CLOSE,
                         defaultValue = true,
                         icon = Icons.Default.RestartAlt,
@@ -770,12 +766,12 @@ fun SettingsScreen(onBack: () -> Unit) {
             }
 
             // --- SECCIÓN 7: Portapapeles ---
-            item { CategoryHeader("Portapapeles", Icons.AutoMirrored.Outlined.Assignment) }
+            item { CategoryHeader(stringResource(R.string.panel_title_clipboard), Icons.AutoMirrored.Outlined.Assignment) }
             item {
                 SettingsCardContainer {
                     SwitchPreference(
-                        title = "Guardar capturas de pantalla",
-                        subtitle = "Detecta capturas de pantalla recientes y las guarda en el historial",
+                        title = stringResource(R.string.setting_auto_copy_screenshots),
+                        subtitle = stringResource(R.string.setting_auto_copy_screenshots_summary),
                         key = ThemeUtils.AUTO_COPY_SCREENSHOTS,
                         defaultValue = true,
                         icon = Icons.Default.CameraAlt,
@@ -789,8 +785,8 @@ fun SettingsScreen(onBack: () -> Unit) {
                     SettingsGap()
 
                     SwitchPreference(
-                        title = "Eliminación automática",
-                        subtitle = "Borrar clips no fijados automáticamente tras el tiempo límite",
+                        title = stringResource(R.string.setting_clipboard_auto_delete),
+                        subtitle = stringResource(R.string.setting_clipboard_auto_delete_summary),
                         key = ThemeUtils.CLIPBOARD_AUTO_DELETE,
                         defaultValue = true,
                         icon = Icons.AutoMirrored.Outlined.Assignment,
@@ -803,16 +799,16 @@ fun SettingsScreen(onBack: () -> Unit) {
                     var showExpiryDialog by remember { mutableStateOf(false) }
 
                     val expiryEntries = listOf(
-                        "0.25" to "15 minutos",
-                        "1" to "1 hora",
-                        "3" to "3 horas",
-                        "6" to "6 horas",
-                        "12" to "12 horas",
-                        "24" to "24 horas"
+                        "0.25" to stringResource(R.string.expiry_15m),
+                        "1" to stringResource(R.string.expiry_1h),
+                        "3" to stringResource(R.string.expiry_3h),
+                        "6" to stringResource(R.string.expiry_6h),
+                        "12" to stringResource(R.string.expiry_12h),
+                        "24" to stringResource(R.string.expiry_24h)
                     )
 
                     ListItem(
-                        headlineContent = { Text("Tiempo de expiración", fontWeight = FontWeight.SemiBold) },
+                        headlineContent = { Text(stringResource(R.string.setting_clipboard_expiry), fontWeight = FontWeight.SemiBold) },
                         supportingContent = {
                             val index = expiryEntries.indexOfFirst { it.first == (expiryValue ?: "1") }.coerceAtLeast(0)
                             Text(expiryEntries[index].second)
@@ -823,10 +819,10 @@ fun SettingsScreen(onBack: () -> Unit) {
 
                     if (showExpiryDialog) {
                         RadioOptionDialog(
-                            title = "Tiempo de expiración",
+                            title = stringResource(R.string.setting_clipboard_expiry),
                             options = expiryEntries,
                             selected = expiryValue ?: "1",
-                            dismissLabel = "Cancelar",
+                            dismissLabel = stringResource(R.string.btn_cancel),
                             onSelect = { value ->
                                 showExpiryDialog = false
                                 scope.launch {
@@ -871,7 +867,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
-                        Text("Restablecer todos los ajustes", fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.btn_reset_all_settings), fontWeight = FontWeight.Bold)
                     }
                 }
 
@@ -879,9 +875,9 @@ fun SettingsScreen(onBack: () -> Unit) {
                     AlertDialog(
                         onDismissRequest = { showResetDialog = false },
                         icon = { Icon(Icons.Default.Refresh, contentDescription = null) },
-                        title = { Text("Restablecer ajustes", fontWeight = FontWeight.Bold) },
+                        title = { Text(stringResource(R.string.reset_settings_dialog_title), fontWeight = FontWeight.Bold) },
                         text = {
-                            Text("¿Estás seguro de que deseas restablecer la configuración del teclado a sus valores predeterminados? Tus temas personalizados, palabras aprendidas e historial del portapapeles no se borrarán.")
+                            Text(stringResource(R.string.reset_settings_dialog_desc))
                         },
                         confirmButton = {
                             TextButton(
@@ -889,17 +885,17 @@ fun SettingsScreen(onBack: () -> Unit) {
                                     showResetDialog = false
                                     scope.launch {
                                         ThemeUtils.resetAllSettings(context)
-                                        Toast.makeText(context, "Ajustes restablecidos a valores predeterminados", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, R.string.reset_settings_toast, Toast.LENGTH_SHORT).show()
                                     }
                                 },
                                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
                             ) {
-                                Text("Restablecer", fontWeight = FontWeight.Bold)
+                                Text(stringResource(R.string.btn_reset), fontWeight = FontWeight.Bold)
                             }
                         },
                         dismissButton = {
                             TextButton(onClick = { showResetDialog = false }) {
-                                Text("Cancelar")
+                                Text(stringResource(R.string.btn_cancel))
                             }
                         }
                     )
@@ -956,7 +952,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                 text = { Text(backupResultDialogMessage ?: "") },
                 confirmButton = {
                     TextButton(onClick = { backupResultDialogMessage = null }) {
-                        Text("Aceptar", fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.btn_ok), fontWeight = FontWeight.Bold)
                     }
                 }
             )

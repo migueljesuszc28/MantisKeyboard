@@ -27,16 +27,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.repository.ThemeUtils.enableMaxRefreshRate
+import com.example.mantiskeyboard.di.KeyboardModule
 import com.example.mantiskeyboard.logic.engine.PredictionEngine
 import com.example.mantiskeyboard.ui.theme.MantisKeyboardTheme
 import com.example.mantiskeyboard.viewmodel.UserDictionaryViewModel
+import dagger.hilt.android.EntryPointAccessors
 
 class UserDictionaryActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -47,9 +51,13 @@ class UserDictionaryActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
         )
 
+        val engine = EntryPointAccessors.fromApplication(
+            applicationContext,
+            KeyboardModule.PredictionEngineEntryPoint::class.java
+        ).predictionEngine()
+
         setContent {
             MantisKeyboardTheme {
-                val engine = remember { PredictionEngine(this) }
                 val viewModel: UserDictionaryViewModel = viewModel(
                     factory = object : ViewModelProvider.Factory {
                         @Suppress("UNCHECKED_CAST")
@@ -127,7 +135,7 @@ fun UserDictionaryScreen(
             ) {
                 Column {
                     LargeTopAppBar(
-                        title = { Text("Diccionario Personal", fontWeight = FontWeight.Bold) },
+                        title = { Text(stringResource(R.string.setting_user_dictionary_title), fontWeight = FontWeight.Bold) },
                         navigationIcon = {
                             FilledTonalIconButton(
                                 onClick = onBack,
@@ -137,7 +145,7 @@ fun UserDictionaryScreen(
                             ) {
                                 Icon(
                                     Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = "Atrás"
+                                    contentDescription = stringResource(R.string.btn_back)
                                 )
                             }
                         },
@@ -153,7 +161,7 @@ fun UserDictionaryScreen(
                                     ) {
                                         Icon(
                                             Icons.AutoMirrored.Filled.Sort,
-                                            contentDescription = "Ordenar palabras"
+                                            contentDescription = stringResource(R.string.sort_words_desc)
                                         )
                                     }
                                     DropdownMenu(
@@ -163,7 +171,7 @@ fun UserDictionaryScreen(
                                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                                     ) {
                                         DropdownMenuItem(
-                                            text = { Text("Orden alfabético (A-Z)") },
+                                            text = { Text(stringResource(R.string.sort_alphabetical)) },
                                             leadingIcon = {
                                                 RadioButton(
                                                     selected = uiState.sortType == com.example.mantiskeyboard.viewmodel.UserDictionarySortType.ALPHABETICAL,
@@ -176,7 +184,7 @@ fun UserDictionaryScreen(
                                             }
                                         )
                                         DropdownMenuItem(
-                                            text = { Text("Fecha de adición (más recientes)") },
+                                            text = { Text(stringResource(R.string.sort_date_desc)) },
                                             leadingIcon = {
                                                 RadioButton(
                                                     selected = uiState.sortType == com.example.mantiskeyboard.viewmodel.UserDictionarySortType.DATE_ADDED_DESC,
@@ -189,7 +197,7 @@ fun UserDictionaryScreen(
                                             }
                                         )
                                         DropdownMenuItem(
-                                            text = { Text("Fecha de adición (más antiguas)") },
+                                            text = { Text(stringResource(R.string.sort_date_asc)) },
                                             leadingIcon = {
                                                 RadioButton(
                                                     selected = uiState.sortType == com.example.mantiskeyboard.viewmodel.UserDictionarySortType.DATE_ADDED_ASC,
@@ -212,7 +220,7 @@ fun UserDictionaryScreen(
                                 ) {
                                     Icon(
                                         Icons.Default.DeleteForever,
-                                        contentDescription = "Borrar todo",
+                                        contentDescription = stringResource(R.string.btn_delete_all),
                                         tint = MaterialTheme.colorScheme.error
                                     )
                                 }
@@ -229,7 +237,7 @@ fun UserDictionaryScreen(
                             ) {
                                 Icon(
                                     if (isSearchActive) Icons.Default.Close else Icons.Default.Search,
-                                    contentDescription = "Buscar"
+                                    contentDescription = stringResource(R.string.key_action_search)
                                 )
                             }
                         },
@@ -251,7 +259,7 @@ fun UserDictionaryScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 8.dp),
-                            placeholder = { Text("Buscar palabra en el diccionario...") },
+                            placeholder = { Text(stringResource(R.string.search_dictionary_hint)) },
                             leadingIcon = { Icon(Icons.Default.Search, null) },
                             trailingIcon = {
                                 if (uiState.searchQuery.isNotEmpty()) {
@@ -281,7 +289,7 @@ fun UserDictionaryScreen(
                 shape = fabShape,
                 interactionSource = fabInteraction
             ) {
-                Icon(Icons.Default.Add, contentDescription = "Añadir palabra")
+                Icon(Icons.Default.Add, contentDescription = stringResource(R.string.add_word_desc))
             }
         }
     ) { padding ->
@@ -340,12 +348,12 @@ fun UserDictionaryScreen(
                                 Spacer(modifier = Modifier.width(16.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Palabras aprendidas",
+                                        text = stringResource(R.string.user_dict_card_title),
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = "El teclado aprende tus palabras frecuentes para sugerírtelas",
+                                        text = stringResource(R.string.user_dict_card_summary),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -403,7 +411,7 @@ fun UserDictionaryScreen(
 
     if (uiState.isAddDialogOpen) {
         AddWordDialog(
-            error = uiState.newWordError,
+            errorResId = uiState.newWordErrorResId,
             onDismiss = { viewModel.toggleAddDialog(false) },
             onConfirm = viewModel::addWord
         )
@@ -412,8 +420,8 @@ fun UserDictionaryScreen(
     if (showDeleteAllConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteAllConfirm = false },
-            title = { Text("¿Borrar todo el diccionario?") },
-            text = { Text("Esta acción eliminará todas las palabras aprendidas. No se puede deshacer.") },
+            title = { Text(stringResource(R.string.delete_all_dict_title)) },
+            text = { Text(stringResource(R.string.delete_all_dict_message)) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -422,12 +430,12 @@ fun UserDictionaryScreen(
                     },
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
                 ) {
-                    Text("Borrar todo")
+                    Text(stringResource(R.string.btn_delete_all))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteAllConfirm = false }) {
-                    Text("Cancelar")
+                    Text(stringResource(R.string.btn_cancel))
                 }
             }
         )
@@ -472,7 +480,7 @@ fun SwipeableWordItem(
             ) {
                 Icon(
                     Icons.Default.Delete,
-                    contentDescription = "Eliminar",
+                    contentDescription = stringResource(R.string.delete),
                     tint = MaterialTheme.colorScheme.error
                 )
             }
@@ -506,7 +514,7 @@ fun SwipeableWordItem(
                 IconButton(onClick = onDelete) {
                     Icon(
                         imageVector = Icons.Default.Delete,
-                        contentDescription = "Eliminar $word",
+                        contentDescription = stringResource(R.string.delete),
                         tint = MaterialTheme.colorScheme.error
                     )
                 }
@@ -549,14 +557,14 @@ fun EmptyState(isSearching: Boolean, modifier: Modifier = Modifier) {
             }
             Spacer(Modifier.height(16.dp))
             Text(
-                if (isSearching) "No se encontraron resultados" else "Tu diccionario está vacío",
+                if (isSearching) stringResource(R.string.search_no_results) else stringResource(R.string.dict_empty_title),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                if (isSearching) "Prueba con otra palabra" else "Las palabras que escribas o añadas se guardarán aquí para sugerírtelas de inmediato.",
+                if (isSearching) stringResource(R.string.search_try_another) else stringResource(R.string.dict_empty_summary),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -566,7 +574,7 @@ fun EmptyState(isSearching: Boolean, modifier: Modifier = Modifier) {
 
 @Composable
 fun AddWordDialog(
-    error: String?,
+    errorResId: Int?,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
@@ -574,16 +582,16 @@ fun AddWordDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Añadir palabra al diccionario", fontWeight = FontWeight.Bold) },
+        title = { Text(stringResource(R.string.add_word_dialog_title), fontWeight = FontWeight.Bold) },
         text = {
             Column {
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },
-                    label = { Text("Palabra") },
-                    placeholder = { Text("Ej: Hexagonal") },
-                    isError = error != null,
-                    supportingText = { if (error != null) Text(error) },
+                    label = { Text(stringResource(R.string.word_label)) },
+                    placeholder = { Text(stringResource(R.string.word_placeholder)) },
+                    isError = errorResId != null,
+                    supportingText = { if (errorResId != null) Text(stringResource(errorResId)) },
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -595,12 +603,12 @@ fun AddWordDialog(
                 onClick = { onConfirm(text) },
                 shape = RoundedCornerShape(12.dp)
             ) {
-                Text("Guardar")
+                Text(stringResource(R.string.btn_save))
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancelar")
+                Text(stringResource(R.string.btn_cancel))
             }
         }
     )

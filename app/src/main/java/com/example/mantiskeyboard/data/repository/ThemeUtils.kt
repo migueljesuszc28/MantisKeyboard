@@ -48,6 +48,8 @@ data class KeyboardTheme(
     val keyStrokeColor: Int = Color.BLACK,
     val keyStrokeWidth: Float = 1.0f,
     val keyTextColor: Int = Color.BLACK,
+    val keySpecialTextColor: Int? = null,
+    val keyShiftActiveTextColor: Int? = null,
     val keyboardIconTint: Int = Color.BLACK,
     val keyShiftActiveColor: Int? = null,
     val keyShiftInactiveColor: Int? = null,
@@ -118,7 +120,6 @@ object ThemeUtils {
     val SHOW_LONG_PRESS_INDICATORS = booleanPreferencesKey("show_long_press_indicators")
     val POPUP_SCALE = intPreferencesKey("popup_scale")
     val LONG_PRESS_DURATION = intPreferencesKey("long_press_duration")
-    val NUMERIC_KEY_SIZE_SCALE = intPreferencesKey("numeric_key_size_scale")
 
     // Liquid Glass Keys
     val GLASS_GLOBAL_ENABLED = booleanPreferencesKey("glass_global_enabled")
@@ -178,6 +179,9 @@ object ThemeUtils {
 
     @Volatile
     private var cachedAppTheme: String? = null
+
+    @Volatile
+    var cachedAppLanguage: String? = null
 
     fun getAppThemeSync(context: Context): String {
         cachedAppTheme?.let { return it }
@@ -438,11 +442,19 @@ object ThemeUtils {
             // Fallback si no hay soporte dinámico
             return getDefaultTheme(context)
         }
-// surfaceBright surfacecontainerlowest  fondo: surfacecontainer o surfacecontainerlow
-        val backgroundColor = colorScheme.surfaceContainer.toArgb()
-        val keyBackgroundColor = colorScheme.surfaceBright.toArgb()
-        val actionkeybackground = colorScheme.secondaryContainer.toArgb()
-        val keyBackgroundPressedColor = colorScheme.surfaceBright.toArgb()
+        val backgroundColor = if (isDark) {
+            colorScheme.surfaceContainerLow.toArgb()
+        } else {
+            colorScheme.surfaceContainer.toArgb()
+        }
+        val keyBackgroundColor = if (isDark) {
+            colorScheme.surfaceBright.toArgb()
+        } else {
+            colorScheme.surfaceContainerLowest.toArgb()
+        }
+        val actionKeyBackground = colorScheme.secondaryContainer.toArgb()
+        val actionKeyTextColor = colorScheme.onSecondaryContainer.toArgb()
+        val keyBackgroundPressedColor = colorScheme.surfaceContainerHighest.toArgb()
         val keyTextColor = colorScheme.onSurface.toArgb()
         val keyboardIconTint = colorScheme.onSurfaceVariant.toArgb()
         val keyShiftActiveColor = colorScheme.primary.toArgb()
@@ -454,27 +466,29 @@ object ThemeUtils {
             backgroundColor = backgroundColor,
             keyBackgroundColor = keyBackgroundColor,
             keyBackgroundPressedColor = keyBackgroundPressedColor,
-            keyBackgroundSpecialColor = keyBackgroundColor,
+            keyBackgroundSpecialColor = actionKeyBackground,
             keyStrokeColor = Color.TRANSPARENT,
             keyTextColor = keyTextColor,
+            keySpecialTextColor = actionKeyTextColor,
+            keyShiftActiveTextColor = colorOnPrimary,
             keyboardIconTint = keyboardIconTint,
             keyShiftActiveColor = keyShiftActiveColor,
-            popupBackgroundColor = keyBackgroundColor,
+            popupBackgroundColor = colorScheme.surfaceContainerHighest.toArgb(),
             popupTextColor = keyTextColor,
             popupSelectedBackgroundColor = keyShiftActiveColor,
             popupSelectedTextColor = colorOnPrimary,
-            keyShiftInactiveColor = actionkeybackground,
-            deletePressedIconColor = Color.RED,
+            keyShiftInactiveColor = actionKeyBackground,
+            deletePressedIconColor = colorScheme.error.toArgb(),
             individualKeyColors = mapOf(
-                "ENTER" to actionkeybackground,
-                "DELETE" to actionkeybackground,
-                "SHIFT" to actionkeybackground,
-                "123" to actionkeybackground,
-                "?123" to actionkeybackground,
-                "→" to actionkeybackground,
-                "FONT_PAGE" to actionkeybackground,
-                "SYMBOL_PAGE" to actionkeybackground,
-                "EMOJI" to actionkeybackground
+                "ENTER" to actionKeyBackground,
+                "DELETE" to actionKeyBackground,
+                "SHIFT" to actionKeyBackground,
+                "123" to actionKeyBackground,
+                "?123" to actionKeyBackground,
+                "→" to actionKeyBackground,
+                "FONT_PAGE" to actionKeyBackground,
+                "SYMBOL_PAGE" to actionKeyBackground,
+                "EMOJI" to actionKeyBackground
             )
         )
     }
@@ -935,6 +949,8 @@ object ThemeUtils {
     }
 
     suspend fun resetAllSettings(context: Context) {
+        cachedAppTheme = "system"
+        cachedAppLanguage = "es"
         context.dataStore.edit { prefs ->
             prefs.remove(APP_THEME)
             prefs.remove(APP_LANGUAGE)
@@ -965,7 +981,6 @@ object ThemeUtils {
             prefs.remove(SHOW_LONG_PRESS_INDICATORS)
             prefs.remove(POPUP_SCALE)
             prefs.remove(LONG_PRESS_DURATION)
-            prefs.remove(NUMERIC_KEY_SIZE_SCALE)
             prefs.remove(FUNCTIONS_PANEL_ORDER)
             prefs.remove(SUGGESTIONS_BAR_SHORTCUTS)
             prefs.remove(GLASS_GLOBAL_ENABLED)
@@ -989,12 +1004,16 @@ object ThemeUtils {
     }
 
     fun getAppLanguageContext(context: Context): Context {
-        val prefs = runBlocking { getDataStore(context).data.first() }
-        val lang = prefs[APP_LANGUAGE] ?: "es"
+        val lang = cachedAppLanguage ?: try {
+            runBlocking(Dispatchers.IO) {
+                getDataStore(context).data.first()[APP_LANGUAGE] ?: "es"
+            }.also { cachedAppLanguage = it }
+        } catch (_: Exception) {
+            "es"
+        }
         if (lang.isEmpty()) return context
         val config = Configuration(context.resources.configuration)
         val locale = Locale.forLanguageTag(lang)
-        Locale.setDefault(locale)
         config.setLocale(locale)
         return context.createConfigurationContext(config)
     }
