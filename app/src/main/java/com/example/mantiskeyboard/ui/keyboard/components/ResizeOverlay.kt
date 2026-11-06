@@ -74,6 +74,7 @@ fun ResizeOverlay(
     // sigue el ancho real, la orientación, el tipo de layout y el tamaño de tecla sin constantes duplicadas.
     val layoutType by viewModel.resizeLayoutType.collectAsState()
     val keySizePercent by viewModel.resizeKeySizePercent.collectAsState()
+    val showNumberRow by viewModel.resizeShowNumberRow.collectAsState()
     val isSplitMode by viewModel.isSplitMode.collectAsState()
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val heightFactor = KeyboardLayoutEngine.heightFactorFor(tempHeight, isLandscape)
@@ -88,12 +89,13 @@ fun ResizeOverlay(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.BottomCenter
     ) {
-        val keyboardHeightPx = remember(layoutType, keySizePercent, isSplitMode, heightFactor, constraints.maxWidth) {
+        val keyboardHeightPx = remember(layoutType, keySizePercent, isSplitMode, heightFactor, showNumberRow, constraints.maxWidth) {
             KeyboardLayoutEngine().also { engine ->
                 engine.layoutType = layoutType
                 engine.keyScale = keySizePercent / 100f
                 engine.isSplitMode = isSplitMode
                 engine.heightFactor = heightFactor
+                engine.showNumberRow = showNumberRow
             }.getTotalHeight(constraints.maxWidth.toFloat(), KeyboardLayoutEngine.LayoutMode.ALPHA)
         }
         // 46.dp: barra de sugerencias sobre las teclas

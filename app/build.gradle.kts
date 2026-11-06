@@ -16,7 +16,7 @@ android {
         //noinspection OldTargetApi
         targetSdk = 36
         versionCode = 1
-        versionName = "13.1.0"
+        versionName = "13.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -43,7 +43,10 @@ android {
         unitTests {
             isIncludeAndroidResources = true
             all { test ->
-                test.jvmArgs("--enable-native-access=ALL-UNNAMED")
+                test.jvmArgs(
+                    "--enable-native-access=ALL-UNNAMED",
+                    "--add-opens=java.base/jdk.internal.access=ALL-UNNAMED"
+                )
             }
         }
     }

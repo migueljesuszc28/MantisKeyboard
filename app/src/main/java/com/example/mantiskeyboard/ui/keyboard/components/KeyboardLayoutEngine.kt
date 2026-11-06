@@ -3,11 +3,14 @@ package com.example.mantiskeyboard.ui.keyboard.components
 import android.graphics.Path
 import kotlin.math.*
 
-/** Escala de la altura total del teclado QWERTY respecto a la del hexagonal (más compacto, estilo Gboard). */
-private const val QWERTY_HEIGHT_SCALE = 0.93f
+/** Escala de la altura total del teclado QWERTY respecto a la del hexagonal (más compacto, estilo Gboard, 4 filas). */
+internal const val QWERTY_HEIGHT_SCALE = 0.93f
+
+/** Escala de la altura total del teclado QWERTY con fila de números (5 filas) manteniendo exactamente la misma altura por fila (1.25x). */
+internal const val QWERTY_NUMBER_ROW_HEIGHT_SCALE = QWERTY_HEIGHT_SCALE * 1.25f
 
 /** Fracción de la altura de cada fila que ocupa la tecla QWERTY (el resto es el espacio entre filas). */
-private const val QWERTY_KEY_FILL = 0.93f
+private const val QWERTY_KEY_FILL = 0.90f
 
 /**
  * Escala de tecla de referencia con la que se calcula la altura del teclado QWERTY.
@@ -258,6 +261,7 @@ class KeyboardLayoutEngine {
     var heightFactor: Float = 1.0f
     var language: String = "es"
     var layoutType: String = "default"
+    var showNumberRow: Boolean = true
     var isSplitMode: Boolean = false
     var splitGapRatio: Float = 0.18f
     var longPressAlternatives: Map<Char, List<String>> = emptyMap()
@@ -296,18 +300,31 @@ class KeyboardLayoutEngine {
         return hexGridHeight(getNumericR(vw), 3f, keyScale)
     }
 
-    /**
-     * Altura total del contenedor interno en modo QWERTY (todos los sub-modos comparten la misma altura).
-     * No depende de [keyScale] ni del modo dividido: solo del ancho, del factor de altura y de [QWERTY_HEIGHT_SCALE].
-     */
-    fun getQwertyTotalHeight(vw: Float): Float {
+    /** Altura base del teclado QWERTY estándar de 4 filas. */
+    fun getQwertyBaseHeight(vw: Float): Float {
         if (vw <= 0) return 0f
         return hexGridHeight(hexRadiusForWidth(vw), 4f, QWERTY_REFERENCE_KEY_SCALE) * QWERTY_HEIGHT_SCALE
     }
 
+    /**
+     * Altura total del contenedor en modo QWERTY.
+     * Solo el teclado QWERTY principal (LayoutMode.ALPHA) añade la 5ª fila (x 1.25) cuando la fila de números
+     * está activada, manteniendo exactamente el mismo tamaño de tecla.
+     * Los demás sub-modos (numérico, símbolos, fuentes) tienen 4 filas y usan la altura base estándar.
+     */
+    fun getQwertyTotalHeight(vw: Float, layoutMode: LayoutMode = LayoutMode.ALPHA): Float {
+        if (vw <= 0) return 0f
+        val scale = if (showNumberRow && layoutMode == LayoutMode.ALPHA) {
+            QWERTY_NUMBER_ROW_HEIGHT_SCALE
+        } else {
+            QWERTY_HEIGHT_SCALE
+        }
+        return hexGridHeight(hexRadiusForWidth(vw), 4f, QWERTY_REFERENCE_KEY_SCALE) * scale
+    }
+
     /** Altura total del teclado para él [layoutType] y [layoutMode] actuales; única fuente de verdad para la medición. */
     fun getTotalHeight(vw: Float, layoutMode: LayoutMode): Float = when {
-        layoutType == "qwerty" -> getQwertyTotalHeight(vw)
+        layoutType == "qwerty" -> getQwertyTotalHeight(vw, layoutMode)
         layoutMode == LayoutMode.PURE_NUMERIC -> getNumericTotalHeight(vw)
         else -> getHexTotalHeight(vw)
     }
@@ -318,7 +335,7 @@ class KeyboardLayoutEngine {
     }
 
     private fun qwertyRowMetrics(vw: Float): QwertyRowMetrics {
-        val rowHeight = getQwertyTotalHeight(vw) / 4.0f
+        val rowHeight = getQwertyBaseHeight(vw) / 4.0f
         return QwertyRowMetrics(rowHeight, (rowHeight / 2.0f) * QWERTY_KEY_FILL * keyScale)
     }
 
@@ -387,6 +404,7 @@ class KeyboardLayoutEngine {
     private fun buildStandardQwertyLayout(vw: Float, keys: MutableList<Key>) {
         val u = vw
         val rowMetrics = qwertyRowMetrics(u)
+        val rowOffset = if (showNumberRow) 1 else 0
 
         val gapWidth = if (isSplitMode) u * splitGapRatio else 0f
         val availW = u - gapWidth
@@ -408,16 +426,43 @@ class KeyboardLayoutEngine {
             }
         }
 
-        // --- ROW 0: Q W E R T Y U I O P ---
+        // --- OPTIONAL NUMBER ROW: 1 2 3 4 5 6 7 8 9 0 ---
+        if (showNumberRow) {
+            val numRow = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
+            numRow.forEachIndexed { i, l ->
+                keys += Key(
+                    display = l,
+                    type = KeyType.CHAR,
+                    value = l,
+                    alternatives = longPressAlternatives[l[0]] ?: emptyList(),
+                    cx = getRectX(i.toFloat()),
+                    cy = ry(0),
+                    rx = dr,
+                    ry = dry,
+                    keyScale = keyScale,
+                    isRectangular = true
+                )
+            }
+        }
+
+        // --- ROW 0 (+ rowOffset): Q W E R T Y U I O P ---
         val row0 = listOf("q", "w", "e", "r", "t", "y", "u", "i", "o", "p")
+        val row0Digits = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
         row0.forEachIndexed { i, l ->
+            val digit = row0Digits[i]
+            val existingAlts = longPressAlternatives[l[0]] ?: emptyList()
+            val alts = if (existingAlts.contains(digit)) {
+                listOf(digit) + existingAlts.filter { it != digit }
+            } else {
+                listOf(digit) + existingAlts
+            }
             keys += Key(
                 display = l,
                 type = KeyType.CHAR,
                 value = l,
-                alternatives = longPressAlternatives[l[0]] ?: emptyList(),
+                alternatives = alts,
                 cx = getRectX(i.toFloat()),
-                cy = ry(0),
+                cy = ry(0 + rowOffset),
                 rx = dr,
                 ry = dry,
                 keyScale = keyScale,
@@ -425,7 +470,7 @@ class KeyboardLayoutEngine {
             )
         }
 
-        // --- ROW 1: A S D F G H J K L (Ñ in ES) ---
+        // --- ROW 1 (+ rowOffset): A S D F G H J K L (Ñ in ES) ---
         val isEs = language == "es"
         val row1 = if (isEs) {
             listOf("a", "s", "d", "f", "g", "h", "j", "k", "l", "ñ")
@@ -441,7 +486,7 @@ class KeyboardLayoutEngine {
                     value = l,
                     alternatives = longPressAlternatives[l[0]] ?: emptyList(),
                     cx = getRectX(i.toFloat()),
-                    cy = ry(1),
+                    cy = ry(1 + rowOffset),
                     rx = dr,
                     ry = dry,
                     keyScale = keyScale,
@@ -462,7 +507,7 @@ class KeyboardLayoutEngine {
                     value = l,
                     alternatives = longPressAlternatives[l[0]] ?: emptyList(),
                     cx = colX,
-                    cy = ry(1),
+                    cy = ry(1 + rowOffset),
                     rx = dr,
                     ry = dry,
                     keyScale = keyScale,
@@ -471,7 +516,7 @@ class KeyboardLayoutEngine {
             }
         }
 
-        // --- ROW 2: SHIFT + Z X C V B N M + DELETE ---
+        // --- ROW 2 (+ rowOffset): SHIFT + Z X C V B N M + DELETE ---
         val shiftW = keyW * 1.50f
         val drShift = (shiftW / 2.0f) * 0.95f * keyScale
         val shiftCxLeft = shiftW / 2.0f
@@ -483,7 +528,7 @@ class KeyboardLayoutEngine {
             value = "SHIFT",
             alternatives = emptyList(),
             cx = shiftCxLeft,
-            cy = ry(2),
+            cy = ry(2 + rowOffset),
             rx = drShift,
             ry = dry,
             keyScale = keyScale,
@@ -508,7 +553,7 @@ class KeyboardLayoutEngine {
                 value = l,
                 alternatives = longPressAlternatives[l[0]] ?: emptyList(),
                 cx = colX,
-                cy = ry(2),
+                cy = ry(2 + rowOffset),
                 rx = drMiddle,
                 ry = dry,
                 keyScale = keyScale,
@@ -522,14 +567,14 @@ class KeyboardLayoutEngine {
             value = "DELETE",
             alternatives = emptyList(),
             cx = deleteCxRight,
-            cy = ry(2),
+            cy = ry(2 + rowOffset),
             rx = drShift,
             ry = dry,
             keyScale = keyScale,
             isRectangular = true
         )
 
-        // --- ROW 3: ?123 + , + 😀 + Space + . + ↩ ---
+        // --- ROW 3 (+ rowOffset): ?123 + , + 😀 + Space + . + ↩ ---
         val marginX = (keyW * (1.0f - keyScale)) / 2.0f
 
         val toggleW = keyW * 1.50f
@@ -547,6 +592,8 @@ class KeyboardLayoutEngine {
         val enterW = keyW * 1.50f
         val drEnter = (enterW / 2.0f) * 0.95f * keyScale
 
+        val bottomRowY = ry(3 + rowOffset)
+
         if (isSplitMode) {
             val leftSpaceW = keyW * 1.8f
             val drSpaceL = leftSpaceW / 2.0f - marginX
@@ -556,10 +603,10 @@ class KeyboardLayoutEngine {
             val xEmoji = toggleW + commaW + emojiW / 2.0f
             val xSpaceL = toggleW + commaW + emojiW + leftSpaceW / 2.0f
 
-            keys += Key("?123", KeyType.TOGGLE, "123", listOf("#+=", "𝔉"), cx = xToggle, cy = ry(3), rx = drToggle, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key(",", KeyType.CHAR, ",", longPressAlternatives[','] ?: emptyList(), cx = xComma, cy = ry(3), rx = drComma, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = xEmoji, cy = ry(3), rx = drEmoji, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpaceL, cy = ry(3), rx = drSpaceL, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key("?123", KeyType.TOGGLE, "?123", listOf("123", "#+=", "𝔉"), cx = xToggle, cy = bottomRowY, rx = drToggle, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key(",", KeyType.CHAR, ",", longPressAlternatives[','] ?: emptyList(), cx = xComma, cy = bottomRowY, rx = drComma, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = xEmoji, cy = bottomRowY, rx = drEmoji, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpaceL, cy = bottomRowY, rx = drSpaceL, ry = dry, keyScale = keyScale, isRectangular = true)
 
             val rightSpaceW = keyW * 1.8f
             val drSpaceR = rightSpaceW / 2.0f - marginX
@@ -568,28 +615,30 @@ class KeyboardLayoutEngine {
             val xPeriod = u - enterW - periodW / 2.0f
             val xSpaceR = u - enterW - periodW - rightSpaceW / 2.0f
 
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpaceR, cy = ry(3), rx = drSpaceR, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key(".", KeyType.CHAR, ".", longPressAlternatives['.'] ?: emptyList(), cx = xPeriod, cy = ry(3), rx = drPeriod, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = xEnter, cy = ry(3), rx = drEnter, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpaceR, cy = bottomRowY, rx = drSpaceR, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key(".", KeyType.CHAR, ".", longPressAlternatives['.'] ?: emptyList(), cx = xPeriod, cy = bottomRowY, rx = drPeriod, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = xEnter, cy = bottomRowY, rx = drEnter, ry = dry, keyScale = keyScale, isRectangular = true)
         } else {
             val spaceW = u - (toggleW + commaW + emojiW + periodW + enterW)
             val drSpace = spaceW / 2.0f - marginX
 
             val xToggle = toggleW / 2.0f
             val xComma = toggleW + commaW / 2.0f
-            val xEmoji = toggleW + commaW + emojiW / 2.0f
+            val xEmoji = abcWOrToggleEnd(toggleW, commaW, emojiW)
             val xSpace = toggleW + commaW + emojiW + spaceW / 2.0f
             val xPeriod = toggleW + commaW + emojiW + spaceW + periodW / 2.0f
             val xEnter = u - enterW / 2.0f
 
-            keys += Key("?123", KeyType.TOGGLE, "123", listOf("#+=", "𝔉"), cx = xToggle, cy = ry(3), rx = drToggle, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key(",", KeyType.CHAR, ",", longPressAlternatives[','] ?: emptyList(), cx = xComma, cy = ry(3), rx = drComma, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = xEmoji, cy = ry(3), rx = drEmoji, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpace, cy = ry(3), rx = drSpace, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key(".", KeyType.CHAR, ".", longPressAlternatives['.'] ?: emptyList(), cx = xPeriod, cy = ry(3), rx = drPeriod, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = xEnter, cy = ry(3), rx = drEnter, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key("?123", KeyType.TOGGLE, "?123", listOf("123", "#+=", "𝔉"), cx = xToggle, cy = bottomRowY, rx = drToggle, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key(",", KeyType.CHAR, ",", longPressAlternatives[','] ?: emptyList(), cx = xComma, cy = bottomRowY, rx = drComma, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = xEmoji, cy = bottomRowY, rx = drEmoji, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpace, cy = bottomRowY, rx = drSpace, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key(".", KeyType.CHAR, ".", longPressAlternatives['.'] ?: emptyList(), cx = xPeriod, cy = bottomRowY, rx = drPeriod, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = xEnter, cy = bottomRowY, rx = drEnter, ry = dry, keyScale = keyScale, isRectangular = true)
         }
     }
+
+    private fun abcWOrToggleEnd(toggleW: Float, commaW: Float, emojiW: Float): Float = toggleW + commaW + emojiW / 2.0f
 
     private fun buildStandardQwertyNumericLayout(vw: Float, keys: MutableList<Key>) {
         val u = vw
@@ -667,7 +716,7 @@ class KeyboardLayoutEngine {
             val xEmoji = abcW + commaW + emojiW / 2.0f
             val xSpaceL = abcW + commaW + emojiW + leftSpaceW / 2.0f
 
-            keys += Key("ABC", KeyType.TOGGLE, "123", listOf("#+=", "𝔉"), cx = xAbc, cy = ry(3), rx = drAbc, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("123", "#+=", "𝔉"), cx = xAbc, cy = ry(3), rx = drAbc, ry = dry, keyScale = keyScale, isRectangular = true)
             keys += Key(",", KeyType.CHAR, ",", longPressAlternatives[','] ?: emptyList(), cx = xComma, cy = ry(3), rx = drComma, ry = dry, keyScale = keyScale, isRectangular = true)
             keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = xEmoji, cy = ry(3), rx = drEmoji, ry = dry, keyScale = keyScale, isRectangular = true)
             keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpaceL, cy = ry(3), rx = drSpaceL, ry = dry, keyScale = keyScale, isRectangular = true)
@@ -693,7 +742,7 @@ class KeyboardLayoutEngine {
             val xPeriod = abcW + commaW + emojiW + spaceW + periodW / 2.0f
             val xEnter = u - enterW / 2.0f
 
-            keys += Key("ABC", KeyType.TOGGLE, "123", listOf("#+=", "𝔉"), cx = xAbc, cy = ry(3), rx = drAbc, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("123", "#+=", "𝔉"), cx = xAbc, cy = ry(3), rx = drAbc, ry = dry, keyScale = keyScale, isRectangular = true)
             keys += Key(",", KeyType.CHAR, ",", longPressAlternatives[','] ?: emptyList(), cx = xComma, cy = ry(3), rx = drComma, ry = dry, keyScale = keyScale, isRectangular = true)
             keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = xEmoji, cy = ry(3), rx = drEmoji, ry = dry, keyScale = keyScale, isRectangular = true)
             keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpace, cy = ry(3), rx = drSpace, ry = dry, keyScale = keyScale, isRectangular = true)
@@ -784,7 +833,7 @@ class KeyboardLayoutEngine {
             val xEmoji = abcW + symPageW + emojiW / 2.0f
             val xSpaceL = abcW + symPageW + emojiW + leftSpaceW / 2.0f
 
-            keys += Key("ABC", KeyType.TOGGLE, "?123", listOf("123", "𝔉"), cx = xAbc, cy = ry(3), rx = drAbc, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("?123", "123", "𝔉"), cx = xAbc, cy = ry(3), rx = drAbc, ry = dry, keyScale = keyScale, isRectangular = true)
             keys += Key(displaySymbolPageStr, KeyType.SYMBOL_PAGE, "SYMBOL_PAGE", symbolPageAlternatives, cx = xSymPage, cy = ry(3), rx = drSymPage, ry = dry, keyScale = keyScale, isRectangular = true)
             keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = xEmoji, cy = ry(3), rx = drEmoji, ry = dry, keyScale = keyScale, isRectangular = true)
             keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpaceL, cy = ry(3), rx = drSpaceL, ry = dry, keyScale = keyScale, isRectangular = true)
@@ -810,7 +859,7 @@ class KeyboardLayoutEngine {
             val xPeriod = abcW + symPageW + emojiW + spaceW + periodW / 2.0f
             val xEnter = u - enterW / 2.0f
 
-            keys += Key("ABC", KeyType.TOGGLE, "?123", listOf("123", "𝔉"), cx = xAbc, cy = ry(3), rx = drAbc, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("?123", "123", "𝔉"), cx = xAbc, cy = ry(3), rx = drAbc, ry = dry, keyScale = keyScale, isRectangular = true)
             keys += Key(displaySymbolPageStr, KeyType.SYMBOL_PAGE, "SYMBOL_PAGE", symbolPageAlternatives, cx = xSymPage, cy = ry(3), rx = drSymPage, ry = dry, keyScale = keyScale, isRectangular = true)
             keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = xEmoji, cy = ry(3), rx = drEmoji, ry = dry, keyScale = keyScale, isRectangular = true)
             keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpace, cy = ry(3), rx = drSpace, ry = dry, keyScale = keyScale, isRectangular = true)
@@ -869,7 +918,7 @@ class KeyboardLayoutEngine {
         keys += Key("⌫", KeyType.DELETE, "DELETE", emptyList(), cx = getColX(4f), cy = ry(2), rx = dr, ry = dry, keyScale = keyScale, isRectangular = true)
 
         // --- Row 3: ABC , # 0 = . ↩ ---
-        keys += Key("ABC", KeyType.TOGGLE, "?123", listOf("#+=", "𝔉"), cx = getColX(0f), cy = ry(3), rx = dr, ry = dry, keyScale = keyScale, isRectangular = true)
+        keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("?123", "#+=", "𝔉"), cx = getColX(0f), cy = ry(3), rx = dr, ry = dry, keyScale = keyScale, isRectangular = true)
         keys += Key(",", KeyType.CHAR, ",", emptyList(), cx = getColX(0.75f), cy = ry(3), rx = drHalf, ry = dry, keyScale = keyScale, isRectangular = true)
         keys += Key("#", KeyType.CHAR, "#", emptyList(), cx = getColX(1.25f), cy = ry(3), rx = drHalf, ry = dry, keyScale = keyScale, isRectangular = true)
         keys += Key("0", KeyType.CHAR, "0", longPressAlternatives['0'] ?: emptyList(), cx = getColX(2f), cy = ry(3), rx = dr, ry = dry, keyScale = keyScale, isRectangular = true)
@@ -918,23 +967,15 @@ class KeyboardLayoutEngine {
             keys += Key(char, KeyType.CHAR, char, emptyList(), cx = getRectX(i.toFloat()), cy = ry(0), rx = dr, ry = dry, keyScale = keyScale, isRectangular = true)
         }
 
-        val isEs = language == "es"
-        if (isEs) {
-            for (i in 0 until 10) {
-                val char = nextChar()
-                keys += Key(char, KeyType.CHAR, char, emptyList(), cx = getRectX(i.toFloat()), cy = ry(1), rx = dr, ry = dry, keyScale = keyScale, isRectangular = true)
+        for (i in 0 until 9) {
+            val char = nextChar()
+            val colX = if (gapWidth <= 0f) {
+                keyW * 0.5f + (i + 0.5f) * keyW
+            } else {
+                if (i < 5) (i + 0.5f) * keyW + keyW * 0.25f
+                else u - ((9f - i - 1f) + 0.5f) * keyW - keyW * 0.25f
             }
-        } else {
-            for (i in 0 until 9) {
-                val char = nextChar()
-                val colX = if (gapWidth <= 0f) {
-                    keyW * 0.5f + (i + 0.5f) * keyW
-                } else {
-                    if (i < 5) (i + 0.5f) * keyW + keyW * 0.25f
-                    else u - ((9f - i - 1f) + 0.5f) * keyW - keyW * 0.25f
-                }
-                keys += Key(char, KeyType.CHAR, char, emptyList(), cx = colX, cy = ry(1), rx = dr, ry = dry, keyScale = keyScale, isRectangular = true)
-            }
+            keys += Key(char, KeyType.CHAR, char, emptyList(), cx = colX, cy = ry(1), rx = dr, ry = dry, keyScale = keyScale, isRectangular = true)
         }
 
         val shiftW = keyW * 1.50f
@@ -986,7 +1027,7 @@ class KeyboardLayoutEngine {
             val xEmoji = abcW + fontPageW + emojiW / 2.0f
             val xSpaceL = abcW + fontPageW + emojiW + leftSpaceW / 2.0f
 
-            keys += Key("ABC", KeyType.TOGGLE, "?123", listOf("123", "#+=", "𝔉"), cx = xAbc, cy = ry(3), rx = drAbc, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("?123", "123", "#+="), cx = xAbc, cy = ry(3), rx = drAbc, ry = dry, keyScale = keyScale, isRectangular = true)
             keys += Key(fontDisplayStr, KeyType.FONT_PAGE, "FONT_PAGE", fontPageAlternatives, cx = xFontPage, cy = ry(3), rx = drFontPage, ry = dry, keyScale = keyScale, isRectangular = true)
             keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = xEmoji, cy = ry(3), rx = drEmoji, ry = dry, keyScale = keyScale, isRectangular = true)
             keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpaceL, cy = ry(3), rx = drSpaceL, ry = dry, keyScale = keyScale, isRectangular = true)
@@ -1012,7 +1053,7 @@ class KeyboardLayoutEngine {
             val xPeriod = abcW + fontPageW + emojiW + spaceW + periodW / 2.0f
             val xEnter = u - enterW / 2.0f
 
-            keys += Key("ABC", KeyType.TOGGLE, "?123", listOf("123", "#+=", "𝔉"), cx = xAbc, cy = ry(3), rx = drAbc, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("?123", "123", "#+="), cx = xAbc, cy = ry(3), rx = drAbc, ry = dry, keyScale = keyScale, isRectangular = true)
             keys += Key(fontDisplayStr, KeyType.FONT_PAGE, "FONT_PAGE", fontPageAlternatives, cx = xFontPage, cy = ry(3), rx = drFontPage, ry = dry, keyScale = keyScale, isRectangular = true)
             keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = xEmoji, cy = ry(3), rx = drEmoji, ry = dry, keyScale = keyScale, isRectangular = true)
             keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpace, cy = ry(3), rx = drSpace, ry = dry, keyScale = keyScale, isRectangular = true)
@@ -1073,7 +1114,7 @@ class KeyboardLayoutEngine {
             keys += Key(l, type, value, alt, cx = finalCx, cy = ry(3), rx = dr, ry = dry, gapLeft = gL, gapRight = gR, keyScale = keyScale)
         }
 
-        keys += Key("?123", KeyType.TOGGLE, "123", listOf("#+=", "𝔉"), cx = cx8(0f), cy = ry(4), rx = dr, ry = dry, keyScale = keyScale)
+        keys += Key("?123", KeyType.TOGGLE, "?123", listOf("123", "#+=", "𝔉"), cx = cx8(0f), cy = ry(4), rx = dr, ry = dry, keyScale = keyScale)
 
         keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = cx8(1f), cy = ry(4), rx = dr, ry = dry, keyScale = keyScale)
         keys += Key(",", KeyType.CHAR, ",", longPressAlternatives[','] ?: emptyList(), cx = cx8(2f), cy = ry(4), rx = dr, ry = dry, keyScale = keyScale)
@@ -1110,7 +1151,7 @@ class KeyboardLayoutEngine {
         listOf("6", "7", "8", "9").forEachIndexed { i, l -> keys += Key(l, KeyType.CHAR, l, emptyList(), cx = cx6(i.toFloat() + 1f), cy = ry(1), rx = dr, ry = dry, keyScale = keyScale) }
         keys += Key("⌫", KeyType.DELETE, "DELETE", emptyList(), cx = cx6(5f), cy = ry(1), rx = dr, ry = dry, keyScale = keyScale)
         listOf("0", ",", ".", "-", "+").forEachIndexed { i, l -> keys += Key(l, KeyType.CHAR, l, emptyList(), cx = cx5(i.toFloat()), cy = ry(2), rx = dr, ry = dry, keyScale = keyScale) }
-        keys += Key("ABC", KeyType.TOGGLE, "?123", listOf("#+=", "𝔉"), cx = cx6(0f), cy = ry(3), rx = dr, ry = dry, keyScale = keyScale)
+        keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("?123", "#+=", "𝔉"), cx = cx6(0f), cy = ry(3), rx = dr, ry = dry, keyScale = keyScale)
         keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = cx6(1f), cy = ry(3), rx = dr, ry = dry, keyScale = keyScale)
 
         if (isSplitMode) {
@@ -1166,7 +1207,7 @@ class KeyboardLayoutEngine {
             val gR = type != KeyType.DELETE
             keys += Key(l, type, value, alt, cx = finalCx, cy = ry(3), rx = dr, ry = dry, gapLeft = gL, gapRight = gR, keyScale = keyScale)
         }
-        keys += Key("ABC", KeyType.TOGGLE, "123", listOf("#+=", "𝔉"), cx = cx6(-1f), cy = ry(4), rx = dr, ry = dry, keyScale = keyScale)
+        keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("123", "#+=", "𝔉"), cx = cx6(-1f), cy = ry(4), rx = dr, ry = dry, keyScale = keyScale)
         keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = cx6(0f), cy = ry(4), rx = dr, ry = dry, keyScale = keyScale)
         keys += Key(",", KeyType.CHAR, ",", longPressAlternatives[','] ?: emptyList(), cx = cx6(1f), cy = ry(4), rx = dr, ry = dry, keyScale = keyScale)
 
@@ -1224,7 +1265,7 @@ class KeyboardLayoutEngine {
             keys += Key(char, KeyType.CHAR, char, emptyList(), cx = cx7(i.toFloat() + 1f), cy = ry(3), rx = dr, ry = dry, keyScale = keyScale)
         }
         keys += Key("⌫", KeyType.DELETE, "DELETE", emptyList(), cx = cx7(6.0f), cy = ry(3), rx = dr, ry = dry, gapRight = false, keyScale = keyScale)
-        keys += Key("ABC", KeyType.TOGGLE, "?123", listOf("123", "#+=", "𝔉"), cx = cx8(0f), cy = ry(4), rx = dr, ry = dry, keyScale = keyScale)
+        keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("?123", "123", "#+="), cx = cx8(0f), cy = ry(4), rx = dr, ry = dry, keyScale = keyScale)
         keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = cx8(1f), cy = ry(4), rx = dr, ry = dry, keyScale = keyScale)
         keys += Key((fontPage + 1).toString(), KeyType.FONT_PAGE, "FONT_PAGE", (1..10).map { it.toString() }, cx = cx8(2f), cy = ry(4), rx = dr, ry = dry, keyScale = keyScale)
 
@@ -1280,7 +1321,7 @@ class KeyboardLayoutEngine {
             keys += Key(s, KeyType.CHAR, s, if (s.length == 1) longPressAlternatives[s[0]] ?: emptyList() else emptyList(), cx = cx7(i.toFloat() + 1f), cy = ry(3), rx = dr, ry = dry, keyScale = keyScale)
         }
         keys += Key("⌫", KeyType.DELETE, "DELETE", emptyList(), cx = cx7(6.0f), cy = ry(3), rx = dr, ry = dry, gapRight = false, keyScale = keyScale)
-        keys += Key("ABC", KeyType.TOGGLE, "?123", listOf("123", "𝔉"), cx = cx6(-1f), cy = ry(4), rx = dr, ry = dry, keyScale = keyScale)
+        keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("?123", "123", "𝔉"), cx = cx6(-1f), cy = ry(4), rx = dr, ry = dry, keyScale = keyScale)
         keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = cx6(0f), cy = ry(4), rx = dr, ry = dry, keyScale = keyScale)
         keys += Key(displaySymbolPageStr, KeyType.SYMBOL_PAGE, "SYMBOL_PAGE", symbolPageAlternatives, cx = cx6(1f), cy = ry(4), rx = dr, ry = dry, keyScale = keyScale)
 

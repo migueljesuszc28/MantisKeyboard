@@ -35,6 +35,8 @@ fun KeyboardPreview(
     val context = LocalContext.current
     val prefs by ThemeUtils.getDataStore(context).data.collectAsState(initial = emptyPreferences())
     val layoutType = prefs[ThemeUtils.KEYBOARD_LAYOUT_TYPE] ?: "default"
+    val numberRowMode = ThemeUtils.getNumberRowMode(prefs)
+    val showNumberRow = (numberRowMode == ThemeUtils.NUMBER_ROW_ALWAYS)
     val bottomOffset = prefs[ThemeUtils.KEYBOARD_BOTTOM_OFFSET] ?: 0
 
     var backgroundImage by remember(theme.backgroundImageUri) { mutableStateOf<Bitmap?>(null) }
@@ -105,6 +107,7 @@ fun KeyboardPreview(
                             ViewGroup.LayoutParams.WRAP_CONTENT
                         )
                         this.layoutType = layoutType
+                        this.showNumberRow = showNumberRow
                         listener = object : KeyboardView.Listener {
                             override fun onChar(text: String) {}
                             override fun onDelete() {}
@@ -124,6 +127,9 @@ fun KeyboardPreview(
                     }
                     if (view.layoutType != layoutType) {
                         view.layoutType = layoutType
+                    }
+                    if (view.showNumberRow != showNumberRow) {
+                        view.showNumberRow = showNumberRow
                     }
                 },
                 modifier = Modifier.fillMaxWidth()

@@ -58,6 +58,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -155,16 +156,26 @@ fun FunctionsPanel(
     val dragGhostHalfSizePx = with(density) { 28.dp.toPx() }
 
     val backdrop = rememberLayerBackdrop()
+    val isGlassTheme = theme.id == "glass"
+    val isDark = Color(theme.keyTextColor).luminance() > 0.5f
     val savedGlassConfigFlow = remember { ThemeUtils.getGlassEffectConfigFlow(context) }
     val savedGlassConfig by savedGlassConfigFlow.collectAsState(initial = GlassEffectConfig())
     val glassConfig = remember(theme, savedGlassConfig) {
         val glassTint = if (theme.id == "m3_dynamic") {
             Color(theme.backgroundColor)
+        } else if (isGlassTheme) {
+            if (isDark) Color(0xFF2C2C2E) else Color(0xFFFAFAFA)
         } else {
             Color(theme.keyBackgroundColor)
         }
+        val targetOpacity = if (isGlassTheme) {
+            if (isDark) 0.28f else 0.40f
+        } else {
+            savedGlassConfig.surfaceOpacity
+        }
         savedGlassConfig.copy(
             surfaceTintColor = glassTint,
+            surfaceOpacity = targetOpacity,
             textColor = Color(theme.keyboardIconTint),
         )
     }
@@ -174,8 +185,15 @@ fun FunctionsPanel(
         ?: theme.keyboardIconTint
     val accentColor = if (rawAccent != 0) Color(rawAccent) else MaterialTheme.colorScheme.primary
 
-    val baseThemeColor = Color(theme.backgroundColor)
-    val topShadowMaskBrush = remember(theme.backgroundColor) {
+    val baseThemeColor = remember(theme) {
+        val bg = Color(theme.backgroundColor)
+        if (bg != Color.Transparent && bg.alpha > 0.05f) {
+            bg
+        } else {
+            if (isDark) Color(0xFF101216) else Color(0xFFF2F2F7)
+        }
+    }
+    val topShadowMaskBrush = remember(baseThemeColor) {
         Brush.verticalGradient(
             colorStops = arrayOf(
                 0.0f to baseThemeColor.copy(alpha = 0.15f),
@@ -184,7 +202,7 @@ fun FunctionsPanel(
             )
         )
     }
-    val bottomShadowMaskBrush = remember(theme.backgroundColor) {
+    val bottomShadowMaskBrush = remember(baseThemeColor) {
         Brush.verticalGradient(
             colorStops = arrayOf(
                 0.0f to Color.Transparent,
@@ -616,10 +634,8 @@ private fun DropTargetShortcutCapsule(
         accentColor.copy(alpha = 0.24f)
     } else if (baseColor.alpha == 0f || baseColor == Color.Transparent) {
         Color(theme.keyboardIconTint).copy(alpha = 0.10f)
-    } else if (theme.keysOpacity >= 0.95f) {
-        baseColor.copy(alpha = 1.0f)
     } else {
-        baseColor.copy(alpha = (theme.keysOpacity * 0.90f).coerceIn(0.18f, 1f))
+        baseColor.copy(alpha = (baseColor.alpha * theme.keysOpacity * 0.90f).coerceIn(0.18f, 1f))
     }
 
     val borderStroke = if (isHovered) {
@@ -670,7 +686,12 @@ private fun FloatingDraggedQuickAction(
     accentColor: Color,
     modifier: Modifier = Modifier
 ) {
-    val bgColor = Color(theme.keyBackgroundColor).copy(alpha = 0.96f)
+    val rawBg = Color(theme.keyBackgroundColor)
+    val bgColor = if (theme.id == "glass") {
+        rawBg.copy(alpha = (rawBg.alpha * 1.5f).coerceIn(0.35f, 0.90f))
+    } else {
+        rawBg.copy(alpha = 0.96f)
+    }
     val iconColor = Color(theme.keyboardIconTint)
 
     Surface(
@@ -707,10 +728,11 @@ fun FunctionItem(
         restCorner = 18.dp,
         pressedCorner = 10.dp
     )
-    val bgColor = if (theme.keysOpacity >= 0.95f) {
-        Color(theme.keyBackgroundColor).copy(alpha = 1.0f)
+    val baseColor = Color(theme.keyBackgroundColor)
+    val bgColor = if (baseColor.alpha == 0f || baseColor == Color.Transparent) {
+        Color.Transparent
     } else {
-        Color(theme.keyBackgroundColor).copy(alpha = theme.keysOpacity)
+        baseColor.copy(alpha = (baseColor.alpha * theme.keysOpacity).coerceIn(0f, 1f))
     }
     val iconColor = Color(theme.keyboardIconTint)
     val textColor = Color(theme.keyTextColor)

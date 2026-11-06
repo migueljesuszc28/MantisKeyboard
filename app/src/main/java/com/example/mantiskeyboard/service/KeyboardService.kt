@@ -565,6 +565,21 @@ class KeyboardService : InputMethodService(),
     private var doubleSpacePeriod = true
     private var undoCorrectionOnBackspace = true
 
+    var isCurrentFieldPassword = false
+        private set
+
+    fun isPasswordField(info: EditorInfo?): Boolean {
+        if (info == null) return false
+        val inputType = info.inputType
+        val classMask = inputType and InputType.TYPE_MASK_CLASS
+        val variation = inputType and InputType.TYPE_MASK_VARIATION
+        return (classMask == InputType.TYPE_CLASS_TEXT && (
+            variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+            variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+            variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+        )) || (classMask == InputType.TYPE_CLASS_NUMBER && variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD)
+    }
+
     fun switchToNextLanguage() {
         val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
         val token = window?.window?.attributes?.token ?: return
@@ -701,6 +716,8 @@ class KeyboardService : InputMethodService(),
                 val multilingualEnabled = prefs[ThemeUtils.MULTILINGUAL_ENABLED] ?: true
                 val secondaryLangs = if (multilingualEnabled && secLang.isNotBlank() && secLang != lang) listOf(secLang) else emptyList()
                 val layoutType = prefs[ThemeUtils.KEYBOARD_LAYOUT_TYPE] ?: "default"
+                val numberRowMode = ThemeUtils.getNumberRowMode(prefs)
+                val showNumberRow = ThemeUtils.isNumberRowEffective(numberRowMode, isCurrentFieldPassword)
                 
                 autoCapitalize = prefs[ThemeUtils.AUTO_CAPITALIZE] ?: true
                 autoCorrect = prefs[ThemeUtils.AUTO_CORRECT] ?: true
@@ -717,9 +734,10 @@ class KeyboardService : InputMethodService(),
                 withContext(Dispatchers.Main) {
                     switchToLanguage(lang)
                     mKeyboardView?.let { view ->
-                        if (view.language != lang || view.layoutType != layoutType) {
+                        if (view.language != lang || view.layoutType != layoutType || view.showNumberRow != showNumberRow) {
                             view.language = lang
                             view.layoutType = layoutType
+                            view.showNumberRow = showNumberRow
                             view.buildLayoutExternally()
                         }
                     }
@@ -1004,7 +1022,11 @@ class KeyboardService : InputMethodService(),
             }
 
             if (theme != null) {
-                val isDark = ColorUtils.calculateLuminance(theme.backgroundColor) < 0.5
+                val isDark = if (theme.id == "glass") {
+                    ColorUtils.calculateLuminance(theme.keyTextColor) > 0.5
+                } else {
+                    ColorUtils.calculateLuminance(theme.backgroundColor) < 0.5
+                }
                 WindowCompat.getInsetsController(win, win.decorView).apply {
                     isAppearanceLightNavigationBars = !isDark
                 }
@@ -1038,6 +1060,10 @@ class KeyboardService : InputMethodService(),
 
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
+        if (finishingInput) {
+            isCurrentFieldPassword = false
+            viewModel.setIsPasswordField(false)
+        }
         viewModel.cancelResizeMode()
         serviceScope.launch {
             val resetOnClose = ThemeUtils.getDataStore(this@KeyboardService).data.first()[ThemeUtils.RESET_ON_CLOSE] ?: true
@@ -1054,6 +1080,9 @@ class KeyboardService : InputMethodService(),
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
         if (attribute == null) return
+        val isPasswordForField = isPasswordField(attribute)
+        isCurrentFieldPassword = isPasswordForField
+        viewModel.setIsPasswordField(isPasswordForField)
         val effectiveAction = getEffectiveImeAction(attribute)
         mKeyboardView?.setImeAction(effectiveAction)
         if (restarting) {
@@ -1067,6 +1096,10 @@ class KeyboardService : InputMethodService(),
         super.onStartInputView(info, restarting)
         if (info == null) return
         
+        val isPasswordForField = isPasswordField(info)
+        isCurrentFieldPassword = isPasswordForField
+        viewModel.setIsPasswordField(isPasswordForField)
+
         val effectiveAction = getEffectiveImeAction(info)
         val inputType = info.inputType
         val classMask = inputType and InputType.TYPE_MASK_CLASS
@@ -1117,8 +1150,18 @@ class KeyboardService : InputMethodService(),
             val secLang = prefs[ThemeUtils.SECONDARY_LANGUAGE] ?: ""
             val multilingualEnabled = prefs[ThemeUtils.MULTILINGUAL_ENABLED] ?: true
             val secondaryLangs = if (multilingualEnabled && secLang.isNotBlank() && secLang != lang) listOf(secLang) else emptyList()
+            val layoutType = prefs[ThemeUtils.KEYBOARD_LAYOUT_TYPE] ?: "default"
+            val numberRowMode = ThemeUtils.getNumberRowMode(prefs)
+            val showNumberRow = ThemeUtils.isNumberRowEffective(numberRowMode, isCurrentFieldPassword)
             
             withContext(Dispatchers.Main) {
+                mKeyboardView?.let { view ->
+                    if (view.layoutType != layoutType || view.showNumberRow != showNumberRow) {
+                        view.layoutType = layoutType
+                        view.showNumberRow = showNumberRow
+                        view.buildLayoutExternally()
+                    }
+                }
                 viewModel.updateCurrentLocale(lang)
                 serviceScope.launch(Dispatchers.IO) {
                     predictionEngine.initialize(lang = lang, secondaryLangs = secondaryLangs, forceUserDictReload = true)
@@ -1412,7 +1455,7 @@ class KeyboardService : InputMethodService(),
 
         liveGestureJob?.cancel()
         liveGestureJob = serviceScope.launch(Dispatchers.IO) {
-            val charPoints = keys.filter { it.type == KeyboardLayoutEngine.KeyType.CHAR && it.value.length == 1 }
+            val charPoints = keys.filter { it.type == KeyboardLayoutEngine.KeyType.CHAR && it.value.length == 1 && it.value[0].isLetter() }
                 .map { PredictionEngine.CharPoint(it.value[0], it.cx, it.cy) }
 
             val suggestions = predictionEngine.getGestureSuggestions(points, charPoints, limit = 4)
@@ -1431,7 +1474,7 @@ class KeyboardService : InputMethodService(),
 
         liveGestureJob?.cancel()
         liveGestureJob = serviceScope.launch(Dispatchers.IO) {
-            val charPoints = keys.filter { it.type == KeyboardLayoutEngine.KeyType.CHAR && it.value.length == 1 }
+            val charPoints = keys.filter { it.type == KeyboardLayoutEngine.KeyType.CHAR && it.value.length == 1 && it.value[0].isLetter() }
                 .map { PredictionEngine.CharPoint(it.value[0], it.cx, it.cy) }
 
             val suggestions = predictionEngine.getGestureSuggestions(points, charPoints, limit = 5)

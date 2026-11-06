@@ -15,11 +15,12 @@ class KeyboardLayoutEngineTest {
     private val width = 1080f
     private val epsilon = 0.01f
 
-    private fun qwertyEngine(split: Boolean = false, keyScale: Float = 0.9f) = KeyboardLayoutEngine().apply {
+    private fun qwertyEngine(split: Boolean = false, keyScale: Float = 0.9f, showNumberRow: Boolean = false) = KeyboardLayoutEngine().apply {
         layoutType = "qwerty"
         isSplitMode = split
         this.keyScale = keyScale
         heightFactor = 1.0f
+        this.showNumberRow = showNumberRow
     }
 
     @Test
@@ -45,17 +46,113 @@ class KeyboardLayoutEngineTest {
     }
 
     @Test
+    fun qwertyTotalHeight_increasesWhenNumberRowEnabled() {
+        val withoutNumberRow = qwertyEngine(showNumberRow = false).getQwertyTotalHeight(width, LayoutMode.ALPHA)
+        val withNumberRow = qwertyEngine(showNumberRow = true).getQwertyTotalHeight(width, LayoutMode.ALPHA)
+        val expectedRatio = QWERTY_NUMBER_ROW_HEIGHT_SCALE / QWERTY_HEIGHT_SCALE
+        assertEquals(withoutNumberRow * expectedRatio, withNumberRow, epsilon)
+    }
+
+    @Test
+    fun qwertyTotalHeight_onlyIncreasesForAlphaMode() {
+        val engine = qwertyEngine(showNumberRow = true)
+        val alphaHeight = engine.getQwertyTotalHeight(width, LayoutMode.ALPHA)
+        val numericHeight = engine.getQwertyTotalHeight(width, LayoutMode.NUMERIC)
+        val symbolsHeight = engine.getQwertyTotalHeight(width, LayoutMode.SYMBOLS)
+        val fontsHeight = engine.getQwertyTotalHeight(width, LayoutMode.FONTS)
+        val pureNumericHeight = engine.getQwertyTotalHeight(width, LayoutMode.PURE_NUMERIC)
+        val baseHeight = engine.getQwertyBaseHeight(width)
+
+        assertEquals(baseHeight * 1.25f, alphaHeight, epsilon)
+        assertEquals(baseHeight, numericHeight, epsilon)
+        assertEquals(baseHeight, symbolsHeight, epsilon)
+        assertEquals(baseHeight, fontsHeight, epsilon)
+        assertEquals(baseHeight, pureNumericHeight, epsilon)
+        assertEquals(baseHeight, engine.getTotalHeight(width, LayoutMode.NUMERIC), epsilon)
+        assertEquals(baseHeight, engine.getTotalHeight(width, LayoutMode.PURE_NUMERIC), epsilon)
+    }
+
+    @Test
+    fun qwertyKeySize_remainsIdenticalWhenNumberRowEnabled() {
+        val engineWith = qwertyEngine(showNumberRow = true)
+        val engineWithout = qwertyEngine(showNumberRow = false)
+        val keysWith = engineWith.buildLayout(width, LayoutMode.ALPHA, "basic", 0, shifted = false, capsLock = false)
+        val keysWithout = engineWithout.buildLayout(width, LayoutMode.ALPHA, "basic", 0, shifted = false, capsLock = false)
+
+        val keyQWith = keysWith.first { it.value == "q" }
+        val keyQWithout = keysWithout.first { it.value == "q" }
+        assertEquals(keyQWithout.ry, keyQWith.ry, epsilon)
+        assertEquals(keyQWithout.rx, keyQWith.rx, epsilon)
+    }
+
+    @Test
+    fun qwertyRow0_hasNumbersAsFirstLongPressAlternative() {
+        for (showNum in listOf(false, true)) {
+            val engine = qwertyEngine(showNumberRow = showNum)
+            val keys = engine.buildLayout(width, LayoutMode.ALPHA, "basic", 0, shifted = false, capsLock = false)
+            val expected = listOf(
+                "q" to "1",
+                "w" to "2",
+                "e" to "3",
+                "r" to "4",
+                "t" to "5",
+                "y" to "6",
+                "u" to "7",
+                "i" to "8",
+                "o" to "9",
+                "p" to "0"
+            )
+            for ((char, digit) in expected) {
+                val key = keys.first { it.value == char }
+                assertTrue("Key $char must have alternatives when showNumberRow=$showNum", key.alternatives.isNotEmpty())
+                assertEquals("First alternative for $char must be $digit when showNumberRow=$showNum", digit, key.alternatives.first())
+            }
+        }
+    }
+
+    @Test
+    fun qwertyStandardLayout_containsNumberRowOnlyWhenEnabled() {
+        val engineWith = qwertyEngine(showNumberRow = true)
+        val keysWith = engineWith.buildLayout(width, LayoutMode.ALPHA, "basic", 0, shifted = false, capsLock = false)
+        val numberRowValues = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
+        val digitsInWith = keysWith.map { it.value }.filter { it in numberRowValues }
+        assertEquals(numberRowValues, digitsInWith)
+        // Verify the number row keys are placed at the top (row 0)
+        val numRowKeys = keysWith.filter { it.value in numberRowValues }
+        val letterKeys = keysWith.filter { (it.value == "q") || (it.value == "p") }
+        assertTrue(numRowKeys.all { numKey -> letterKeys.all { letterKey -> numKey.cy < letterKey.cy } })
+
+        val engineWithout = qwertyEngine(showNumberRow = false)
+        val keysWithout = engineWithout.buildLayout(width, LayoutMode.ALPHA, "basic", 0, shifted = false, capsLock = false)
+        val digitsInWithout = keysWithout.map { it.value }.filter { it in numberRowValues }
+        assertTrue("ALPHA keys must not contain number row digits when showNumberRow is false", digitsInWithout.isEmpty())
+        assertEquals("q", keysWithout.first().value)
+    }
+
+    @Test
+    fun hexLayout_ignoresShowNumberRow() {
+        val hexWithout = KeyboardLayoutEngine().apply { showNumberRow = false }
+        val hexWith = KeyboardLayoutEngine().apply { showNumberRow = true }
+        assertEquals(hexWithout.getTotalHeight(width, LayoutMode.ALPHA), hexWith.getTotalHeight(width, LayoutMode.ALPHA), epsilon)
+        val keysWithout = hexWithout.buildLayout(width, LayoutMode.ALPHA, "basic", 0, shifted = false, capsLock = false)
+        val keysWith = hexWith.buildLayout(width, LayoutMode.ALPHA, "basic", 0, shifted = false, capsLock = false)
+        assertEquals(keysWithout.size, keysWith.size)
+    }
+
+    @Test
     fun qwertyKeys_stayWithinTotalHeightInEverySubMode() {
         for (split in listOf(false, true)) {
-            val engine = qwertyEngine(split = split)
-            val totalHeight = engine.getQwertyTotalHeight(width)
-            for (mode in LayoutMode.entries) {
-                val keys = engine.buildLayout(width, mode, "basic", 0, shifted = false, capsLock = false)
-                assertTrue("No keys for $mode (split=$split)", keys.isNotEmpty())
-                val top = keys.minOf { it.cy - it.ry }
-                val bottom = keys.maxOf { it.cy + it.ry }
-                assertTrue("Top edge out of bounds for $mode (split=$split): $top", top >= -epsilon)
-                assertTrue("Bottom edge $bottom exceeds $totalHeight for $mode (split=$split)", bottom <= totalHeight + epsilon)
+            for (showNum in listOf(false, true)) {
+                val engine = qwertyEngine(split = split, showNumberRow = showNum)
+                for (mode in LayoutMode.entries) {
+                    val totalHeight = engine.getTotalHeight(width, mode)
+                    val keys = engine.buildLayout(width, mode, "basic", 0, shifted = false, capsLock = false)
+                    assertTrue("No keys for $mode (split=$split, showNum=$showNum)", keys.isNotEmpty())
+                    val top = keys.minOf { it.cy - it.ry }
+                    val bottom = keys.maxOf { it.cy + it.ry }
+                    assertTrue("Top edge out of bounds for $mode (split=$split, showNum=$showNum): $top", top >= -epsilon)
+                    assertTrue("Bottom edge $bottom exceeds $totalHeight for $mode (split=$split, showNum=$showNum)", bottom <= totalHeight + epsilon)
+                }
             }
         }
     }
@@ -98,5 +195,71 @@ class KeyboardLayoutEngineTest {
     fun heightFactorFor_appliesOrientation() {
         assertEquals(1.0f, KeyboardLayoutEngine.heightFactorFor(50, isLandscape = false), epsilon)
         assertEquals(1.0f * 0.78f, KeyboardLayoutEngine.heightFactorFor(50, isLandscape = true), epsilon)
+    }
+
+    @Test
+    fun toggleKeys_haveCorrectValuesAndAlternativesInAllModesAndLayouts() {
+        val layoutTypes = listOf("qwerty", "hexagonal")
+        val splitOptions = listOf(false, true)
+        val showNumOptions = listOf(false, true)
+
+        for (layout in layoutTypes) {
+            for (split in splitOptions) {
+                for (showNum in showNumOptions) {
+                    val engine = KeyboardLayoutEngine().apply {
+                        layoutType = layout
+                        isSplitMode = split
+                        showNumberRow = showNum
+                    }
+
+                    for (mode in LayoutMode.entries) {
+                        val keys = engine.buildLayout(width, mode, "basic", 0, shifted = false, capsLock = false)
+                        val toggleKeys = keys.filter { it.type == KeyboardLayoutEngine.KeyType.TOGGLE }
+                        assertTrue("Expected at least one TOGGLE key for layout=$layout, mode=$mode, split=$split", toggleKeys.isNotEmpty())
+
+                        for (key in toggleKeys) {
+                            val expectedAlternatives = when (mode) {
+                                LayoutMode.ALPHA -> listOf("123", "#+=", "𝔉")
+                                LayoutMode.NUMERIC -> listOf("123", "#+=", "𝔉")
+                                LayoutMode.SYMBOLS -> listOf("?123", "123", "𝔉")
+                                LayoutMode.PURE_NUMERIC -> listOf("?123", "#+=", "𝔉")
+                                LayoutMode.FONTS -> listOf("?123", "123", "#+=")
+                            }
+
+                            if (mode == LayoutMode.ALPHA) {
+                                assertEquals("TOGGLE display in ALPHA should be ?123 ($layout, split=$split)", "?123", key.display)
+                                assertEquals("TOGGLE value in ALPHA should be ?123 ($layout, split=$split)", "?123", key.value)
+                            } else {
+                                assertEquals("TOGGLE display in $mode should be ABC ($layout, split=$split)", "ABC", key.display)
+                                assertEquals("TOGGLE value in $mode should be ABC ($layout, split=$split)", "ABC", key.value)
+                            }
+                            assertEquals(
+                                "TOGGLE alternatives in $mode ($layout, split=$split)",
+                                expectedAlternatives,
+                                key.alternatives
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun fontLayout_hasExactly26AlphabetKeysWithoutDuplicates() {
+        val engine = KeyboardLayoutEngine()
+        engine.fontPages = LayoutRegistry.fontPages
+        val width = 1080f
+
+        for (lang in listOf("es", "en")) {
+            engine.language = lang
+            val keys = engine.buildLayout(width, LayoutMode.FONTS, "basic", 0, shifted = false, capsLock = false)
+            val charKeys = keys.filter { it.type == KeyboardLayoutEngine.KeyType.CHAR }
+            assertEquals("Font layout should have exactly 26 character keys for language=$lang", 26, charKeys.size)
+
+            val charValues = charKeys.map { it.value }
+            val uniqueValues = charValues.toSet()
+            assertEquals("Font layout characters should all be distinct (no duplicates) for language=$lang", 26, uniqueValues.size)
+        }
     }
 }

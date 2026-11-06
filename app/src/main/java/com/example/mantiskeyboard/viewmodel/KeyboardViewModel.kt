@@ -125,6 +125,16 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     private val _resizeKeySizePercent = MutableStateFlow(90)
     val resizeKeySizePercent: StateFlow<Int> = _resizeKeySizePercent.asStateFlow()
 
+    private val _resizeShowNumberRow = MutableStateFlow(true)
+    val resizeShowNumberRow: StateFlow<Boolean> = _resizeShowNumberRow.asStateFlow()
+
+    private val _isPasswordField = MutableStateFlow(false)
+    val isPasswordField: StateFlow<Boolean> = _isPasswordField.asStateFlow()
+
+    fun setIsPasswordField(isPassword: Boolean) {
+        _isPasswordField.value = isPassword
+    }
+
     private val _floatingOffsetX = MutableStateFlow(0f)
     val floatingOffsetX: StateFlow<Float> = _floatingOffsetX.asStateFlow()
 
@@ -272,6 +282,8 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
             _tempBottomOffset.value = prefs[ThemeUtils.KEYBOARD_BOTTOM_OFFSET] ?: 30
             _resizeLayoutType.value = prefs[ThemeUtils.KEYBOARD_LAYOUT_TYPE] ?: "default"
             _resizeKeySizePercent.value = prefs[ThemeUtils.KEYBOARD_KEY_SIZE] ?: 90
+            val numberRowMode = ThemeUtils.getNumberRowMode(prefs)
+            _resizeShowNumberRow.value = (numberRowMode == ThemeUtils.NUMBER_ROW_ALWAYS)
             _isResizeMode.value = true
             _currentView.value = "keyboard"
         }

@@ -238,10 +238,16 @@ class KeyboardRenderer(private val context: Context) {
         pPopupText.color = colorPopupText
         pPopupBg.color = colorPopupBg
 
-        val baseAlpha = (theme.keysOpacity * 255).toInt().coerceIn(0, 255)
-        pFill.alpha = baseAlpha
-        pSpec.alpha = baseAlpha
-        pPress.alpha = 255
+        val fillAlpha = ((Color.alpha(colorFill) / 255f) * theme.keysOpacity * 255).toInt().coerceIn(0, 255)
+        val specAlpha = ((Color.alpha(colorSpec) / 255f) * theme.keysOpacity * 255).toInt().coerceIn(0, 255)
+        val pressAlpha = if (Color.alpha(colorPress) < 255) {
+            Color.alpha(colorPress)
+        } else {
+            255
+        }
+        pFill.alpha = fillAlpha
+        pSpec.alpha = specAlpha
+        pPress.alpha = pressAlpha
 
         if (theme.keysBlur > 0.1f) {
             view.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
@@ -332,8 +338,25 @@ class KeyboardRenderer(private val context: Context) {
         } else {
             fill.color
         }
-        val targetAlpha = (themeObj.keysOpacity * 255).toInt().coerceIn(0, 255)
-        fill.alpha = if (pressed) 255 else targetAlpha
+        val baseColor = when {
+            pressed -> pPress.color
+            isShiftActive -> colorShiftActive
+            key.type == KeyboardLayoutEngine.KeyType.SHIFT -> colorShiftInactive
+            individualColor != null -> individualColor
+            isSpecialKey -> colorSpec
+            else -> colorFill
+        }
+        val baseAlpha = Color.alpha(baseColor)
+        val targetAlpha = ((baseAlpha / 255f) * themeObj.keysOpacity * 255).toInt().coerceIn(0, 255)
+        fill.alpha = if (pressed) {
+            if (baseAlpha < 255) {
+                (targetAlpha * 1.6f).toInt().coerceIn(0, 255)
+            } else {
+                255
+            }
+        } else {
+            targetAlpha
+        }
 
         if (!isFlatTransparentPress) {
             canvas.drawPath(key.path, fill)
@@ -387,18 +410,20 @@ class KeyboardRenderer(private val context: Context) {
             if (key.isRectangular) key.ry * 0.58f else min(key.rx, key.ry) * 0.50f
         } else if (key.isRectangular) {
             val txt = label
+            val codePoints = if (txt.isEmpty()) 0 else txt.codePointCount(0, txt.length)
             if (key.type == KeyboardLayoutEngine.KeyType.TOGGLE) {
                 min(key.rx * 1.15f, key.ry * 0.70f)
-            } else if (txt.length <= 1) {
+            } else if (codePoints <= 1) {
                 min(key.rx * 1.85f, key.ry * 1.18f)
-            } else if (txt.length <= 3) {
+            } else if (codePoints <= 3) {
                 min(key.rx * 1.0f, key.ry * 0.75f)
             } else {
                 min(key.rx * 0.72f, key.ry * 0.58f)
             }
         } else {
             val txt = label
-            if (txt.length <= 1) {
+            val codePoints = if (txt.isEmpty()) 0 else txt.codePointCount(0, txt.length)
+            if (codePoints <= 1) {
                 min(key.rx, key.ry) * 0.76f
             } else {
                 min(key.rx, key.ry) * 0.55f
@@ -453,7 +478,19 @@ class KeyboardRenderer(private val context: Context) {
             }
         }
 
-        val isLightBg = ColorUtils.calculateLuminance(activeBgColor) > 0.5
+        val compositeBg = if (Color.alpha(activeBgColor) < 255) {
+            val assumedBase = if (themeObj.backgroundColor != Color.TRANSPARENT) {
+                themeObj.backgroundColor
+            } else if (ColorUtils.calculateLuminance(colorText) > 0.5) {
+                Color.BLACK
+            } else {
+                Color.WHITE
+            }
+            ColorUtils.compositeColors(activeBgColor, assumedBase)
+        } else {
+            activeBgColor
+        }
+        val isLightBg = ColorUtils.calculateLuminance(compositeBg) > 0.5
         val isLightText = ColorUtils.calculateLuminance(colorText) > 0.5
         val textColorCalculated = when {
             isShiftActive && colorShiftActiveText != null -> colorShiftActiveText!!

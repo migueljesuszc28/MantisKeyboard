@@ -72,6 +72,7 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
             if (field != value) {
                 field = value
                 renderer.layoutMode = value
+                requestLayout()
                 if (width > 0) buildLayout(width.toFloat())
                 invalidate()
             }
@@ -92,9 +93,22 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
 
     var layoutType: String = "default"
         set(value) {
-            if (field != value) {
-                field = value
-                engine.layoutType = value
+            val changed = (field != value) || (engine.layoutType != value)
+            field = value
+            engine.layoutType = value
+            if (changed) {
+                requestLayout()
+                if (width > 0) buildLayout(width.toFloat())
+                invalidate()
+            }
+        }
+
+    var showNumberRow: Boolean = true
+        set(value) {
+            val changed = (field != value) || (engine.showNumberRow != value)
+            field = value
+            engine.showNumberRow = value
+            if (changed) {
                 requestLayout()
                 if (width > 0) buildLayout(width.toFloat())
                 invalidate()
@@ -304,6 +318,9 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         showLongPressIndicators = prefs[ThemeUtils.SHOW_LONG_PRESS_INDICATORS] ?: true
         keyBounceEnabled = prefs[ThemeUtils.KEY_BOUNCE_ANIMATION] ?: true
         gestureTypingEnabled = prefs[ThemeUtils.GESTURE_TYPING_ENABLED] ?: true
+        val service = context as? KeyboardService
+        val numberRowMode = ThemeUtils.getNumberRowMode(prefs)
+        showNumberRow = ThemeUtils.isNumberRowEffective(numberRowMode, service?.isCurrentFieldPassword ?: false)
         popupScale = (prefs[ThemeUtils.POPUP_SCALE] ?: 95) / 100f
         vibrationEnabled = prefs[ThemeUtils.KEYBOARD_VIBRATION] ?: true
         soundEnabled = prefs[ThemeUtils.KEYBOARD_SOUND] ?: true
@@ -938,16 +955,17 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
                 } else if (pointerId == e.getPointerId(0) && pressedKey?.type == KeyboardLayoutEngine.KeyType.CHAR && !longPressStarted && !isScrollingCursor && !longPressTriggered) {
                     val deltaY = y - lastScrollY; val deltaX = x - gestureStartX; val totalDist = sqrt(deltaX * deltaX + (y - gestureStartY) * (y - gestureStartY))
                     val gestureMinDist = (pressedKey?.rx ?: 50f) * 2.2f
+                    val canStartGesture = gestureTypingEnabled && isSingleTouch && layoutMode == KeyboardLayoutEngine.LayoutMode.ALPHA && pressedKey?.value?.firstOrNull()?.isLetter() == true
                     if (pressedKey?.value == "n") {
                         if (deltaY < -80f && abs(deltaY) > 2.0f * abs(deltaX)) {
                             longPressTriggered = true; isGestureActive = false; gesturePath.reset(); gesturePoints.clear(); cancelKeyLongPress(); hidePopup(immediate = true)
                             triggerVibration(FeedbackManager.HapticType.LONG_PRESS); triggerSound()
                             listener?.onChar(if (shifted || capsLock) "Ñ" else "ñ"); if (shifted && !capsLock) shifted = false
                             invalidate()
-                        } else if (!isGestureActive && gestureTypingEnabled && isSingleTouch && totalDist > gestureMinDist) {
+                        } else if (!isGestureActive && canStartGesture && totalDist > gestureMinDist) {
                             isGestureActive = true; cancelKeyLongPress(); hidePopup(immediate = true)
                         }
-                    } else if (!isGestureActive && gestureTypingEnabled && isSingleTouch && totalDist > gestureMinDist) {
+                    } else if (!isGestureActive && canStartGesture && totalDist > gestureMinDist) {
                         isGestureActive = true; cancelKeyLongPress(); hidePopup(immediate = true)
                     }
                     if (isGestureActive && isSingleTouch) {

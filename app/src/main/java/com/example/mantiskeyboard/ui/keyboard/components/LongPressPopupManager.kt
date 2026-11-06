@@ -82,8 +82,7 @@ class LongPressPopupManager(private val context: Context) {
         return if (key.type == KeyboardLayoutEngine.KeyType.FONT_PAGE || key.type == KeyboardLayoutEngine.KeyType.SYMBOL_PAGE) {
             key.alternatives
         } else {
-            val firstLabel = key.value
-            if (key.alternatives.contains(firstLabel)) key.alternatives else listOf(firstLabel) + key.alternatives
+            key.alternatives.filter { it != key.value }
         }
     }
 
@@ -149,12 +148,9 @@ class LongPressPopupManager(private val context: Context) {
         if (x < 12) x = 12
         if (x + w > screenWidth - 12) x = screenWidth - w - 12
 
-        // Posición inicial seleccionada: la primera variante alternativa si existe, o el carácter base
+        // Posición inicial seleccionada: la primera alternativa
         val isSingleSymbol = alternatives.size == 1
-        val initialIndex = if (alternatives.size > 1 && key.value.isNotEmpty()) {
-            val idx = alternatives.indexOf(key.value)
-            if (idx == 0 && alternatives.size > 1) 1 else if (idx != -1) idx else 0
-        } else 0
+        val initialIndex = 0
 
         selectedIndex = initialIndex
 
@@ -378,7 +374,8 @@ class LongPressPopupManager(private val context: Context) {
                     pText.color = textColor
                 }
 
-                val textSize = if (cell.label.length > 1) sH * 0.42f else sH * 0.58f
+                val cellCodePoints = if (cell.label.isEmpty()) 0 else cell.label.codePointCount(0, cell.label.length)
+                val textSize = if (cellCodePoints > 1) sH * 0.42f else sH * 0.58f
                 pText.textSize = textSize
                 val ty = ky - (pText.ascent() + pText.descent()) / 2f
                 canvas.drawText(cell.label, kx, ty, pText)

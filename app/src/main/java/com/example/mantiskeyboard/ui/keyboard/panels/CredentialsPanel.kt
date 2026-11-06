@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -39,6 +40,7 @@ import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
 import com.example.mantiskeyboard.ui.component.LocalGlassEffectConfig
 import com.example.mantiskeyboard.ui.keyboard.components.CredentialsSearchBar
 import com.example.mantiskeyboard.ui.keyboard.components.PanelHeader
+import com.example.mantiskeyboard.ui.keyboard.components.rememberKeyBorderStroke
 import com.example.mantiskeyboard.ui.keyboard.components.rememberMorphingShape
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -74,20 +76,37 @@ fun CredentialsPanel(
     val backdrop = rememberLayerBackdrop()
     val savedGlassConfigFlow = remember { ThemeUtils.getGlassEffectConfigFlow(context) }
     val savedGlassConfig by savedGlassConfigFlow.collectAsState(initial = GlassEffectConfig())
+    val isGlassTheme = theme.id == "glass"
+    val isDark = Color(theme.keyTextColor).luminance() > 0.5f
     val glassConfig = remember(theme, savedGlassConfig) {
         val glassTint = if (theme.id == "m3_dynamic") {
             Color(theme.backgroundColor)
+        } else if (isGlassTheme) {
+            if (isDark) Color(0xFF2C2C2E) else Color(0xFFFAFAFA)
         } else {
             Color(theme.keyBackgroundColor)
         }
+        val targetOpacity = if (isGlassTheme) {
+            if (isDark) 0.28f else 0.40f
+        } else {
+            savedGlassConfig.surfaceOpacity
+        }
         savedGlassConfig.copy(
             surfaceTintColor = glassTint,
+            surfaceOpacity = targetOpacity,
             textColor = Color(theme.keyboardIconTint)
         )
     }
 
-    val baseThemeColor = Color(theme.backgroundColor)
-    val topShadowMaskBrush = remember(theme.backgroundColor) {
+    val baseThemeColor = remember(theme) {
+        val bg = Color(theme.backgroundColor)
+        if (bg != Color.Transparent && bg.alpha > 0.05f) {
+            bg
+        } else {
+            if (isDark) Color(0xFF101216) else Color(0xFFF2F2F7)
+        }
+    }
+    val topShadowMaskBrush = remember(baseThemeColor) {
         Brush.verticalGradient(
             colorStops = arrayOf(
                 0.0f to baseThemeColor.copy(alpha = 0.15f),
@@ -96,7 +115,7 @@ fun CredentialsPanel(
             )
         )
     }
-    val bottomShadowMaskBrush = remember(theme.backgroundColor) {
+    val bottomShadowMaskBrush = remember(baseThemeColor) {
         Brush.verticalGradient(
             colorStops = arrayOf(
                 0.0f to Color.Transparent,
@@ -311,21 +330,27 @@ fun CredentialKeyboardCard(
         pressedCorner = 6.dp
     )
 
-    val cardBgColor = if (theme.keysOpacity >= 0.95f) {
-        Color(theme.keyBackgroundColor).copy(alpha = 1.0f)
+    val baseKeyBg = Color(theme.keyBackgroundColor)
+    val cardBgColor = if (baseKeyBg.alpha == 0f || baseKeyBg == Color.Transparent) {
+        Color.Transparent
     } else {
-        Color(theme.keyBackgroundColor).copy(alpha = theme.keysOpacity)
+        baseKeyBg.copy(alpha = (baseKeyBg.alpha * theme.keysOpacity).coerceIn(0f, 1f))
     }
-    val buttonBgColor = if (theme.keysOpacity >= 0.95f) {
+    val buttonBgColor = if (theme.id == "glass") {
+        val isDark = Color(theme.keyTextColor).luminance() > 0.5f
+        if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
+    } else if (theme.keysOpacity >= 0.95f) {
         Color(theme.backgroundColor)
     } else {
         Color(theme.keyTextColor).copy(alpha = 0.12f)
     }
+    val borderStroke = rememberKeyBorderStroke(theme)
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = cardBgColor,
         shape = RoundedCornerShape(16.dp),
+        border = borderStroke,
         tonalElevation = if (theme.id == "glass") 0.dp else 2.dp
     ) {
         Column(

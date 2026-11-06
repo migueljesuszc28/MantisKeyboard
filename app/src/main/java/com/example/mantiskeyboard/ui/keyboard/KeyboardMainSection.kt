@@ -61,6 +61,14 @@ fun KeyboardMainSection(
     val layoutTypeFlow = remember { dataStore.data.map { it[ThemeUtils.KEYBOARD_LAYOUT_TYPE] ?: "default" } }
     val layoutType by layoutTypeFlow.collectAsState("default")
 
+    val numberRowModeFlow = remember { dataStore.data.map { ThemeUtils.getNumberRowMode(it) } }
+    val numberRowMode by numberRowModeFlow.collectAsState(ThemeUtils.NUMBER_ROW_ALWAYS)
+    val isPasswordField by viewModel.isPasswordField.collectAsState()
+
+    val showNumberRow = remember(numberRowMode, isPasswordField) {
+        ThemeUtils.isNumberRowEffective(numberRowMode, isPasswordField)
+    }
+
     val isResizeMode by viewModel.isResizeMode.collectAsState()
     val tempKeyboardHeight by viewModel.tempKeyboardHeight.collectAsState()
 
@@ -138,6 +146,7 @@ fun KeyboardMainSection(
                 this.longPressAlternatives = service?.longPressAlternatives ?: emptyMap()
                 this.language = currentLocale
                 this.layoutType = layoutType
+                this.showNumberRow = showNumberRow
                 this.isSplitMode = isSplitMode
                 service?.mKeyboardView = this
                 this.drawBackground = !hasBackgroundImage
@@ -151,6 +160,7 @@ fun KeyboardMainSection(
             view.keyboardTheme = theme
             view.language = currentLocale
             view.layoutType = layoutType
+            view.showNumberRow = showNumberRow
             view.isSplitMode = isSplitMode
             if (isResizeMode) {
                 view.setCustomKeyboardHeight(tempKeyboardHeight)

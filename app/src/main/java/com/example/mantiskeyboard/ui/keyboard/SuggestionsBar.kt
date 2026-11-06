@@ -344,11 +344,9 @@ fun GboardCapsule(
     }
     val bgColor = if (baseColor.alpha == 0f || baseColor == Color.Transparent) {
         Color.Transparent
-    } else if (theme.keysOpacity >= 0.95f) {
-        baseColor.copy(alpha = 1.0f)
     } else {
         val factor = if (isCenterPrimary) 1.0f else 0.85f
-        baseColor.copy(alpha = (theme.keysOpacity * factor).coerceIn(0f, 1f))
+        baseColor.copy(alpha = (baseColor.alpha * theme.keysOpacity * factor).coerceIn(0f, 1f))
     }
 
     val borderStroke = rememberKeyBorderStroke(theme)
@@ -408,10 +406,8 @@ fun ShortcutIconCapsule(
     val baseColor = Color(theme.keyBackgroundColor)
     val bgColor = if (baseColor.alpha == 0f || baseColor == Color.Transparent) {
         Color.Transparent
-    } else if (theme.keysOpacity >= 0.95f) {
-        baseColor.copy(alpha = 1.0f)
     } else {
-        baseColor.copy(alpha = (theme.keysOpacity * 0.85f).coerceIn(0f, 1f))
+        baseColor.copy(alpha = (baseColor.alpha * theme.keysOpacity * 0.85f).coerceIn(0f, 1f))
     }
     val iconColor = Color(theme.keyboardIconTint)
     val borderStroke = rememberKeyBorderStroke(theme)
@@ -471,10 +467,8 @@ fun ClipboardSuggestionChip(
     }
     val bgColor = if (baseColor.alpha == 0f || baseColor == Color.Transparent) {
         Color.Transparent
-    } else if (theme.keysOpacity >= 0.95f) {
-        baseColor.copy(alpha = 1.0f)
     } else {
-        baseColor.copy(alpha = (theme.keysOpacity * 0.95f).coerceIn(0f, 1f))
+        baseColor.copy(alpha = (baseColor.alpha * theme.keysOpacity * 0.95f).coerceIn(0f, 1f))
     }
 
     Surface(

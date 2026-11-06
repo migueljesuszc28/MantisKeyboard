@@ -25,6 +25,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.BorderStroke
@@ -88,9 +89,8 @@ fun rememberKeyBorderStroke(theme: KeyboardTheme): BorderStroke? {
     val strokeColor = Color(theme.keyStrokeColor)
     val hasBorder = strokeColor != Color.Transparent && strokeColor.alpha > 0f && theme.keyStrokeWidth > 0f
     if (!hasBorder) return null
-    val density = LocalDensity.current.density
-    val strokeWidthDp = (theme.keyStrokeWidth / density).dp
-    return remember(theme.keyStrokeColor, theme.keyStrokeWidth, density) {
+    val strokeWidthDp = maxOf(1f, theme.keyStrokeWidth).dp
+    return remember(theme.keyStrokeColor, theme.keyStrokeWidth) {
         BorderStroke(strokeWidthDp, strokeColor)
     }
 }
@@ -361,11 +361,17 @@ fun PanelHeader(
 ) {
     val context = LocalContext.current
     val textColor = Color(theme.keyTextColor)
-    val iconColor = glassContentColorFor(
-        behind = Color(theme.backgroundColor),
-        tint = glassConfig.surfaceTintColor,
-        opacity = glassConfig.surfaceOpacity
-    )
+    val isGlassTheme = theme.id == "glass"
+    val isDark = Color(theme.keyTextColor).luminance() > 0.5f
+    val iconColor = if (isGlassTheme) {
+        if (isDark) Color.White else Color(0xFF1C1C1E)
+    } else {
+        glassContentColorFor(
+            behind = Color(theme.backgroundColor),
+            tint = glassConfig.surfaceTintColor,
+            opacity = glassConfig.surfaceOpacity
+        )
+    }
 
     Row(
         modifier = modifier

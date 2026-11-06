@@ -90,6 +90,26 @@ object ThemeUtils {
     val SECONDARY_LANGUAGE = stringPreferencesKey("secondary_language")
     val MULTILINGUAL_ENABLED = booleanPreferencesKey("multilingual_enabled")
     val KEYBOARD_LAYOUT_TYPE = stringPreferencesKey("keyboard_layout_type")
+    val SHOW_NUMBER_ROW = booleanPreferencesKey("show_number_row")
+    val NUMBER_ROW_MODE = stringPreferencesKey("number_row_mode")
+    const val NUMBER_ROW_OFF = "off"
+    const val NUMBER_ROW_ALWAYS = "always"
+    const val NUMBER_ROW_PASSWORDS_ONLY = "passwords_only"
+
+    fun getNumberRowMode(prefs: Preferences): String {
+        val mode = prefs[NUMBER_ROW_MODE]
+        if (mode != null) return mode
+        val legacy = prefs[SHOW_NUMBER_ROW]
+        return if (legacy == false) NUMBER_ROW_OFF else NUMBER_ROW_ALWAYS
+    }
+
+    fun isNumberRowEffective(mode: String, isPassword: Boolean): Boolean {
+        return when (mode) {
+            NUMBER_ROW_ALWAYS -> true
+            NUMBER_ROW_PASSWORDS_ONLY -> isPassword
+            else -> false
+        }
+    }
     val SELECTED_SKIN_TONE = stringPreferencesKey("selected_skin_tone")
     val SELECTED_GENDER_INDEX = intPreferencesKey("selected_gender_index")
     
@@ -292,55 +312,55 @@ object ThemeUtils {
             )
             "glass" -> {
                 val isDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-                val glassAccent = "#2196F3".toColorInt()
-                val redglassAccent = "#FF0000".toColorInt()
-
 
                 if (isDark) {
                     KeyboardTheme(
                         id = "glass",
                         name = "Glass",
                         backgroundColor = Color.TRANSPARENT,
-                        keyBackgroundColor = "#5C5C5C".toColorInt(),
-                        keyBackgroundPressedColor = "#5C5C5C".toColorInt(),
-                        keyBackgroundSpecialColor = "#5C5C5C".toColorInt(),
-                        keyStrokeColor = Color.TRANSPARENT,
+                        keyBackgroundColor = Color.argb(80, 255, 255, 255),
+                        keyBackgroundPressedColor = Color.argb(160, 255, 255, 255),
+                        keyBackgroundSpecialColor = Color.argb(48, 255, 255, 255),
+                        keyStrokeColor = Color.argb(85, 255, 255, 255),
+                        keyStrokeWidth = 1.0f,
                         keyTextColor = Color.WHITE,
                         keyboardIconTint = Color.WHITE,
-                        keyShiftActiveColor = "#FFFFFF".toColorInt(),
-                        keyShiftInactiveColor = "#5C5C5C".toColorInt(),
-                        popupBackgroundColor = "#5C5C5C".toColorInt(),
+                        keyShiftActiveColor = Color.argb(220, 255, 255, 255),
+                        keyShiftActiveTextColor = "#101216".toColorInt(),
+                        keyShiftInactiveColor = Color.argb(48, 255, 255, 255),
+                        popupBackgroundColor = 0xEE1E222A.toInt(),
                         popupTextColor = Color.WHITE,
-                        popupSelectedBackgroundColor = Color.BLACK,
+                        popupSelectedBackgroundColor = Color.argb(120, 255, 255, 255),
                         popupSelectedTextColor = Color.WHITE,
-                        deletePressedIconColor = Color.RED,
+                        deletePressedIconColor = "#FF5252".toColorInt(),
                         individualKeyColors = mapOf(
-                            "ENTER" to glassAccent,
-                            "DELETE" to redglassAccent
+                            "ENTER" to Color.argb(145, 33, 150, 243),
+                            "DELETE" to Color.argb(120, 244, 67, 54)
                         )
-
                     )
                 } else {
                     KeyboardTheme(
                         id = "glass",
                         name = "Glass",
-                        backgroundColor = Color.TRANSPARENT,        // Fondo claro semitransparente
-                        keyBackgroundColor = "#FFFFFF".toColorInt(),    // Teclas blancas traslúcidas
-                        keyBackgroundPressedColor = "#FFFFFF".toColorInt(),
-                        keyBackgroundSpecialColor = "#FFFFFF".toColorInt(),
-                        keyStrokeColor = Color.TRANSPARENT,
-                        keyTextColor = Color.BLACK,
-                        keyboardIconTint = Color.BLACK,
-                        keyShiftActiveColor = "#000000".toColorInt(),
-                        keyShiftInactiveColor = "#FFFFFF".toColorInt(),
-                        popupBackgroundColor = "#FFFFFF".toColorInt(),
-                        popupTextColor = Color.BLACK,
-                        popupSelectedBackgroundColor = Color.BLACK,
-                        popupSelectedTextColor = Color.WHITE,
-                        deletePressedIconColor = Color.RED,
+                        backgroundColor = Color.TRANSPARENT,
+                        keyBackgroundColor = Color.argb(215, 255, 255, 255),
+                        keyBackgroundPressedColor = Color.argb(255, 255, 255, 255),
+                        keyBackgroundSpecialColor = Color.argb(145, 255, 255, 255),
+                        keyStrokeColor = Color.argb(45, 0, 0, 0),
+                        keyStrokeWidth = 1.0f,
+                        keyTextColor = "#1C1C1E".toColorInt(),
+                        keyboardIconTint = "#1C1C1E".toColorInt(),
+                        keyShiftActiveColor = "#1C1C1E".toColorInt(),
+                        keyShiftActiveTextColor = Color.WHITE,
+                        keyShiftInactiveColor = Color.argb(145, 255, 255, 255),
+                        popupBackgroundColor = 0xF8FFFFFF.toInt(),
+                        popupTextColor = "#1C1C1E".toColorInt(),
+                        popupSelectedBackgroundColor = Color.argb(55, 0, 122, 255),
+                        popupSelectedTextColor = "#007AFF".toColorInt(),
+                        deletePressedIconColor = "#E02424".toColorInt(),
                         individualKeyColors = mapOf(
-                            "ENTER" to glassAccent,
-                            "DELETE" to redglassAccent
+                            "ENTER" to Color.argb(150, 0, 122, 255),
+                            "DELETE" to Color.argb(120, 255, 59, 48)
                         )
                     )
                 }
@@ -959,6 +979,8 @@ object ThemeUtils {
             prefs.remove(SECONDARY_LANGUAGE)
             prefs.remove(MULTILINGUAL_ENABLED)
             prefs.remove(KEYBOARD_LAYOUT_TYPE)
+            prefs.remove(SHOW_NUMBER_ROW)
+            prefs.remove(NUMBER_ROW_MODE)
             prefs.remove(SELECTED_SKIN_TONE)
             prefs.remove(SELECTED_GENDER_INDEX)
             prefs.remove(KEYBOARD_VIBRATION)

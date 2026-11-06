@@ -473,6 +473,49 @@ fun SettingsScreen(onBack: () -> Unit) {
 
                     SettingsGap()
 
+                    val numberRowValueFlow = remember { dataStore.data.map { ThemeUtils.getNumberRowMode(it) } }
+                    val numberRowValue by numberRowValueFlow.collectAsState(initial = null)
+                    var showNumberRowDialog by remember { mutableStateOf(false) }
+
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.setting_number_row), fontWeight = FontWeight.SemiBold) },
+                        supportingContent = {
+                            Text(when (numberRowValue ?: ThemeUtils.NUMBER_ROW_ALWAYS) {
+                                ThemeUtils.NUMBER_ROW_OFF -> stringResource(R.string.setting_number_row_off)
+                                ThemeUtils.NUMBER_ROW_PASSWORDS_ONLY -> stringResource(R.string.setting_number_row_passwords_only)
+                                else -> stringResource(R.string.setting_number_row_always)
+                            })
+                        },
+                        leadingContent = { Icon(Icons.Default.Numbers, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        modifier = Modifier.clickable { showNumberRowDialog = true }
+                    )
+
+                    if (showNumberRowDialog) {
+                        RadioOptionDialog(
+                            title = stringResource(R.string.setting_number_row),
+                            options = listOf(
+                                ThemeUtils.NUMBER_ROW_OFF to stringResource(R.string.setting_number_row_off),
+                                ThemeUtils.NUMBER_ROW_ALWAYS to stringResource(R.string.setting_number_row_always),
+                                ThemeUtils.NUMBER_ROW_PASSWORDS_ONLY to stringResource(R.string.setting_number_row_passwords_only)
+                            ),
+                            selected = numberRowValue ?: ThemeUtils.NUMBER_ROW_ALWAYS,
+                            dismissLabel = stringResource(R.string.btn_cancel),
+                            onSelect = { value ->
+                                showNumberRowDialog = false
+                                scope.launch {
+                                    dataStore.edit {
+                                        it[ThemeUtils.NUMBER_ROW_MODE] = value
+                                        it[ThemeUtils.SHOW_NUMBER_ROW] = (value != ThemeUtils.NUMBER_ROW_OFF)
+                                    }
+                                }
+                            },
+                            onDismiss = { showNumberRowDialog = false }
+                        )
+                    }
+
+                    SettingsGap()
+
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.setting_user_dictionary_title), fontWeight = FontWeight.SemiBold) },
                         supportingContent = { Text(stringResource(R.string.setting_user_dictionary_summary)) },

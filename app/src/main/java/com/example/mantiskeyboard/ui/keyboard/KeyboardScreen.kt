@@ -78,14 +78,20 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
     val keyboardBackdrop = rememberLayerBackdrop()
     val glassConfigFlow = remember { ThemeUtils.getGlassEffectConfigFlow(context) }
     val savedGlassConfig by glassConfigFlow.collectAsState(initial = GlassEffectConfig())
+    val isGlassTheme = keyboardTheme.id == "glass"
+    val isDark = Color(keyboardTheme.keyTextColor).luminance() > 0.5f
     val glassConfig = remember(keyboardTheme, savedGlassConfig) {
         val glassTint = if (keyboardTheme.id == "m3_dynamic") {
             Color(keyboardTheme.backgroundColor)
+        } else if (isGlassTheme) {
+            if (isDark) Color(0xFF2C2C2E) else Color(0xFFFAFAFA)
         } else {
             Color(keyboardTheme.keyBackgroundColor)
         }
-        val targetOpacity = if (keyboardTheme.keysOpacity >= 0.95f) {
-            1.0f
+        val targetOpacity = if (isGlassTheme) {
+            if (isDark) 0.28f else 0.40f
+        } else if (keyboardTheme.keysOpacity >= 0.95f) {
+            savedGlassConfig.surfaceOpacity
         } else {
             (savedGlassConfig.surfaceOpacity * keyboardTheme.keysOpacity).coerceIn(0.15f, 1.0f)
         }
@@ -96,7 +102,6 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
         )
     }
 
-    val isGlassTheme = keyboardTheme.id == "glass"
     val hasBackgroundImage = keyboardTheme.backgroundImageUri != null
 
     var backgroundBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -283,25 +288,38 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                                 .alpha(keyboardTheme.backgroundOpacity),
                             contentScale = ContentScale.Crop
                         )
+                    } else if (isGlassTheme) {
+                        // Frosted ambient scrim so keys pop cleanly on both white and black apps
+                        val scrimColor = if (isDark) {
+                            Color(0x66101216)
+                        } else {
+                            Color(0x66E5E5EA)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(scrimColor)
+                        )
                     } else {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(if (isGlassTheme) Color.Transparent else Color(keyboardTheme.backgroundColor))
+                                .background(Color(keyboardTheme.backgroundColor))
                         )
                     }
                 }
 
                 // Capa 2: Efecto Liquid Glass Muestreando el Backdrop Registrado
                 if (isGlassTheme) {
-                    val isDarkText = Color(keyboardTheme.keyTextColor).luminance() < 0.5f
+                    val rimColor = if (isDark) Color.White.copy(alpha = 0.15f) else Color.Black.copy(alpha = 0.08f)
                     Box(
                         modifier = Modifier
                             .matchParentSize()
                             .liquidGlass(
                                 config = glassConfig.copy(
-                                    surfaceOpacity = 0.08f,
-                                    surfaceTintColor = if (isDarkText) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.08f)
+                                    surfaceOpacity = if (isDark) 0.12f else 0.18f,
+                                    surfaceTintColor = if (isDark) Color(0xFF1E222A) else Color(0xFFF2F2F7),
+                                    highlightColor = rimColor
                                 ),
                                 shape = glassShape,
                                 applyEdgeEffects = true
@@ -454,7 +472,10 @@ private fun ClipboardOptionsMenuOverlay(
     isFloating: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val menuBgColor = if (keyboardTheme.keysOpacity >= 0.95f) {
+    val menuBgColor = if (keyboardTheme.id == "glass") {
+        val isDark = Color(keyboardTheme.keyTextColor).luminance() > 0.5f
+        if (isDark) Color(0xEE1E222A) else Color(0xF8FFFFFF)
+    } else if (keyboardTheme.keysOpacity >= 0.95f) {
         Color(keyboardTheme.keyBackgroundColor).copy(alpha = 1.0f)
     } else {
         Color(keyboardTheme.keyBackgroundColor).copy(alpha = keyboardTheme.keysOpacity.coerceAtLeast(0.85f))

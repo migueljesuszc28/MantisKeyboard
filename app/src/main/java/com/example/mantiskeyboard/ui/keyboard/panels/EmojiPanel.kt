@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -85,20 +86,37 @@ fun EmojiPanel(
     val backdrop = rememberLayerBackdrop()
     val savedGlassConfigFlow = remember { ThemeUtils.getGlassEffectConfigFlow(context) }
     val savedGlassConfig by savedGlassConfigFlow.collectAsState(initial = GlassEffectConfig())
+    val isGlassTheme = theme.id == "glass"
+    val isDark = Color(theme.keyTextColor).luminance() > 0.5f
     val glassConfig = remember(theme, savedGlassConfig) {
         val glassTint = if (theme.id == "m3_dynamic") {
             Color(theme.backgroundColor)
+        } else if (isGlassTheme) {
+            if (isDark) Color(0xFF2C2C2E) else Color(0xFFFAFAFA)
         } else {
             Color(theme.keyBackgroundColor)
         }
+        val targetOpacity = if (isGlassTheme) {
+            if (isDark) 0.28f else 0.40f
+        } else {
+            savedGlassConfig.surfaceOpacity
+        }
         savedGlassConfig.copy(
             surfaceTintColor = glassTint,
+            surfaceOpacity = targetOpacity,
             textColor = Color(theme.keyboardIconTint)
         )
     }
 
-    val baseThemeColor = Color(theme.backgroundColor)
-    val topShadowMaskBrush = remember(theme.backgroundColor) {
+    val baseThemeColor = remember(theme) {
+        val bg = Color(theme.backgroundColor)
+        if (bg != Color.Transparent && bg.alpha > 0.05f) {
+            bg
+        } else {
+            if (isDark) Color(0xFF101216) else Color(0xFFF2F2F7)
+        }
+    }
+    val topShadowMaskBrush = remember(baseThemeColor) {
         Brush.verticalGradient(
             colorStops = arrayOf(
                 0.0f to baseThemeColor.copy(alpha = 0.15f),
@@ -107,7 +125,7 @@ fun EmojiPanel(
             )
         )
     }
-    val bottomShadowMaskBrush = remember(theme.backgroundColor) {
+    val bottomShadowMaskBrush = remember(baseThemeColor) {
         Brush.verticalGradient(
             colorStops = arrayOf(
                 0.0f to Color.Transparent,
@@ -327,11 +345,16 @@ fun EmojiBackButton(
 ) {
     val context = LocalContext.current
     val buttonShape = CircleShape
-    val iconColor = glassContentColorFor(
-        behind = Color(theme.backgroundColor),
-        tint = glassConfig.surfaceTintColor,
-        opacity = glassConfig.surfaceOpacity
-    )
+    val isDark = Color(theme.keyTextColor).luminance() > 0.5f
+    val iconColor = if (theme.id == "glass") {
+        if (isDark) Color.White else Color(0xFF1C1C1E)
+    } else {
+        glassContentColorFor(
+            behind = Color(theme.backgroundColor),
+            tint = glassConfig.surfaceTintColor,
+            opacity = glassConfig.surfaceOpacity
+        )
+    }
 
     Box(
         modifier = Modifier
@@ -403,10 +426,13 @@ fun EmojiCategoryTabs(
         )
     }
 
+    val isDark = Color(theme.keyTextColor).luminance() > 0.5f
     val activeColor = remember(theme) {
         val shiftColor = theme.keyShiftActiveColor
         if (shiftColor != null && shiftColor != theme.keyboardIconTint) {
             Color(shiftColor)
+        } else if (theme.id == "glass") {
+            if (isDark) Color(0xFF64B5F6) else Color(0xFF007AFF)
         } else if (theme.keyTextColor != theme.keyboardIconTint) {
             Color(theme.keyTextColor)
         } else if (theme.id.contains("dark") || theme.id == "terminal") {
@@ -415,7 +441,11 @@ fun EmojiCategoryTabs(
             Color(0xFF1A73E8)
         }
     }
-    val unselectedColor = Color(theme.keyboardIconTint).copy(alpha = 0.5f)
+    val unselectedColor = if (theme.id == "glass") {
+        if (isDark) Color.White.copy(alpha = 0.55f) else Color(0xFF1C1C1E).copy(alpha = 0.55f)
+    } else {
+        Color(theme.keyboardIconTint).copy(alpha = 0.5f)
+    }
     val categoryShape = remember { RoundedCornerShape(20.dp) }
 
     Surface(
@@ -509,13 +539,17 @@ fun EmojiDeleteButton(
     }
 
     val buttonShape = CircleShape
-    val iconColor = if (isPressed) Color.Red else {
+    val isDark = Color(theme.keyTextColor).luminance() > 0.5f
+    val defaultIconColor = if (theme.id == "glass") {
+        if (isDark) Color.White else Color(0xFF1C1C1E)
+    } else {
         glassContentColorFor(
             behind = Color(theme.backgroundColor),
             tint = glassConfig.surfaceTintColor,
             opacity = glassConfig.surfaceOpacity
         )
     }
+    val iconColor = if (isPressed) Color.Red else defaultIconColor
 
     Box(
         modifier = Modifier
