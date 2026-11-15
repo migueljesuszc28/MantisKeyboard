@@ -154,11 +154,17 @@ fun SuggestionsBarSection(viewModel: KeyboardViewModel, theme: KeyboardTheme) {
                                 text = leftCandidate,
                                 isCenterPrimary = false,
                                 theme = theme,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f),
+                                onLongClick = {
+                                    if (leftCandidate != null) {
+                                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                        viewModel.setLearnedWordToDelete(leftCandidate)
+                                    }
+                                }
                             ) {
                                 if (leftCandidate != null) {
                                     FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                    viewModel.onSuggestionClick(leftCandidate)
+                                    viewModel.onSuggestionClick(leftCandidate, isLiteralFallback = true)
                                 }
                             }
 
@@ -167,11 +173,17 @@ fun SuggestionsBarSection(viewModel: KeyboardViewModel, theme: KeyboardTheme) {
                                 text = centerCandidate,
                                 isCenterPrimary = true,
                                 theme = theme,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f),
+                                onLongClick = {
+                                    if (centerCandidate != null) {
+                                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                        viewModel.setLearnedWordToDelete(centerCandidate)
+                                    }
+                                }
                             ) {
                                 if (centerCandidate != null) {
                                     FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                    viewModel.onSuggestionClick(centerCandidate)
+                                    viewModel.onSuggestionClick(centerCandidate, isLiteralFallback = false)
                                 }
                             }
 
@@ -180,11 +192,17 @@ fun SuggestionsBarSection(viewModel: KeyboardViewModel, theme: KeyboardTheme) {
                                 text = rightCandidate,
                                 isCenterPrimary = false,
                                 theme = theme,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f),
+                                onLongClick = {
+                                    if (rightCandidate != null) {
+                                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                        viewModel.setLearnedWordToDelete(rightCandidate)
+                                    }
+                                }
                             ) {
                                 if (rightCandidate != null) {
                                     FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                    viewModel.onSuggestionClick(rightCandidate)
+                                    viewModel.onSuggestionClick(rightCandidate, isLiteralFallback = false)
                                 }
                             }
                         }
@@ -322,6 +340,7 @@ fun GboardCapsule(
     isCenterPrimary: Boolean,
     theme: KeyboardTheme,
     modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
     if (text.isNullOrEmpty()) {
@@ -363,7 +382,8 @@ fun GboardCapsule(
         modifier = modifier
             .height(34.dp)
             .bounceClick(
-                onClick = onClick
+                onClick = onClick,
+                onLongClick = onLongClick
             ),
         color = bgColor,
         shape = shape,

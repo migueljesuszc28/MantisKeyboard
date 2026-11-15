@@ -154,6 +154,24 @@ class PredictionEngine(private val context: Context) {
                 binaryDictionary.loadDictionaries(context, lang, secondaryLangs)
                 isBaseLoaded = binaryDictionary.activeBuffers.isNotEmpty()
             }
+            if (isBaseLoaded) {
+                purgeBaseWordsFromUserDictionary()
+            }
+        }
+    }
+
+    private fun purgeBaseWordsFromUserDictionary() {
+        val userWords = userDictionary.getUserWords()
+        var purgedAny = false
+        for (w in userWords) {
+            if (isBaseDictionaryWord(w)) {
+                userDictionary.removeUserWord(w)
+                purgedAny = true
+            }
+        }
+        if (purgedAny) {
+            userDictionary.saveUserDictionaryNow()
+            predictionCache.evictAll()
         }
     }
 
@@ -180,6 +198,11 @@ class PredictionEngine(private val context: Context) {
         val lower = word.lowercase()
         if (userDictionary.isWordInTrie(lower)) return true
         return isKnownWordExactInBinary(lower)
+    }
+
+    fun isBaseDictionaryWord(word: String): Boolean {
+        val lower = word.lowercase()
+        return isKnownWordExactInBinary(lower) || isKnownWordInBinary(lower)
     }
 
     private fun isKnownWordExactInBinary(targetLower: String): Boolean {
@@ -477,9 +500,10 @@ class PredictionEngine(private val context: Context) {
             val learnedBoost = 1.0 + min(learnCount * LEARNED_WORD_BOOST_STEP, LEARNED_WORD_BOOST_CAP.toDouble())
 
             val score = node.frequency * userBoost * exactBoost * learnedBoost
+            val displayWord = node.originalWord ?: word
 
             result.add(Suggestion(
-                text = word,
+                text = displayWord,
                 score = score,
                 isCorrection = isAccentMatch,
                 confidence = if (isExact || isAccentMatch) 0.95f else 0.85f
@@ -807,6 +831,7 @@ class PredictionEngine(private val context: Context) {
         return when {
             isAllUpper -> suggestion.uppercase(Locale.ROOT)
             isFirstUpper -> suggestion.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString() }
+            suggestion.any { it.isUpperCase() } -> suggestion
             else -> suggestion.lowercase(Locale.ROOT)
         }
     }
@@ -853,34 +878,58 @@ class PredictionEngine(private val context: Context) {
         return null
     }
 
-    fun learnFromInput(word: String, prev1: String? = null, prev2: String? = null) {
+    fun learnFromInput(word: String, prev1: String? = null, prev2: String? = null, boostImmediate: Boolean = false) {
         val sanitized = WordSanitizer.sanitizeToken(word)
-        val w = sanitized.cleanWord.lowercase().trim()
+        val trimmed = sanitized.cleanWord.trim()
+        val w = trimmed.lowercase()
         if (w.length < 2) return
 
         // Solo sustituir por la versión con tilde cuando la forma escrita NO existe como palabra válida sin tilde
         // y NO es un par diacrítico (así "cancion" -> "canción", pero "esta", "paso", "el", "que" se aprenden tal cual fueron usados).
         val exactKnown = isKnownWordExact(w)
         val targetWord = if (!w.contains('@') && !w.any { it.isDigit() } && !exactKnown && !diacriticManager.isDiacriticWord(w)) {
-            getAccentedBaseWord(w) ?: w
+            getAccentedBaseWord(w) ?: trimmed
         } else {
-            w
+            trimmed
         }
+        val targetLower = targetWord.lowercase()
 
         patternLearningManager.recordSequence(prev2, prev1, targetWord)
 
-        val count = userDictionary.recordWordCount(targetWord)
-
-        if (isKnownWordExact(targetWord)) {
+        // Si la palabra ya pertenece al diccionario del teclado (base/sistema),
+        // no debe guardarse en el diccionario personal del usuario bajo ninguna circunstancia.
+        if (isBaseDictionaryWord(targetLower) || isBaseDictionaryWord(w)) {
             predictionCache.evictAll()
             return
         }
 
-        if (count >= MIN_LEARN_COUNT || userDictionary.contains(targetWord)) {
-            if (!userDictionary.contains(targetWord)) {
-                userDictionary.addUserWord(targetWord, frequency = 200)
+        val count = userDictionary.recordWordCount(targetLower)
+
+        if (boostImmediate || count >= MIN_LEARN_COUNT || userDictionary.contains(targetLower)) {
+            if (!userDictionary.contains(targetLower) || boostImmediate) {
+                userDictionary.addUserWord(targetWord, frequency = if (boostImmediate) 350 else 200)
             }
         }
+        predictionCache.evictAll()
+    }
+
+    fun unlearnCorrection(word: String, prev1: String? = null, prev2: String? = null) {
+        val sanitized = WordSanitizer.sanitizeToken(word)
+        val clean = sanitized.cleanWord.trim()
+        if (clean.length < 2) return
+
+        patternLearningManager.unlearnSequence(prev2, prev1, clean)
+        userDictionary.unlearnAutoLearnedWord(clean)
+        predictionCache.evictAll()
+    }
+
+    fun removeLearnedWord(word: String) {
+        val sanitized = WordSanitizer.sanitizeToken(word)
+        val clean = sanitized.cleanWord.trim()
+        if (clean.isEmpty()) return
+
+        userDictionary.removeUserWord(clean)
+        patternLearningManager.removeWord(clean)
         predictionCache.evictAll()
     }
 
@@ -891,6 +940,7 @@ class PredictionEngine(private val context: Context) {
 
     fun removeUserWord(word: String) {
         userDictionary.removeUserWord(word)
+        patternLearningManager.removeWord(word)
         predictionCache.evictAll()
     }
 

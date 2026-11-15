@@ -300,6 +300,59 @@ class PatternLearningManager(private val context: Context) {
     }
 
     /**
+     * Revierte o penaliza una secuencia aprendida cuando el usuario deshace
+     * una autocorrección errónea con la tecla de retroceso.
+     */
+    fun unlearnSequence(w1: String?, w2: String?, w3: String) {
+        val clean3 = WordSanitizer.sanitizeToken(w3).cleanWord.lowercase()
+        if (clean3.isEmpty()) return
+
+        unigrams[clean3]?.let { count ->
+            if (count <= 1) unigrams.remove(clean3) else unigrams[clean3] = count - 1
+        }
+
+        val clean2 = w2?.let { WordSanitizer.sanitizeToken(it).cleanWord.lowercase() }
+        val clean1 = w1?.let { WordSanitizer.sanitizeToken(it).cleanWord.lowercase() }
+
+        if (!clean2.isNullOrEmpty()) {
+            bigrams[clean2]?.let { inner ->
+                val count = inner[clean3] ?: 0
+                if (count <= 1) inner.remove(clean3) else inner[clean3] = count - 1
+                if (inner.isEmpty()) bigrams.remove(clean2)
+            }
+
+            if (!clean1.isNullOrEmpty()) {
+                val key = "${clean1}_${clean2}"
+                trigrams[key]?.let { inner ->
+                    val count = inner[clean3] ?: 0
+                    if (count <= 1) inner.remove(clean3) else inner[clean3] = count - 1
+                    if (inner.isEmpty()) trigrams.remove(key)
+                }
+            }
+            scheduleSave()
+        }
+    }
+
+    /**
+     * Elimina una palabra por completo de los unigramas, bigramas y trigramas
+     * aprendidos (por ejemplo, cuando el usuario decide eliminarla tras pulsación larga).
+     */
+    fun removeWord(word: String) {
+        val clean = WordSanitizer.sanitizeToken(word).cleanWord.lowercase()
+        if (clean.isEmpty()) return
+
+        unigrams.remove(clean)
+        bigrams.remove(clean)
+        bigrams.values.forEach { it.remove(clean) }
+
+        val trigramKeysToRemove = trigrams.keys.filter { it.startsWith("${clean}_") || it.endsWith("_$clean") }
+        trigramKeysToRemove.forEach { trigrams.remove(it) }
+        trigrams.values.forEach { it.remove(clean) }
+
+        scheduleSave()
+    }
+
+    /**
      * Obtiene palabras de alta frecuencia y conectores de fallback para asegurar
      * que la barra de sugerencias nunca quede vacía tras pulsar espacio.
      */

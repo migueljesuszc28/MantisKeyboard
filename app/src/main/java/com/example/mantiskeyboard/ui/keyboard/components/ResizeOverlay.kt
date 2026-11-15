@@ -38,6 +38,7 @@ fun ResizeOverlay(
     viewModel: KeyboardViewModel,
     theme: KeyboardTheme,
     navBarBottomDp: Int = 0,
+    isButtonNav: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -171,7 +172,7 @@ fun ResizeOverlay(
                 // 1. Botón "Restablecer" (Pill Izquierda)
                 Surface(
                     onClick = {
-                        viewModel.resetResizeToDefaults()
+                        viewModel.resetResizeToDefaults(isButtonNav)
                     },
                     shape = CircleShape,
                     color = controlContainerColor,

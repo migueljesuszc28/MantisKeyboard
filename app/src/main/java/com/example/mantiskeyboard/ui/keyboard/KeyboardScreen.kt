@@ -145,12 +145,40 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
         }
     }
 
-    val storedBottomOffsetFlow = remember { dataStore.data.map { it[ThemeUtils.KEYBOARD_BOTTOM_OFFSET] ?: 30 } }
-    val storedBottomOffset by storedBottomOffsetFlow.collectAsState(30)
+    val density = LocalDensity.current
+    val tappableBottomDp = with(density) {
+        WindowInsets.tappableElement.asPaddingValues().calculateBottomPadding().value.toInt()
+    }
+    val navBarBottomDp = with(density) {
+        val insetsNavDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding().value.toInt()
+        if (insetsNavDp > 0) {
+            insetsNavDp
+        } else {
+            val resId = context.resources.getIdentifier("navigation_bar_height", "dimen", "android")
+            if (resId > 0) (context.resources.getDimensionPixelSize(resId) / density.density).toInt() else 0
+        }
+    }
+    val isButtonNav = remember(tappableBottomDp, navBarBottomDp) {
+        if (tappableBottomDp >= 20) {
+            true
+        } else if (navBarBottomDp >= 40 && tappableBottomDp > 0) {
+            true
+        } else {
+            KeyboardViewModel.isButtonNavigation(context)
+        }
+    }
+
+    val defaultBottomOffset = if (isButtonNav) 0 else 30
+    val storedBottomOffsetFlow = remember { dataStore.data.map { it[ThemeUtils.KEYBOARD_BOTTOM_OFFSET] } }
+    val rawStoredBottomOffset by storedBottomOffsetFlow.collectAsState(null)
+    val storedBottomOffset = rawStoredBottomOffset?.let { saved ->
+        if (isButtonNav && saved == 30) 0 else saved
+    } ?: defaultBottomOffset
+
     val isResizeMode by viewModel.isResizeMode.collectAsState()
     val tempBottomOffset by viewModel.tempBottomOffset.collectAsState()
 
-    val bottomOffset = if (isResizeMode) tempBottomOffset else storedBottomOffset
+    val effectiveBottomOffset = if (isResizeMode) tempBottomOffset else storedBottomOffset
 
     val currentView by viewModel.currentView.collectAsState()
     val isEmojiSearchActive by viewModel.isEmojiSearchActive.collectAsState()
@@ -248,6 +276,25 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                         )
                     }
 
+                    val learnedWordToDeleteFloating by viewModel.learnedWordToDelete.collectAsState()
+                    if (learnedWordToDeleteFloating != null) {
+                        val currentLocale by viewModel.currentLocale.collectAsState()
+                        DeleteLearnedWordOverlay(
+                            word = learnedWordToDeleteFloating!!,
+                            keyboardTheme = keyboardTheme,
+                            currentLocale = currentLocale,
+                            onConfirmDelete = {
+                                viewModel.deleteLearnedWord(learnedWordToDeleteFloating!!)
+                            },
+                            onDismiss = {
+                                viewModel.setLearnedWordToDelete(null)
+                            },
+                            modifier = Modifier
+                                .matchParentSize()
+                                .clip(RoundedCornerShape(20.dp))
+                        )
+                    }
+
                     val isResizeMode by viewModel.isResizeMode.collectAsState()
                     if (isResizeMode) {
                         ResizeOverlay(
@@ -333,17 +380,6 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                     )
                 }
 
-                val currentDensity = LocalDensity.current.density
-                val navBarBottomDp = with(LocalDensity.current) {
-                    val insetsNavDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding().value.toInt()
-                    if (insetsNavDp > 0) {
-                        insetsNavDp
-                    } else {
-                        val resId = context.resources.getIdentifier("navigation_bar_height", "dimen", "android")
-                        if (resId > 0) (context.resources.getDimensionPixelSize(resId) / currentDensity).toInt() else 0
-                    }
-                }
-
                 val mainSectionAlpha by animateFloatAsState(
                     targetValue = if (isFullPanel && !isSearchActive) 0f else 1f,
                     animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
@@ -376,11 +412,11 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                             ) {
                                 KeyboardMainSection(viewModel, keyboardTheme, hasBackgroundImage)
                                 if (!isFullPanel || isSearchActive) {
-                                    PanelsSection(viewModel, keyboardTheme, bottomOffset, navBarBottomDp)
+                                    PanelsSection(viewModel, keyboardTheme, effectiveBottomOffset, navBarBottomDp)
                                 }
                             }
 
-                            val totalBottomSpacerHeight = bottomOffset + navBarBottomDp
+                            val totalBottomSpacerHeight = effectiveBottomOffset + navBarBottomDp
                             if (totalBottomSpacerHeight > 0) {
                                 Spacer(modifier = Modifier.fillMaxWidth().height(totalBottomSpacerHeight.dp))
                             }
@@ -419,7 +455,7 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                                         .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                                 ) {
                                     // El Panel ocupa la altura total de la capa base
-                                    PanelsSection(viewModel, keyboardTheme, bottomOffset, navBarBottomDp)
+                                    PanelsSection(viewModel, keyboardTheme, effectiveBottomOffset, navBarBottomDp)
                                 }
                             }
                         }
@@ -443,12 +479,32 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                     )
                 }
 
+                val learnedWordToDeleteDocked by viewModel.learnedWordToDelete.collectAsState()
+                if (learnedWordToDeleteDocked != null) {
+                    val currentLocale by viewModel.currentLocale.collectAsState()
+                    DeleteLearnedWordOverlay(
+                        word = learnedWordToDeleteDocked!!,
+                        keyboardTheme = keyboardTheme,
+                        currentLocale = currentLocale,
+                        onConfirmDelete = {
+                            viewModel.deleteLearnedWord(learnedWordToDeleteDocked!!)
+                        },
+                        onDismiss = {
+                            viewModel.setLearnedWordToDelete(null)
+                        },
+                        modifier = Modifier
+                            .matchParentSize()
+                            .clip(glassShape)
+                    )
+                }
+
                 val isResizeMode by viewModel.isResizeMode.collectAsState()
                 if (isResizeMode) {
                     ResizeOverlay(
                         viewModel = viewModel,
                         theme = keyboardTheme,
                         navBarBottomDp = navBarBottomDp,
+                        isButtonNav = isButtonNav,
                         modifier = Modifier
                             .matchParentSize()
                             .clip(glassShape)
@@ -704,5 +760,136 @@ fun ClipboardMenuRow(
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold
         )
+    }
+}
+
+@Composable
+private fun DeleteLearnedWordOverlay(
+    word: String,
+    keyboardTheme: KeyboardTheme,
+    currentLocale: String,
+    onConfirmDelete: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val menuBgColor = if (keyboardTheme.id == "glass") {
+        val isDark = Color(keyboardTheme.keyTextColor).luminance() > 0.5f
+        if (isDark) Color(0xEE1E222A) else Color(0xF8FFFFFF)
+    } else if (keyboardTheme.keysOpacity >= 0.95f) {
+        Color(keyboardTheme.keyBackgroundColor).copy(alpha = 1.0f)
+    } else {
+        Color(keyboardTheme.keyBackgroundColor).copy(alpha = keyboardTheme.keysOpacity.coerceAtLeast(0.92f))
+    }
+
+    val primaryTextColor = Color(keyboardTheme.keyTextColor)
+    val accentColor = Color(keyboardTheme.keyboardIconTint)
+
+    Box(
+        modifier = modifier
+            .background(Color.Black.copy(alpha = 0.35f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onDismiss() },
+        contentAlignment = Alignment.Center
+    ) {
+        AnimatedVisibility(
+            visible = true,
+            enter = scaleIn(
+                initialScale = 0.90f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            ) + fadeIn(),
+            exit = scaleOut(targetScale = 0.90f) + fadeOut()
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth(0.72f)
+                    .wrapContentHeight()
+                    .clickable(enabled = false) {},
+                shape = RoundedCornerShape(16.dp),
+                color = menuBgColor,
+                tonalElevation = 6.dp,
+                shadowElevation = 10.dp,
+                border = BorderStroke(1.dp, primaryTextColor.copy(alpha = 0.15f))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (currentLocale == "en") "Delete suggestion?" else "¿Eliminar sugerencia?",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = primaryTextColor
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = "\"$word\"",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accentColor,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(30.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, primaryTextColor.copy(alpha = 0.25f))
+                        ) {
+                            Text(
+                                text = if (currentLocale == "en") "Cancel" else "Cancelar",
+                                color = primaryTextColor,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        Button(
+                            onClick = onConfirmDelete,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(30.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError
+                            )
+                        ) {
+                            Text(
+                                text = if (currentLocale == "en") "Delete" else "Eliminar",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }

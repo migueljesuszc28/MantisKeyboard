@@ -313,4 +313,67 @@ class PredictionEngineTest {
         val suggArbol = predictionEngine.getSuggestions("arbol", touchPoints = mismatchedTouchPoints, limit = 3)
         assertEquals("árbol", suggArbol.first().text.lowercase())
     }
+
+    @Test
+    fun testImmediateLearningOnExplicitTap() {
+        val unknownWord = "kakaroto"
+        // Inicialmente no está aprendida
+        assertFalse(predictionEngine.getUserWords().contains(unknownWord))
+
+        // Al tocar la opción literal (boostImmediate = true), se aprende de inmediato con 1 solo toque
+        predictionEngine.learnFromInput(unknownWord, boostImmediate = true)
+        assertTrue("La palabra debe aprenderse inmediatamente al pulsar la opción literal",
+            predictionEngine.getUserWords().any { it.equals(unknownWord, ignoreCase = true) })
+    }
+
+    @Test
+    fun testDictionaryWordNotAddedToUserDictionaryOnLiteralTap() {
+        val dictWord = "casa"
+        assertTrue("La palabra 'casa' debe estar en el diccionario base del teclado",
+            predictionEngine.isBaseDictionaryWord(dictWord))
+
+        // Al tocar la opción literal / cápsula izquierda (boostImmediate = true)
+        predictionEngine.learnFromInput(dictWord, boostImmediate = true)
+
+        // NO debe guardarse en el diccionario personal
+        assertFalse("Palabras que ya están en el diccionario del teclado no deben guardarse en el diccionario personal",
+            predictionEngine.getUserWords().any { it.equals(dictWord, ignoreCase = true) })
+    }
+
+    @Test
+    fun testSmartUnlearningAndOriginalWordReinforcement() {
+        val originalWord = "miapodo"
+        val wrongCorrection = "apodo"
+
+        // Simular que se autocorrige a 'apodo'
+        predictionEngine.learnFromInput(wrongCorrection, prev1 = "el")
+
+        // El usuario deshace la autocorrección con Backspace: desaprende 'apodo' y aprende 'miapodo'
+        predictionEngine.unlearnCorrection(wrongCorrection, prev1 = "el")
+        predictionEngine.learnFromInput(originalWord, prev1 = "el", boostImmediate = true)
+
+        assertTrue(predictionEngine.getUserWords().any { it.equals(originalWord, ignoreCase = true) })
+    }
+
+    @Test
+    fun testCasingPreservedForLearnedWords() {
+        predictionEngine.learnFromInput("MantisApp", boostImmediate = true)
+        val entries = predictionEngine.getUserWords()
+        assertTrue("Debe preservar la capitalización original 'MantisApp'", entries.contains("MantisApp"))
+
+        val suggestions = predictionEngine.getSuggestions("mantis", limit = 3)
+        assertTrue("La sugerencia debe preservar el casing original", suggestions.any { it.text == "MantisApp" })
+    }
+
+    @Test
+    fun testRemoveLearnedWord() {
+        val word = "palabraeliminable"
+        predictionEngine.learnFromInput(word, boostImmediate = true)
+        assertTrue(predictionEngine.getUserWords().contains(word))
+
+        // Eliminar palabra aprendida (como tras pulsación larga en la barra de sugerencias)
+        predictionEngine.removeLearnedWord(word)
+        assertFalse("La palabra eliminada no debe estar en el diccionario de usuario",
+            predictionEngine.getUserWords().contains(word))
+    }
 }

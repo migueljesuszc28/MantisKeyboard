@@ -95,12 +95,15 @@ object ThemeUtils {
     const val NUMBER_ROW_OFF = "off"
     const val NUMBER_ROW_ALWAYS = "always"
     const val NUMBER_ROW_PASSWORDS_ONLY = "passwords_only"
+    const val DEFAULT_NUMBER_ROW_MODE = NUMBER_ROW_PASSWORDS_ONLY
 
     fun getNumberRowMode(prefs: Preferences): String {
         val mode = prefs[NUMBER_ROW_MODE]
         if (mode != null) return mode
         val legacy = prefs[SHOW_NUMBER_ROW]
-        return if (legacy == false) NUMBER_ROW_OFF else NUMBER_ROW_ALWAYS
+        if (legacy == false) return NUMBER_ROW_OFF
+        if (legacy == true) return NUMBER_ROW_ALWAYS
+        return DEFAULT_NUMBER_ROW_MODE
     }
 
     fun isNumberRowEffective(mode: String, isPassword: Boolean): Boolean {

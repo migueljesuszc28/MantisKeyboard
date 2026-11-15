@@ -19,9 +19,9 @@ import org.robolectric.annotation.Config
 class NumberRowModeTest {
 
     @Test
-    fun getNumberRowMode_returnsAlwaysByDefault() {
+    fun getNumberRowMode_returnsPasswordsOnlyByDefault() {
         val prefs = emptyPreferences()
-        assertEquals(ThemeUtils.NUMBER_ROW_ALWAYS, ThemeUtils.getNumberRowMode(prefs))
+        assertEquals(ThemeUtils.NUMBER_ROW_PASSWORDS_ONLY, ThemeUtils.getNumberRowMode(prefs))
     }
 
     @Test

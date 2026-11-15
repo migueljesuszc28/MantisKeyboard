@@ -480,10 +480,10 @@ fun SettingsScreen(onBack: () -> Unit) {
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.setting_number_row), fontWeight = FontWeight.SemiBold) },
                         supportingContent = {
-                            Text(when (numberRowValue ?: ThemeUtils.NUMBER_ROW_ALWAYS) {
+                            Text(when (numberRowValue ?: ThemeUtils.DEFAULT_NUMBER_ROW_MODE) {
                                 ThemeUtils.NUMBER_ROW_OFF -> stringResource(R.string.setting_number_row_off)
-                                ThemeUtils.NUMBER_ROW_PASSWORDS_ONLY -> stringResource(R.string.setting_number_row_passwords_only)
-                                else -> stringResource(R.string.setting_number_row_always)
+                                ThemeUtils.NUMBER_ROW_ALWAYS -> stringResource(R.string.setting_number_row_always)
+                                else -> stringResource(R.string.setting_number_row_passwords_only)
                             })
                         },
                         leadingContent = { Icon(Icons.Default.Numbers, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
@@ -499,7 +499,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                                 ThemeUtils.NUMBER_ROW_ALWAYS to stringResource(R.string.setting_number_row_always),
                                 ThemeUtils.NUMBER_ROW_PASSWORDS_ONLY to stringResource(R.string.setting_number_row_passwords_only)
                             ),
-                            selected = numberRowValue ?: ThemeUtils.NUMBER_ROW_ALWAYS,
+                            selected = numberRowValue ?: ThemeUtils.DEFAULT_NUMBER_ROW_MODE,
                             dismissLabel = stringResource(R.string.btn_cancel),
                             onSelect = { value ->
                                 showNumberRowDialog = false

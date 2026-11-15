@@ -62,7 +62,7 @@ fun KeyboardMainSection(
     val layoutType by layoutTypeFlow.collectAsState("default")
 
     val numberRowModeFlow = remember { dataStore.data.map { ThemeUtils.getNumberRowMode(it) } }
-    val numberRowMode by numberRowModeFlow.collectAsState(ThemeUtils.NUMBER_ROW_ALWAYS)
+    val numberRowMode by numberRowModeFlow.collectAsState(ThemeUtils.DEFAULT_NUMBER_ROW_MODE)
     val isPasswordField by viewModel.isPasswordField.collectAsState()
 
     val showNumberRow = remember(numberRowMode, isPasswordField) {

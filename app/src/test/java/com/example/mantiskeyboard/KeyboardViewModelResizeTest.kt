@@ -33,4 +33,42 @@ class KeyboardViewModelResizeTest {
         assertEquals("qwerty", viewModel.resizeLayoutType.value)
         assertEquals(75, viewModel.resizeKeySizePercent.value)
     }
+
+    @Test
+    fun startResizeMode_inButtonNav_defaultsToZeroBottomOffsetWhenUnsetOrThirty() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        ThemeUtils.getDataStore(context).edit { prefs ->
+            prefs[ThemeUtils.KEYBOARD_BOTTOM_OFFSET] = 30
+        }
+
+        val viewModel = KeyboardViewModel()
+        viewModel.startResizeMode(context, isButtonNav = true)
+        withTimeout(10_000) { viewModel.isResizeMode.first { it } }
+
+        assertEquals(0, viewModel.tempBottomOffset.value)
+    }
+
+    @Test
+    fun startResizeMode_inGestureNav_defaultsToThirtyBottomOffsetWhenUnset() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        ThemeUtils.getDataStore(context).edit { prefs ->
+            prefs.remove(ThemeUtils.KEYBOARD_BOTTOM_OFFSET)
+        }
+
+        val viewModel = KeyboardViewModel()
+        viewModel.startResizeMode(context, isButtonNav = false)
+        withTimeout(10_000) { viewModel.isResizeMode.first { it } }
+
+        assertEquals(30, viewModel.tempBottomOffset.value)
+    }
+
+    @Test
+    fun resetResizeToDefaults_setsCorrectBottomOffsetForNavigationMode() {
+        val viewModel = KeyboardViewModel()
+        viewModel.resetResizeToDefaults(isButtonNav = true)
+        assertEquals(0, viewModel.tempBottomOffset.value)
+
+        viewModel.resetResizeToDefaults(isButtonNav = false)
+        assertEquals(30, viewModel.tempBottomOffset.value)
+    }
 }

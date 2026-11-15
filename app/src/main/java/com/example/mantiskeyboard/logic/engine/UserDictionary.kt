@@ -29,6 +29,7 @@ class UserDictionary(private val context: Context) {
         var frequency: Int = 0
         var isWord: Boolean = false
         var isUserWord: Boolean = false
+        var originalWord: String? = null
     }
 
     data class UserWordEntry(val word: String, val timestamp: Long)
@@ -44,7 +45,8 @@ class UserDictionary(private val context: Context) {
 
     data class UserWordData(
         val frequency: Int,
-        val timestamp: Long
+        val timestamp: Long,
+        val originalWord: String = ""
     )
 
     fun loadUserDictionary() {
@@ -60,14 +62,15 @@ class UserDictionary(private val context: Context) {
                     if (line.isBlank()) return@forEachIndexed
                     val parts = unescapeLine(line)
                     if (parts.isNotEmpty()) {
-                        val word = parts[0].trim().lowercase()
+                        val rawWord = parts[0].trim()
+                        val word = rawWord.lowercase()
                         if (word.isNotEmpty()) {
                             val freq = parts.getOrNull(1)?.toIntOrNull() ?: 200
                             val timestamp = parts.getOrNull(2)?.toLongOrNull() ?: (baseTime + index * 1000L)
                             val count = parts.getOrNull(3)?.toIntOrNull() ?: 0
 
-                            insertLocked(word, freq, isUser = true)
-                            userWordsMap[word] = UserWordData(freq, timestamp)
+                            insertLocked(word, freq, isUser = true, originalWord = rawWord)
+                            userWordsMap[word] = UserWordData(freq, timestamp, originalWord = rawWord)
                             if (count > 0) {
                                 wordCounts[word] = count
                             }
@@ -91,7 +94,7 @@ class UserDictionary(private val context: Context) {
         val entriesSnapshot = rwLock.read {
             userWordsMap.entries.map { (word, data) ->
                 val count = wordCounts[word] ?: 0
-                Quadruple(word, data.frequency, data.timestamp, count)
+                Quadruple(data.originalWord.ifEmpty { word }, data.frequency, data.timestamp, count)
             }
         }
 
@@ -118,13 +121,14 @@ class UserDictionary(private val context: Context) {
     private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
     fun addUserWord(word: String, frequency: Int = 800) {
-        val w = word.lowercase().trim()
+        val trimmed = word.trim()
+        val w = trimmed.lowercase()
         if (w.isEmpty()) return
 
         rwLock.write {
             evictIfOverCapacity()
-            insertLocked(w, frequency, isUser = true)
-            userWordsMap[w] = UserWordData(frequency, System.currentTimeMillis())
+            insertLocked(w, frequency, isUser = true, originalWord = trimmed)
+            userWordsMap[w] = UserWordData(frequency, System.currentTimeMillis(), originalWord = trimmed)
         }
         saveUserDictionaryNow()
     }
@@ -162,12 +166,14 @@ class UserDictionary(private val context: Context) {
 
     fun getUserWordEntries(): List<UserWordEntry> {
         return rwLock.read {
-            userWordsMap.map { (word, data) -> UserWordEntry(word, data.timestamp) }
+            userWordsMap.map { (word, data) -> UserWordEntry(data.originalWord.ifEmpty { word }, data.timestamp) }
         }
     }
 
     fun getUserWords(): List<String> {
-        return rwLock.read { userWordsMap.keys.toList() }
+        return rwLock.read {
+            userWordsMap.map { (word, data) -> data.originalWord.ifEmpty { word } }
+        }
     }
 
     fun contains(word: String): Boolean {
@@ -188,7 +194,7 @@ class UserDictionary(private val context: Context) {
         return rwLock.read { block(root) }
     }
 
-    private fun insertLocked(word: String, freq: Int, isUser: Boolean) {
+    private fun insertLocked(word: String, freq: Int, isUser: Boolean, originalWord: String? = null) {
         var current = root
         word.lowercase().forEach { char ->
             current = current.children.getOrPut(char) { TrieNode() }
@@ -196,6 +202,25 @@ class UserDictionary(private val context: Context) {
         current.isWord = true
         current.isUserWord = isUser
         current.frequency = freq
+        current.originalWord = originalWord ?: word
+    }
+
+    fun unlearnAutoLearnedWord(word: String) {
+        val lower = word.lowercase().trim()
+        rwLock.write {
+            val data = userWordsMap[lower]
+            if (data != null && data.frequency <= 250) {
+                val count = (wordCounts[lower] ?: 0) - 1
+                if (count <= 0) {
+                    userWordsMap.remove(lower)
+                    wordCounts.remove(lower)
+                    rebuildTrieLocked()
+                } else {
+                    wordCounts[lower] = count
+                }
+            }
+        }
+        saveUserDictionaryDebounced()
     }
 
     fun evictOldAutoLearnedWords(maxAgeMs: Long = 60L * 24 * 3600 * 1000L) {
@@ -220,7 +245,7 @@ class UserDictionary(private val context: Context) {
     private fun rebuildTrieLocked() {
         root.children.clear()
         userWordsMap.forEach { (word, data) ->
-            insertLocked(word, data.frequency, isUser = true)
+            insertLocked(word, data.frequency, isUser = true, originalWord = data.originalWord.ifEmpty { word })
         }
     }
 

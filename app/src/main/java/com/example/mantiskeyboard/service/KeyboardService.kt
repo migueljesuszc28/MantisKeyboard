@@ -539,9 +539,9 @@ class KeyboardService : InputMethodService(),
     private var allowPersonalizedLearning = true
     private var isAutoLandscapeFloating = false
 
-    private fun learnFromInputSafely(word: String, prev1: String? = null, prev2: String? = null) {
+    private fun learnFromInputSafely(word: String, prev1: String? = null, prev2: String? = null, boostImmediate: Boolean = false) {
         if (allowPersonalizedLearning) {
-            predictionEngine.learnFromInput(word, prev1, prev2)
+            predictionEngine.learnFromInput(word, prev1, prev2, boostImmediate = boostImmediate)
         }
     }
 
@@ -779,7 +779,12 @@ class KeyboardService : InputMethodService(),
                 is KeyboardViewModel.Action.UseClipboardItem -> useClipboardItem(action.item)
                 is KeyboardViewModel.Action.DeleteBackward -> handleDelete()
                 is KeyboardViewModel.Action.InsertNewLine -> handleEnter()
-                is KeyboardViewModel.Action.ReplaceLastWord -> replaceLastWord(action.newWord)
+                is KeyboardViewModel.Action.ReplaceLastWord -> replaceLastWord(action.newWord, action.isLiteralFallback)
+                is KeyboardViewModel.Action.DeleteLearnedWord -> {
+                    predictionEngine.removeLearnedWord(action.word)
+                    updateSuggestions(force = true)
+                    FeedbackManager.triggerFeedback(this@KeyboardService, FeedbackManager.HapticType.DELETE)
+                }
                 is KeyboardViewModel.Action.SetEmojiSearchActive,
                 is KeyboardViewModel.Action.SetCredentialsSearchActive -> {
                     // La lógica ya se maneja en el ViewModel
@@ -1386,6 +1391,7 @@ class KeyboardService : InputMethodService(),
             undoCorrectionOnBackspace = undoCorrectionOnBackspace,
             currentWordTouchPoints = currentWordTouchPoints,
             symbolsTypedCount = symbolsTypedCount,
+            allowPersonalizedLearning = allowPersonalizedLearning,
             onSymbolsTypedCountChanged = { symbolsTypedCount = it },
             onStateUpdated = {
                 updateShiftState()
@@ -1394,7 +1400,7 @@ class KeyboardService : InputMethodService(),
         )
     }
 
-    fun replaceLastWord(newWord: String) {
+    fun replaceLastWord(newWord: String, isLiteralFallback: Boolean = false) {
         val ic = currentInputConnection ?: return
         val latestClip = viewModel.clipboardHistory.value.firstOrNull()?.text ?: ""
         if (newWord.trim() == latestClip.trim()) {
@@ -1411,7 +1417,7 @@ class KeyboardService : InputMethodService(),
         val prev1 = if (words.size > 1) words[words.size - 2] else null
         val prev2 = if (words.size > 2) words[words.size - 3] else null
         if (cleanWord.isNotEmpty()) {
-            learnFromInputSafely(cleanWord, prev1, prev2)
+            learnFromInputSafely(cleanWord, prev1, prev2, boostImmediate = isLiteralFallback)
         }
         updateShiftState()
         updateSuggestions(force = true)

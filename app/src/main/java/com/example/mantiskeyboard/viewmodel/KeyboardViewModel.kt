@@ -1,5 +1,6 @@
 package com.example.mantiskeyboard.viewmodel
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.Configuration
 import androidx.datastore.preferences.core.edit
@@ -160,7 +161,8 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         data class UseClipboardItem(val item: ClipboardItem) : Action()
         object DeleteBackward : Action()
         object InsertNewLine : Action()
-        data class ReplaceLastWord(val newWord: String) : Action()
+        data class ReplaceLastWord(val newWord: String, val isLiteralFallback: Boolean = false) : Action()
+        data class DeleteLearnedWord(val word: String) : Action()
         data class SetEmojiSearchActive(val active: Boolean) : Action()
         data class SetCredentialsSearchActive(val active: Boolean) : Action()
         data class OpenSettings(val type: SettingsType) : Action()
@@ -275,11 +277,13 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     }
 
     // --- Métodos de Redimensionado (Resize Mode) ---
-    fun startResizeMode(context: Context) {
+    fun startResizeMode(context: Context, isButtonNav: Boolean = isButtonNavigation(context)) {
         viewModelScope.launch(Dispatchers.IO) {
             val prefs = ThemeUtils.getDataStore(context).data.first()
             _tempKeyboardHeight.value = prefs[ThemeUtils.KEYBOARD_HEIGHT] ?: 50
-            _tempBottomOffset.value = prefs[ThemeUtils.KEYBOARD_BOTTOM_OFFSET] ?: 30
+            val defaultOffset = if (isButtonNav) 0 else 30
+            val savedOffset = prefs[ThemeUtils.KEYBOARD_BOTTOM_OFFSET]
+            _tempBottomOffset.value = if (isButtonNav && savedOffset == 30) 0 else (savedOffset ?: defaultOffset)
             _resizeLayoutType.value = prefs[ThemeUtils.KEYBOARD_LAYOUT_TYPE] ?: "default"
             _resizeKeySizePercent.value = prefs[ThemeUtils.KEYBOARD_KEY_SIZE] ?: 90
             val numberRowMode = ThemeUtils.getNumberRowMode(prefs)
@@ -294,9 +298,9 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         _tempBottomOffset.value = bottomOffset.coerceIn(0, 100)
     }
 
-    fun resetResizeToDefaults() {
+    fun resetResizeToDefaults(isButtonNav: Boolean = false) {
         _tempKeyboardHeight.value = 50
-        _tempBottomOffset.value = 30
+        _tempBottomOffset.value = if (isButtonNav) 0 else 30
     }
 
     fun saveResizeAndExit(context: Context) {
@@ -454,8 +458,20 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         }
     }
 
-    fun onSuggestionClick(suggestion: String) {
-        onActionRequested?.invoke(Action.ReplaceLastWord("$suggestion "))
+    private val _learnedWordToDelete = MutableStateFlow<String?>(null)
+    val learnedWordToDelete: StateFlow<String?> = _learnedWordToDelete.asStateFlow()
+
+    fun setLearnedWordToDelete(word: String?) {
+        _learnedWordToDelete.value = word
+    }
+
+    fun deleteLearnedWord(word: String) {
+        onActionRequested?.invoke(Action.DeleteLearnedWord(word))
+        _learnedWordToDelete.value = null
+    }
+
+    fun onSuggestionClick(suggestion: String, isLiteralFallback: Boolean = false) {
+        onActionRequested?.invoke(Action.ReplaceLastWord("$suggestion ", isLiteralFallback))
     }
 
     fun onClipboardItemClick(item: ClipboardItem) {
@@ -550,5 +566,29 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
 
     fun showLanguagePicker() {
         onActionRequested?.invoke(Action.ShowLanguagePicker)
+    }
+
+    companion object {
+        @SuppressLint("DiscouragedApi")
+        fun isButtonNavigation(context: Context): Boolean {
+            // 1. Resource check: config_navBarInteractionMode (0: 3-button, 1: 2-button, 2: gestures)
+            try {
+                val resId = context.resources.getIdentifier("config_navBarInteractionMode", "integer", "android")
+                if (resId > 0) {
+                    val mode = context.resources.getInteger(resId)
+                    if (mode == 0 || mode == 1) return true
+                    if (mode == 2) return false
+                }
+            } catch (_: Exception) {}
+
+            // 2. Settings.Secure check: navigation_mode (0: 3-button, 1: 2-button, 2: gestures)
+            try {
+                val mode = android.provider.Settings.Secure.getInt(context.contentResolver, "navigation_mode", -1)
+                if (mode == 0 || mode == 1) return true
+                if (mode == 2) return false
+            } catch (_: Exception) {}
+
+            return false
+        }
     }
 }

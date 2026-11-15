@@ -23,7 +23,12 @@ class TextEditingEngine(
     private val predictionEngine: PredictionEngine
 ) {
 
-    data class LastCorrection(val original: String, val corrected: String)
+    data class LastCorrection(
+        val original: String,
+        val corrected: String,
+        val prev1: String? = null,
+        val prev2: String? = null
+    )
 
     var lastAutoCorrection: LastCorrection? = null
     var lastUndoneCorrection: String? = null
@@ -170,7 +175,7 @@ class TextEditingEngine(
                     if (correction != null && correction.text.lowercase() != rawOriginalToken.lowercase()) {
                         val replacement = if (text == " ") correction.text + " " else correction.text
                         replaceLastWord(replacement, ic)
-                        lastAutoCorrection = LastCorrection(rawOriginalToken, correction.text)
+                        lastAutoCorrection = LastCorrection(rawOriginalToken, correction.text, prev1Clean, prev2Clean)
                         lastUndoneCorrection = null
                         if (allowPersonalizedLearning) {
                             predictionEngine.learnFromInput(correction.text, prev1Clean, prev2Clean)
@@ -242,6 +247,7 @@ class TextEditingEngine(
         undoCorrectionOnBackspace: Boolean,
         currentWordTouchPoints: CopyOnWriteArrayList<TouchPoint>,
         symbolsTypedCount: Int,
+        allowPersonalizedLearning: Boolean = true,
         onSymbolsTypedCountChanged: (Int) -> Unit,
         onStateUpdated: () -> Unit
     ) {
@@ -274,6 +280,12 @@ class TextEditingEngine(
                     currentWordTouchPoints.clear()
                     lastUndoneCorrection = correction.original
                     lastAutoCorrection = null
+
+                    if (allowPersonalizedLearning) {
+                        predictionEngine.unlearnCorrection(correction.corrected, correction.prev1, correction.prev2)
+                        predictionEngine.learnFromInput(correction.original, correction.prev1, correction.prev2, boostImmediate = true)
+                    }
+
                     onStateUpdated()
                     return
                 }
