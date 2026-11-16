@@ -20,12 +20,22 @@ import java.util.concurrent.CopyOnWriteArrayList
  */
 class TextEditingEngine(
     private val context: Context,
-    private val predictionEngine: PredictionEngine
+    private val predictionEngine: PredictionEngine,
+    private val runAsync: ((() -> Unit) -> Unit)? = null
 ) {
+
+    private fun dispatchLearning(block: () -> Unit) {
+        if (runAsync != null) {
+            runAsync.invoke(block)
+        } else {
+            block()
+        }
+    }
 
     data class LastCorrection(
         val original: String,
         val corrected: String,
+        val separator: String = " ",
         val prev1: String? = null,
         val prev2: String? = null
     )
@@ -131,7 +141,7 @@ class TextEditingEngine(
                 ic.deleteSurroundingText(1, 0)
             }
             lastSwipedWord = null
-        } else if (text != " ") {
+        } else {
             lastSwipedWord = null
         }
 
@@ -151,37 +161,53 @@ class TextEditingEngine(
         val isSeparator = text == " " || isPunctuation || text == "\n"
         var performedAutocorrect = false
 
-        if (isSeparator && autoCorrect && autoCorrectForField && !lastKeyWasSpace) {
-            val textBefore = ic.getTextBeforeCursor(50, 0) ?: ""
-            val rawTokens = textBefore.toString().split(" ", "\n", "\t").filter { it.isNotEmpty() }
-            val rawOriginalToken = rawTokens.lastOrNull() ?: ""
-            val prev1Raw = rawTokens.getOrNull(rawTokens.size - 2)
-            val prev2Raw = rawTokens.getOrNull(rawTokens.size - 3)
+        val beforeNow = if (isSeparator) ic.getTextBeforeCursor(80, 0)?.toString() ?: "" else ""
+        val effectivelyRepeatingSpace = lastKeyWasSpace && (beforeNow.isEmpty() || beforeNow.last().isWhitespace())
+        val hasActiveToken = isSeparator && beforeNow.isNotEmpty() && !beforeNow.last().isWhitespace()
+        val rawActiveToken = if (hasActiveToken) {
+            var idx = beforeNow.length - 1
+            while (idx >= 0 && beforeNow[idx] != ' ' && beforeNow[idx] != '\n' && beforeNow[idx] != '\t') {
+                idx--
+            }
+            beforeNow.substring(idx + 1)
+        } else ""
 
-            val prev1Clean = WordSanitizer.sanitizeToken(prev1Raw ?: "").cleanWord
-            val prev2Clean = WordSanitizer.sanitizeToken(prev2Raw ?: "").cleanWord
+        if (isSeparator && autoCorrect && autoCorrectForField && !effectivelyRepeatingSpace && hasActiveToken && rawActiveToken.isNotEmpty()) {
+            val currentClean = WordSanitizer.sanitizeToken(rawActiveToken).cleanWord
+            val isSkippableToken = currentClean.isEmpty() ||
+                (currentClean.length == 1 && !currentClean[0].isLetter()) ||
+                (currentClean.length >= 2 && WordSanitizer.isAutocorrectImmune(rawActiveToken, currentClean))
+            val textAfter = if (!isSkippableToken) ic.getTextAfterCursor(1, 0)?.toString() ?: "" else ""
+            val isMidWord = textAfter.firstOrNull()?.isLetterOrDigit() == true
 
-            if (rawOriginalToken.isNotEmpty()) {
-                if (rawOriginalToken == lastUndoneCorrection) {
+            if (!isSkippableToken && !isMidWord) {
+                val (prev1Clean, prev2Clean) = WordSanitizer.extractPreviousContext(beforeNow, hasActiveCurrentToken = true)
+                if (rawActiveToken == lastUndoneCorrection || currentClean == lastUndoneCorrection) {
                     lastUndoneCorrection = null
                 } else {
                     val correction = predictionEngine.getAutocorrection(
-                        typedWord = rawOriginalToken,
+                        typedWord = rawActiveToken,
                         previousWord = prev1Clean,
                         prev2 = prev2Clean,
                         touchPoints = ArrayList(currentWordTouchPoints)
                     )
 
-                    if (correction != null && correction.text.lowercase() != rawOriginalToken.lowercase()) {
+                    if (correction != null && correction.text != currentClean) {
                         val replacement = if (text == " ") correction.text + " " else correction.text
                         replaceLastWord(replacement, ic)
-                        lastAutoCorrection = LastCorrection(rawOriginalToken, correction.text, prev1Clean, prev2Clean)
+                        lastAutoCorrection = LastCorrection(currentClean, correction.text, separator = text, prev1 = prev1Clean, prev2 = prev2Clean)
                         lastUndoneCorrection = null
-                        if (allowPersonalizedLearning) {
-                            predictionEngine.learnFromInput(correction.text, prev1Clean, prev2Clean)
-                        }
-                        predictionEngine.registerConfirmedWordTouch(ArrayList(currentWordTouchPoints), correction.text)
+                        val touchSnapshot = ArrayList(currentWordTouchPoints)
                         currentWordTouchPoints.clear()
+                        val shouldLearn = allowPersonalizedLearning
+                        dispatchLearning {
+                            if (shouldLearn) {
+                                predictionEngine.learnFromInput(correction.text, prev1Clean, prev2Clean)
+                            }
+                            if (touchSnapshot.isNotEmpty()) {
+                                predictionEngine.registerConfirmedWordTouch(touchSnapshot, correction.text)
+                            }
+                        }
                         performedAutocorrect = true
 
                         if (text == " ") {
@@ -196,29 +222,23 @@ class TextEditingEngine(
             }
         }
 
-        if (isSeparator && !performedAutocorrect && !lastKeyWasSpace) {
-            val before = ic.getTextBeforeCursor(60, 0) ?: ""
-            val rawTokens = before.split(" ", "\n", "\t").filter { it.isNotEmpty() }
-            if (rawTokens.isNotEmpty()) {
-                val currentRaw = rawTokens.last()
-                val prev1Raw = rawTokens.getOrNull(rawTokens.size - 2)
-                val prev2Raw = rawTokens.getOrNull(rawTokens.size - 3)
+        if (isSeparator && !performedAutocorrect && !lastKeyWasSpace && hasActiveToken && rawActiveToken.isNotEmpty()) {
+            val currentClean = WordSanitizer.sanitizeToken(rawActiveToken).cleanWord
+            val (prev1Clean, prev2Clean) = WordSanitizer.extractPreviousContext(beforeNow, hasActiveCurrentToken = true)
 
-                val currentClean = WordSanitizer.sanitizeToken(currentRaw).cleanWord
-                val prev1Clean = WordSanitizer.sanitizeToken(prev1Raw ?: "").cleanWord
-                val prev2Clean = WordSanitizer.sanitizeToken(prev2Raw ?: "").cleanWord
-
-                if (currentClean.isNotEmpty()) {
-                    if (currentWordTouchPoints.isNotEmpty()) {
-                        predictionEngine.registerConfirmedWordTouch(ArrayList(currentWordTouchPoints), currentClean)
+            val touchSnapshot = ArrayList(currentWordTouchPoints)
+            val isEmail = rawActiveToken.contains('@') && Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$").matches(rawActiveToken)
+            val shouldLearn = allowPersonalizedLearning
+            if (currentClean.isNotEmpty() || isEmail) {
+                dispatchLearning {
+                    if (currentClean.isNotEmpty() && touchSnapshot.isNotEmpty()) {
+                        predictionEngine.registerConfirmedWordTouch(touchSnapshot, currentClean)
                     }
-                }
-
-                val emailRegex = Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
-                if (emailRegex.matches(currentRaw)) {
-                    predictionEngine.addUserWord(currentRaw)
-                } else if (currentClean.isNotEmpty() && allowPersonalizedLearning) {
-                    predictionEngine.learnFromInput(currentClean, prev1Clean, prev2Clean)
+                    if (isEmail) {
+                        predictionEngine.addUserWord(rawActiveToken)
+                    } else if (currentClean.isNotEmpty() && shouldLearn) {
+                        predictionEngine.learnFromInput(currentClean, prev1Clean, prev2Clean)
+                    }
                 }
             }
         }
@@ -261,6 +281,7 @@ class TextEditingEngine(
                 ic.deleteSurroundingText(sw.length + 1, 0)
                 ic.endBatchEdit()
                 lastSwipedWord = null
+                lastKeyWasSpace = false
                 onStateUpdated()
                 return
             }
@@ -269,21 +290,25 @@ class TextEditingEngine(
 
         if (undoCorrectionOnBackspace) {
             lastAutoCorrection?.let { correction ->
-                val textBefore = ic.getTextBeforeCursor(correction.corrected.length + 1, 0)
-                if (textBefore != null && textBefore.toString() == "${correction.corrected} ") {
+                val expectedSuffix = "${correction.corrected}${correction.separator}"
+                val textBefore = ic.getTextBeforeCursor(expectedSuffix.length, 0)
+                if (textBefore != null && textBefore.toString() == expectedSuffix) {
                     keyboardView?.triggerVibration(FeedbackManager.HapticType.DELETE)
                     keyboardView?.triggerSound()
                     ic.beginBatchEdit()
-                    ic.deleteSurroundingText(correction.corrected.length + 1, 0)
+                    ic.deleteSurroundingText(expectedSuffix.length, 0)
                     ic.commitText(correction.original, 1)
                     ic.endBatchEdit()
                     currentWordTouchPoints.clear()
                     lastUndoneCorrection = correction.original
                     lastAutoCorrection = null
+                    lastKeyWasSpace = false
 
                     if (allowPersonalizedLearning) {
-                        predictionEngine.unlearnCorrection(correction.corrected, correction.prev1, correction.prev2)
-                        predictionEngine.learnFromInput(correction.original, correction.prev1, correction.prev2, boostImmediate = true)
+                        dispatchLearning {
+                            predictionEngine.unlearnCorrection(correction.corrected, correction.prev1, correction.prev2)
+                            predictionEngine.learnFromInput(correction.original, correction.prev1, correction.prev2, boostImmediate = false)
+                        }
                     }
 
                     onStateUpdated()
@@ -293,6 +318,7 @@ class TextEditingEngine(
         }
         lastAutoCorrection = null
         lastUndoneCorrection = null
+        lastKeyWasSpace = false
 
         val selectedText = ic.getSelectedText(0)
         val hasSelection = !selectedText.isNullOrEmpty()
@@ -302,10 +328,21 @@ class TextEditingEngine(
         if (hasSelection || hasTextBefore) {
             keyboardView?.triggerVibration(FeedbackManager.HapticType.DELETE)
             keyboardView?.triggerSound()
-            if (hasSelection || textBefore?.lastOrNull()?.isLetter() != true) {
+            val beforeAfterDelete = if (hasSelection) {
+                ""
+            } else {
+                val textStr = textBefore.toString()
+                val len = calculateLastGraphemeLength(textStr)
+                textStr.dropLast(len)
+            }
+            if (hasSelection || beforeAfterDelete.isEmpty() || beforeAfterDelete.last().isWhitespace()) {
                 currentWordTouchPoints.clear()
-            } else if (currentWordTouchPoints.isNotEmpty()) {
-                currentWordTouchPoints.removeAt(currentWordTouchPoints.size - 1)
+            } else {
+                val activeToken = beforeAfterDelete.substringAfterLast(' ').substringAfterLast('\n').substringAfterLast('\t')
+                val remainingLetters = WordSanitizer.sanitizeToken(activeToken).cleanWord.count { it.isLetter() }
+                while (currentWordTouchPoints.size > remainingLetters) {
+                    currentWordTouchPoints.removeAt(currentWordTouchPoints.size - 1)
+                }
             }
             if (symbolsTypedCount > 0) onSymbolsTypedCountChanged(symbolsTypedCount - 1)
         } else {
@@ -329,48 +366,196 @@ class TextEditingEngine(
         onStateUpdated()
     }
 
-    fun replaceLastWord(newWord: String, ic: InputConnection) {
-        ic.beginBatchEdit()
-        val textBefore = ic.getTextBeforeCursor(30, 0)
-        var trailingPunctuation = ""
-        if (!textBefore.isNullOrEmpty() && !textBefore.endsWith(" ")) {
-            val lastToken = textBefore.toString().split(" ", "\n").last()
-            val sanitized = WordSanitizer.sanitizeToken(lastToken)
-            trailingPunctuation = sanitized.trailingPunctuation
-            val deleteLen = calculateGraphemeLengthInChars(lastToken)
-            ic.deleteSurroundingText(deleteLen, 0)
+    fun handleDeleteWord(
+        ic: InputConnection,
+        keyboardView: KeyboardView?,
+        currentWordTouchPoints: CopyOnWriteArrayList<TouchPoint>,
+        onStateUpdated: () -> Unit
+    ) {
+        lastAutoCorrection = null
+        lastUndoneCorrection = null
+        lastSwipedWord = null
+        lastKeyWasSpace = false
+        currentWordTouchPoints.clear()
+
+        val selectedText = ic.getSelectedText(0)
+        if (!selectedText.isNullOrEmpty()) {
+            keyboardView?.triggerVibration(FeedbackManager.HapticType.DELETE)
+            keyboardView?.triggerSound()
+            ic.commitText("", 1)
+            onStateUpdated()
+            return
         }
 
-        val replacementText = if (trailingPunctuation.isNotEmpty()) {
-            newWord.trimEnd() + trailingPunctuation + " "
+        val textBefore = ic.getTextBeforeCursor(80, 0)?.toString() ?: ""
+        if (textBefore.isEmpty()) return
+
+        var idx = textBefore.length
+        if (textBefore[idx - 1] == '\n') {
+            idx--
+        } else {
+            while (idx > 0 && (textBefore[idx - 1] == ' ' || textBefore[idx - 1] == '\t')) {
+                idx--
+            }
+            if (idx > 0 && textBefore[idx - 1] != '\n') {
+                val lastCh = textBefore[idx - 1]
+                if (lastCh.isLetterOrDigit() || lastCh == '\'' || lastCh == '’') {
+                    while (idx > 0) {
+                        val c = textBefore[idx - 1]
+                        if (c.isLetterOrDigit() || c == '\'' || c == '’') {
+                            idx--
+                        } else {
+                            break
+                        }
+                    }
+                } else {
+                    val graphemeLen = calculateLastGraphemeLength(textBefore.substring(0, idx)).coerceAtLeast(1)
+                    idx -= graphemeLen
+                }
+            }
+        }
+
+        val deleteLen = (textBefore.length - idx).coerceAtLeast(calculateLastGraphemeLength(textBefore))
+        if (deleteLen <= 0) return
+
+        keyboardView?.triggerVibration(FeedbackManager.HapticType.DELETE)
+        keyboardView?.triggerSound()
+        ic.beginBatchEdit()
+        ic.deleteSurroundingText(deleteLen, 0)
+        ic.endBatchEdit()
+        onStateUpdated()
+    }
+
+    fun replaceLastWord(newWord: String, ic: InputConnection) {
+        ic.beginBatchEdit()
+        val textBefore = ic.getTextBeforeCursor(50, 0)
+        val textAfter = ic.getTextAfterCursor(30, 0)?.toString() ?: ""
+        val afterWordLen = textAfter.takeWhile { it.isLetterOrDigit() || it == '\'' || it == '’' || it == '-' }.length
+        val hasTrailingSpaceAfterWord = textAfter.drop(afterWordLen).startsWith(" ")
+
+        var leadingPunctuation = ""
+        var trailingPunctuation = ""
+        var replacedSwiped = false
+        val beforeStr = textBefore?.toString() ?: ""
+
+        if (beforeStr.isNotEmpty() && !beforeStr.last().isWhitespace()) {
+            val lastToken = beforeStr.split(" ", "\n", "\t").last()
+            val sanitized = WordSanitizer.sanitizeToken(lastToken)
+            leadingPunctuation = sanitized.leadingPunctuation
+            trailingPunctuation = sanitized.trailingPunctuation
+            val deleteLen = calculateGraphemeLengthInChars(lastToken)
+            ic.deleteSurroundingText(deleteLen, afterWordLen)
+        } else if (beforeStr.isNotEmpty() && lastSwipedWord != null && beforeStr.endsWith("${lastSwipedWord} ")) {
+            val deleteLen = calculateGraphemeLengthInChars(lastSwipedWord!!) + 1
+            ic.deleteSurroundingText(deleteLen, afterWordLen)
+            replacedSwiped = true
+        } else if (afterWordLen > 0) {
+            ic.deleteSurroundingText(0, afterWordLen)
+        }
+
+        val cleanReplacement = if (leadingPunctuation.isNotEmpty() && !newWord.startsWith(leadingPunctuation)) {
+            leadingPunctuation + newWord
         } else {
             newWord
         }
 
+        val replacementText = if (trailingPunctuation.isNotEmpty()) {
+            val suffixSpace = if (newWord.endsWith(" ") && !hasTrailingSpaceAfterWord) " " else ""
+            cleanReplacement.trimEnd() + trailingPunctuation + suffixSpace
+        } else if (hasTrailingSpaceAfterWord && cleanReplacement.endsWith(" ")) {
+            cleanReplacement.dropLast(1)
+        } else {
+            cleanReplacement
+        }
+
         ic.commitText(replacementText, 1)
         ic.endBatchEdit()
+
+        lastSwipedWord = if (replacedSwiped && replacementText.endsWith(" ")) {
+            replacementText.trim()
+        } else {
+            null
+        }
     }
 
     fun handleEnter(
         ic: InputConnection,
         editorInfo: EditorInfo?,
         allowPersonalizedLearning: Boolean,
+        autoCorrect: Boolean = false,
+        autoCorrectForField: Boolean = true,
+        currentWordTouchPoints: CopyOnWriteArrayList<TouchPoint>? = null,
         onStateUpdated: () -> Unit
     ) {
         ic.beginBatchEdit()
 
-        val before = ic.getTextBeforeCursor(40, 0) ?: ""
-        val words = before.split(" ", "\n", "\t").filter { it.isNotEmpty() }
-        if (words.isNotEmpty()) {
-            val currentWord = words.last()
-            val previousWord = if (words.size > 1) words[words.size - 2] else null
-            val emailRegex = Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
-            if (emailRegex.matches(currentWord)) {
-                predictionEngine.addUserWord(currentWord)
-            } else if (allowPersonalizedLearning) {
-                predictionEngine.learnFromInput(currentWord, previousWord)
+        val before = ic.getTextBeforeCursor(80, 0)?.toString() ?: ""
+        val hasPendingToken = before.isNotEmpty() && !before.last().isWhitespace()
+        val rawTokens = before.split(" ", "\n", "\t").filter { it.isNotEmpty() }
+
+        if (hasPendingToken && rawTokens.isNotEmpty()) {
+            val rawOriginalToken = rawTokens.last()
+            val currentClean = WordSanitizer.sanitizeToken(rawOriginalToken).cleanWord
+            val (prev1Clean, prev2Clean) = WordSanitizer.extractPreviousContext(before, hasActiveCurrentToken = true)
+
+            val touchSnapshot = currentWordTouchPoints?.let { ArrayList(it) } ?: emptyList()
+            var performedAutocorrect = false
+
+            if (autoCorrect && autoCorrectForField) {
+                val textAfter = ic.getTextAfterCursor(1, 0)?.toString() ?: ""
+                val isMidWord = textAfter.firstOrNull()?.isLetterOrDigit() == true
+                if (!isMidWord && rawOriginalToken != lastUndoneCorrection && !(currentClean.isNotEmpty() && currentClean == lastUndoneCorrection)) {
+                    val correction = predictionEngine.getAutocorrection(
+                        typedWord = rawOriginalToken,
+                        previousWord = prev1Clean,
+                        prev2 = prev2Clean,
+                        touchPoints = touchSnapshot
+                    )
+                    if (correction != null && currentClean.isNotEmpty() && correction.text != currentClean) {
+                        replaceLastWord(correction.text, ic)
+                        lastAutoCorrection = LastCorrection(
+                            original = currentClean,
+                            corrected = correction.text,
+                            separator = "\n",
+                            prev1 = prev1Clean,
+                            prev2 = prev2Clean
+                        )
+                        lastUndoneCorrection = null
+                        val shouldLearn = allowPersonalizedLearning
+                        dispatchLearning {
+                            if (shouldLearn) {
+                                predictionEngine.learnFromInput(correction.text, prev1Clean, prev2Clean)
+                            }
+                            if (touchSnapshot.isNotEmpty()) {
+                                predictionEngine.registerConfirmedWordTouch(touchSnapshot, correction.text)
+                            }
+                        }
+                        performedAutocorrect = true
+                    }
+                }
+            }
+
+            if (!performedAutocorrect) {
+                val emailRegex = Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
+                val isEmail = emailRegex.matches(rawOriginalToken)
+                val shouldLearn = allowPersonalizedLearning
+                if (currentClean.isNotEmpty() || isEmail) {
+                    dispatchLearning {
+                        if (currentClean.isNotEmpty() && touchSnapshot.isNotEmpty()) {
+                            predictionEngine.registerConfirmedWordTouch(touchSnapshot, currentClean)
+                        }
+                        if (isEmail) {
+                            predictionEngine.addUserWord(rawOriginalToken)
+                        } else if (currentClean.isNotEmpty() && shouldLearn) {
+                            predictionEngine.learnFromInput(currentClean, prev1Clean, prev2Clean)
+                        }
+                    }
+                }
             }
         }
+
+        currentWordTouchPoints?.clear()
+        lastSwipedWord = null
 
         val effectiveAction = getEffectiveImeAction(editorInfo)
 

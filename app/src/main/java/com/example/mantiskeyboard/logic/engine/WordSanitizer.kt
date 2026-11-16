@@ -19,11 +19,32 @@ object WordSanitizer {
     }
 
     private val PUNCTUATION_SET = setOf(
-        ',', '.', '!', '?', ';', ':', '"', '\'', '(', ')', '[', ']', '{', '}', '«', '»', '—', '-'
+        ',', '.', '!', '?', ';', ':', '"', '\'', '(', ')', '[', ']', '{', '}', '«', '»', '—', '-',
+        '¿', '¡', '“', '”', '‘', '’', '…', '/', '\\', '*', '_', '~', '`', '|', '•'
     )
+
+    private val SENTENCE_TERMINATORS = setOf('.', '!', '?', '…', ';', ':')
+    private val CLOSING_WRAPPER_CHARS = setOf('"', '\'', '”', '’', ')', ']', '}', '»')
 
     private val EMAIL_REGEX = Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
     private val URL_REGEX = Regex("^(https?://|www\\.)[A-Za-z0-9.-]+\\.[A-Za-z]{2,}.*$")
+
+    private fun isOuterStripChar(ch: Char): Boolean {
+        if (ch in PUNCTUATION_SET) return true
+        if (ch.isLetterOrDigit() || ch == '@' || ch == '#') return false
+        val type = Character.getType(ch)
+        return type == Character.OTHER_SYMBOL.toInt() ||
+            type == Character.MATH_SYMBOL.toInt() ||
+            type == Character.CURRENCY_SYMBOL.toInt() ||
+            type == Character.MODIFIER_SYMBOL.toInt() ||
+            type == Character.OTHER_PUNCTUATION.toInt() ||
+            type == Character.START_PUNCTUATION.toInt() ||
+            type == Character.END_PUNCTUATION.toInt() ||
+            type == Character.INITIAL_QUOTE_PUNCTUATION.toInt() ||
+            type == Character.FINAL_QUOTE_PUNCTUATION.toInt() ||
+            type == Character.DASH_PUNCTUATION.toInt() ||
+            type == Character.SURROGATE.toInt()
+    }
 
     /**
      * Desinfecta un token de entrada separando los signos de puntuación iniciales y finales
@@ -40,11 +61,11 @@ object WordSanitizer {
         var start = 0
         var end = rawToken.length - 1
 
-        while (start < rawToken.length && rawToken[start] in PUNCTUATION_SET) {
+        while (start < rawToken.length && isOuterStripChar(rawToken[start])) {
             start++
         }
 
-        while (end >= start && rawToken[end] in PUNCTUATION_SET) {
+        while (end >= start && isOuterStripChar(rawToken[end])) {
             end--
         }
 
@@ -62,6 +83,45 @@ object WordSanitizer {
             leadingPunctuation = leading,
             trailingPunctuation = trailing
         )
+    }
+
+    /**
+     * Indica si un token termina una oración (ej. "hola.", "sí!", "¿qué?\"", "frío...")
+     * sin confundir URLs o emails con fin de oración.
+     */
+    fun endsSentence(rawToken: String): Boolean {
+        if (rawToken.isEmpty()) return false
+        if (EMAIL_REGEX.matches(rawToken) || URL_REGEX.matches(rawToken)) return false
+        var idx = rawToken.length - 1
+        while (idx >= 0 && rawToken[idx] in CLOSING_WRAPPER_CHARS) {
+            idx--
+        }
+        return idx >= 0 && rawToken[idx] in SENTENCE_TERMINATORS
+    }
+
+    /**
+     * Extrae (prev1, prev2) respetando los límites de oración (puntos, saltos de línea, signos finales),
+     * evitando que el contexto o los N-gramas crucen de una frase a otra.
+     */
+    fun extractPreviousContext(textBefore: String, hasActiveCurrentToken: Boolean): Pair<String, String> {
+        if (textBefore.isEmpty()) return "" to ""
+        val activeParagraph = textBefore.substringAfterLast('\n')
+        val rawTokens = activeParagraph.trim().split(' ', '\t').filter { it.isNotEmpty() }
+        val prevTokensLimit = if (hasActiveCurrentToken) rawTokens.size - 1 else rawTokens.size
+        if (prevTokensLimit <= 0) return "" to ""
+
+        val prev1Raw = rawTokens[prevTokensLimit - 1]
+        if (endsSentence(prev1Raw)) return "" to ""
+        val prev1Clean = sanitizeToken(prev1Raw).cleanWord
+
+        val prev2Clean = if (prevTokensLimit >= 2) {
+            val prev2Raw = rawTokens[prevTokensLimit - 2]
+            if (endsSentence(prev2Raw)) "" else sanitizeToken(prev2Raw).cleanWord
+        } else {
+            ""
+        }
+
+        return prev1Clean to prev2Clean
     }
 
     /**

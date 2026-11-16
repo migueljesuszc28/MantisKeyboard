@@ -11,6 +11,8 @@ package com.convx.music.ui.component.backdrop.backdrops
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -24,6 +26,11 @@ fun emptyBackdrop(): Backdrop = EmptyBackdrop
 private object EmptyBackdrop : Backdrop {
 
     override val isCoordinatesDependent: Boolean = false
+    override val backdropGeometryVersion: Int = 0
+
+    override fun backdropOffsetIn(selfCoordinates: LayoutCoordinates?): Offset = Offset.Zero
+
+    override fun isBackdropRegionStatic(rect: Rect): Boolean = true
 
     override fun DrawScope.drawBackdrop(
         density: Density,

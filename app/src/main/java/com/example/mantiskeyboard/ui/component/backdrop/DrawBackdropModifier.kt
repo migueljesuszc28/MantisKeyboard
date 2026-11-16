@@ -363,25 +363,15 @@ private class DrawBackdropNode(
         }
     }
 
-    // LayerBackdrop content redraws live through its RenderNode reference; geometry changes invalidate it.
-    private fun currentBackdropVersion(): Int? = (backdrop as? LayerBackdrop)?.geometryVersion
+    // LayerBackdrop / CombinedBackdrop content redraws live through RenderNode references; geometry changes invalidate it.
+    private fun currentBackdropVersion(): Int? = backdrop.backdropGeometryVersion
 
     /** True if [rect] falls entirely inside a region [backdrop] declared static
      *  this generation — see [LayerBackdrop.isFullyStatic]. */
-    private fun isFullyStatic(rect: Rect): Boolean =
-        (backdrop as? LayerBackdrop)?.isFullyStatic(rect) == true
+    private fun isFullyStatic(rect: Rect): Boolean = backdrop.isBackdropRegionStatic(rect)
 
     /** Position of this surface within the backdrop source's coordinate space. */
-    private fun currentBackdropOffset(): Offset? {
-        val source = backdrop as? LayerBackdrop ?: return null
-        val sourceCoordinates = source.layerCoordinates ?: return null
-        val selfCoordinates = layoutCoordinates ?: return null
-        return try {
-            sourceCoordinates.localPositionOf(selfCoordinates)
-        } catch (_: Exception) {
-            null
-        }
-    }
+    private fun currentBackdropOffset(): Offset? = backdrop.backdropOffsetIn(layoutCoordinates)
 
     private val recordBackdropBlock: (DrawScope.() -> Unit) = {
         val canvas = drawContext.canvas

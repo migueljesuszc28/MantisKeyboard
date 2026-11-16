@@ -194,22 +194,45 @@ class KeyboardRenderer(private val context: Context) {
         override fun removeEldestEntry(eldest: Map.Entry<String, StaticLayout>?): Boolean = size > 100
     }
 
+    private var isLightTextCached = false
+    private var cachedAssumedBaseColor = Color.BLACK
+    private var isLightFillBgCached = false
+    private var isLightSpecBgCached = false
+    private var isLightPressBgCached = false
+    private var isLightShiftActiveBgCached = false
+    private var isLightShiftInactiveBgCached = false
+    private var isLightThemeBgCached = false
+
     private val rectF = RectF()
     private val fontMetrics = Paint.FontMetrics()
 
+    private var boldTypeface: Typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+
     var sharedTypeface: Typeface = Typeface.DEFAULT
         set(value) {
-            field = value
-            pText.typeface = value
-            pPopupText.typeface = value
-            pEmojiText.typeface = value
+            if (field != value) {
+                field = value
+                boldTypeface = Typeface.create(value, Typeface.BOLD)
+                pText.typeface = value
+                pPopupText.typeface = value
+                pEmojiText.typeface = value
+            }
         }
+
+    private fun isColorLight(color: Int): Boolean {
+        val composite = if (Color.alpha(color) < 255) {
+            ColorUtils.compositeColors(color, cachedAssumedBaseColor)
+        } else {
+            color
+        }
+        return ColorUtils.calculateLuminance(composite) > 0.5
+    }
 
     fun clearCaches() {
         staticLayoutCache.clear()
     }
 
-    fun applyTheme(theme: KeyboardTheme, view: View) {
+    fun applyThemeColors(theme: KeyboardTheme) {
         colorFill = theme.keyBackgroundColor
         colorSpec = theme.keyBackgroundSpecialColor
         colorPress = theme.keyBackgroundPressedColor
@@ -227,7 +250,22 @@ class KeyboardRenderer(private val context: Context) {
         colorPopupText = theme.popupTextColor
         colorPopupSelectedBg = theme.popupSelectedBackgroundColor
         colorPopupSelectedText = theme.popupSelectedTextColor
-        colorPopupShadow = Color.parseColor("#40000000")
+        colorPopupShadow = 0x40000000
+
+        isLightTextCached = ColorUtils.calculateLuminance(colorText) > 0.5
+        cachedAssumedBaseColor = if (theme.backgroundColor != Color.TRANSPARENT) {
+            theme.backgroundColor
+        } else if (isLightTextCached) {
+            Color.BLACK
+        } else {
+            Color.WHITE
+        }
+        isLightFillBgCached = isColorLight(colorFill)
+        isLightSpecBgCached = isColorLight(colorSpec)
+        isLightPressBgCached = isColorLight(colorPress)
+        isLightShiftActiveBgCached = isColorLight(colorShiftActive)
+        isLightShiftInactiveBgCached = isColorLight(colorShiftInactive)
+        isLightThemeBgCached = isColorLight(if (theme.backgroundColor != Color.TRANSPARENT) theme.backgroundColor else colorFill)
 
         pFill.color = colorFill
         pSpec.color = colorSpec
@@ -248,6 +286,10 @@ class KeyboardRenderer(private val context: Context) {
         pFill.alpha = fillAlpha
         pSpec.alpha = specAlpha
         pPress.alpha = pressAlpha
+    }
+
+    fun applyTheme(theme: KeyboardTheme, view: View) {
+        applyThemeColors(theme)
 
         if (theme.keysBlur > 0.1f) {
             view.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
@@ -286,6 +328,9 @@ class KeyboardRenderer(private val context: Context) {
     var layoutMode: KeyboardLayoutEngine.LayoutMode = KeyboardLayoutEngine.LayoutMode.ALPHA
     var showLongPressIndicators: Boolean = true
     var keyBounceEnabled: Boolean = true
+    var hexKeyRounding: Float = 0.28f
+    var qwertyKeyCornerFactor: Float = 1.0f
+    var spaceSwipeProgress: Float = 0f
 
     fun drawSingleKey(
         canvas: Canvas,
@@ -301,13 +346,20 @@ class KeyboardRenderer(private val context: Context) {
         val individualColor = themeObj.individualKeyColors[key.value]
         val activeBgColor: Int
 
-        val isSpecialKey = key.type in listOf(
-            KeyboardLayoutEngine.KeyType.TOGGLE, KeyboardLayoutEngine.KeyType.ENTER,
-            KeyboardLayoutEngine.KeyType.SYMBOL_PAGE, KeyboardLayoutEngine.KeyType.FONT_PAGE,
-            KeyboardLayoutEngine.KeyType.EMOJI, KeyboardLayoutEngine.KeyType.FUNCTIONS,
-            KeyboardLayoutEngine.KeyType.CLIPBOARD, KeyboardLayoutEngine.KeyType.LANGUAGE,
-            KeyboardLayoutEngine.KeyType.DELETE
-        ) || (layoutMode == KeyboardLayoutEngine.LayoutMode.PURE_NUMERIC && key.type == KeyboardLayoutEngine.KeyType.CHAR && (key.value.isEmpty() || !key.value.first().isDigit()))
+        val isSpecialKey = when (key.type) {
+            KeyboardLayoutEngine.KeyType.TOGGLE,
+            KeyboardLayoutEngine.KeyType.ENTER,
+            KeyboardLayoutEngine.KeyType.SYMBOL_PAGE,
+            KeyboardLayoutEngine.KeyType.FONT_PAGE,
+            KeyboardLayoutEngine.KeyType.EMOJI,
+            KeyboardLayoutEngine.KeyType.FUNCTIONS,
+            KeyboardLayoutEngine.KeyType.CLIPBOARD,
+            KeyboardLayoutEngine.KeyType.LANGUAGE,
+            KeyboardLayoutEngine.KeyType.DELETE -> true
+            KeyboardLayoutEngine.KeyType.CHAR ->
+                layoutMode == KeyboardLayoutEngine.LayoutMode.PURE_NUMERIC && (key.value.isEmpty() || !key.value[0].isDigit())
+            else -> false
+        }
 
         val isShiftActive = key.type == KeyboardLayoutEngine.KeyType.SHIFT && (shifted || capsLock)
         val isActionKey = isSpecialKey || key.type == KeyboardLayoutEngine.KeyType.SHIFT || individualColor != null
@@ -375,7 +427,13 @@ class KeyboardRenderer(private val context: Context) {
         val label = if (shifted && key.type == KeyboardLayoutEngine.KeyType.CHAR && key.value.length == 1 && key.value[0].isLetter()) key.display.uppercase() else key.display
 
         var customLabel: String? = null
-        val isEnterWithText = key.type == KeyboardLayoutEngine.KeyType.ENTER && layoutMode in listOf(KeyboardLayoutEngine.LayoutMode.ALPHA, KeyboardLayoutEngine.LayoutMode.FONTS, KeyboardLayoutEngine.LayoutMode.SYMBOLS, KeyboardLayoutEngine.LayoutMode.NUMERIC)
+        val isEnterWithText = key.type == KeyboardLayoutEngine.KeyType.ENTER && when (layoutMode) {
+            KeyboardLayoutEngine.LayoutMode.ALPHA,
+            KeyboardLayoutEngine.LayoutMode.FONTS,
+            KeyboardLayoutEngine.LayoutMode.SYMBOLS,
+            KeyboardLayoutEngine.LayoutMode.NUMERIC -> true
+            else -> false
+        }
         val isDeleteWithText = key.type == KeyboardLayoutEngine.KeyType.DELETE && overrideCx != null
 
         when (key.type) {
@@ -437,7 +495,7 @@ class KeyboardRenderer(private val context: Context) {
         pText.textSize = sz
         pText.isFakeBoldText = customLabel != null
         pText.typeface = if (!key.isRectangular && key.type == KeyboardLayoutEngine.KeyType.SHIFT && capsLock) {
-            Typeface.create(sharedTypeface, Typeface.BOLD)
+            boldTypeface
         } else {
             sharedTypeface
         }
@@ -478,20 +536,16 @@ class KeyboardRenderer(private val context: Context) {
             }
         }
 
-        val compositeBg = if (Color.alpha(activeBgColor) < 255) {
-            val assumedBase = if (themeObj.backgroundColor != Color.TRANSPARENT) {
-                themeObj.backgroundColor
-            } else if (ColorUtils.calculateLuminance(colorText) > 0.5) {
-                Color.BLACK
-            } else {
-                Color.WHITE
-            }
-            ColorUtils.compositeColors(activeBgColor, assumedBase)
-        } else {
-            activeBgColor
+        val isLightBg = when {
+            isFlatTransparentPress -> isLightThemeBgCached
+            pressed -> if (activeBgColor == colorPress) isLightPressBgCached else isColorLight(activeBgColor)
+            isShiftActive -> isLightShiftActiveBgCached
+            key.type == KeyboardLayoutEngine.KeyType.SHIFT -> isLightShiftInactiveBgCached
+            individualColor != null -> isColorLight(individualColor)
+            isSpecialKey -> isLightSpecBgCached
+            else -> isLightFillBgCached
         }
-        val isLightBg = ColorUtils.calculateLuminance(compositeBg) > 0.5
-        val isLightText = ColorUtils.calculateLuminance(colorText) > 0.5
+        val isLightText = isLightTextCached
         val textColorCalculated = when {
             isShiftActive && colorShiftActiveText != null -> colorShiftActiveText!!
             isActionKey && colorSpecialText != null -> colorSpecialText!!
@@ -517,16 +571,19 @@ class KeyboardRenderer(private val context: Context) {
                 isShiftActive && colorShiftActiveText != null -> colorShiftActiveText!!
                 isActionKey && colorSpecialText != null -> colorSpecialText!!
                 themeObj.id == "m3_dynamic" -> {
-                    if (key.type in listOf(KeyboardLayoutEngine.KeyType.EMOJI, KeyboardLayoutEngine.KeyType.FUNCTIONS, KeyboardLayoutEngine.KeyType.LANGUAGE)) {
-                        colorIcon
-                    } else {
-                        textColorCalculated
+                    when (key.type) {
+                        KeyboardLayoutEngine.KeyType.EMOJI,
+                        KeyboardLayoutEngine.KeyType.FUNCTIONS,
+                        KeyboardLayoutEngine.KeyType.LANGUAGE -> colorIcon
+                        else -> textColorCalculated
                     }
                 }
                 individualColor != null -> if (isLightBg) Color.BLACK else Color.WHITE
                 isShiftActive -> if (isLightBg) Color.BLACK else Color.WHITE
                 isLightBg -> Color.BLACK
-                key.type in listOf(KeyboardLayoutEngine.KeyType.EMOJI, KeyboardLayoutEngine.KeyType.FUNCTIONS, KeyboardLayoutEngine.KeyType.LANGUAGE) -> colorIcon
+                key.type == KeyboardLayoutEngine.KeyType.EMOJI ||
+                    key.type == KeyboardLayoutEngine.KeyType.FUNCTIONS ||
+                    key.type == KeyboardLayoutEngine.KeyType.LANGUAGE -> colorIcon
                 else -> textColorCalculated
             }
             val mutated = dr.mutate()
@@ -542,6 +599,33 @@ class KeyboardRenderer(private val context: Context) {
                 drawLabel = ""
             }
             if (drawLabel.isNotEmpty()) canvas.drawText(drawLabel, drawCx, ty, pText)
+            if (key.type == KeyboardLayoutEngine.KeyType.SPACE &&
+                spaceSwipeProgress > 0.01f &&
+                layoutMode != KeyboardLayoutEngine.LayoutMode.PURE_NUMERIC
+            ) {
+                val chevronSize = min(key.ry * 0.24f, 11f)
+                val baseOffset = if (drawLabel.isNotEmpty()) pText.measureText(drawLabel) * 0.5f + chevronSize * 2.2f else key.rx * 0.42f
+                val spread = baseOffset + chevronSize * 0.65f * spaceSwipeProgress
+                val oldStroke = pStroke.strokeWidth
+                val oldColor = pStroke.color
+                pStroke.color = textColorCalculated
+                pStroke.alpha = (195f * spaceSwipeProgress * (contentAlpha / 255f)).toInt().coerceIn(0, 255)
+                pStroke.strokeWidth = max(2.2f, chevronSize * 0.22f)
+
+                // Chevron izquierdo (‹)
+                val lx = drawCx - spread
+                canvas.drawLine(lx + chevronSize * 0.5f, key.cy - chevronSize * 0.7f, lx - chevronSize * 0.4f, key.cy, pStroke)
+                canvas.drawLine(lx - chevronSize * 0.4f, key.cy, lx + chevronSize * 0.5f, key.cy + chevronSize * 0.7f, pStroke)
+
+                // Chevron derecho (›)
+                val rxPos = drawCx + spread
+                canvas.drawLine(rxPos - chevronSize * 0.5f, key.cy - chevronSize * 0.7f, rxPos + chevronSize * 0.4f, key.cy, pStroke)
+                canvas.drawLine(rxPos + chevronSize * 0.4f, key.cy, rxPos - chevronSize * 0.5f, key.cy + chevronSize * 0.7f, pStroke)
+
+                pStroke.strokeWidth = oldStroke
+                pStroke.color = oldColor
+                pStroke.alpha = 255
+            }
             if (showLongPressIndicators && key.alternatives.isNotEmpty()) {
                 val dotR = if (key.isRectangular) min(key.rx, key.ry) * 0.085f else key.rx * 0.08f
                 val dx = if (key.isRectangular) drawCx + key.rx * 0.58f else key.cx + key.rx * 0.42f
@@ -555,25 +639,34 @@ class KeyboardRenderer(private val context: Context) {
         }
     }
 
-    fun updateHexPath(path: Path, cx: Float, cy: Float, rx: Float, ry: Float) {
+    fun updateHexPath(path: Path, cx: Float, cy: Float, rx: Float, ry: Float, rounding: Float = hexKeyRounding) {
         val s32 = 0.8660254f
         val r = rx * s32
         val h = ry
-        val rounding = 0.28f
+        val clampedRounding = rounding.coerceIn(0f, 0.50f)
         fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
 
         val px = floatArrayOf(cx, cx + r, cx + r, cx, cx - r, cx - r)
         val py = floatArrayOf(cy - h, cy - h/2f, cy + h/2f, cy + h, cy + h/2f, cy - h/2f)
 
         path.reset()
-        val startX = lerp(px[0], px[5], rounding)
-        val startY = lerp(py[0], py[5], rounding)
+        if (clampedRounding <= 0.001f) {
+            path.moveTo(px[0], py[0])
+            for (i in 1..5) {
+                path.lineTo(px[i], py[i])
+            }
+            path.close()
+            return
+        }
+
+        val startX = lerp(px[0], px[5], clampedRounding)
+        val startY = lerp(py[0], py[5], clampedRounding)
         path.moveTo(startX, startY)
 
         for (i in 0..5) {
             val next = (i + 1) % 6
-            path.quadTo(px[i], py[i], lerp(px[i], px[next], rounding), lerp(py[i], py[next], rounding))
-            path.lineTo(lerp(px[next], px[i], rounding), lerp(py[next], py[i], rounding))
+            path.quadTo(px[i], py[i], lerp(px[i], px[next], clampedRounding), lerp(py[i], py[next], clampedRounding))
+            path.lineTo(lerp(px[next], px[i], clampedRounding), lerp(py[next], py[i], clampedRounding))
         }
         path.close()
     }

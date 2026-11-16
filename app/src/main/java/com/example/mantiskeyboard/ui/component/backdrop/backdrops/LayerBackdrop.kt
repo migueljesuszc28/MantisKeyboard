@@ -56,6 +56,20 @@ class LayerBackdrop internal constructor(
 
     override val isCoordinatesDependent: Boolean = true
 
+    override val backdropGeometryVersion: Int get() = geometryVersion
+
+    override fun backdropOffsetIn(selfCoordinates: LayoutCoordinates?): Offset? {
+        val sourceCoordinates = layerCoordinates ?: return null
+        val targetCoordinates = selfCoordinates ?: return null
+        return try {
+            sourceCoordinates.localPositionOf(targetCoordinates)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    override fun isBackdropRegionStatic(rect: Rect): Boolean = isFullyStatic(rect)
+
     internal var layerCoordinates: LayoutCoordinates? by mutableStateOf(null)
 
     /**

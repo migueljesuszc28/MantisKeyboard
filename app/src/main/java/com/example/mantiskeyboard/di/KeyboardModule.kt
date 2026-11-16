@@ -8,7 +8,6 @@ import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.logic.engine.PredictionEngine
 import com.example.mantiskeyboard.logic.managers.FeedbackManager
 import com.example.mantiskeyboard.logic.managers.VoiceRecognitionHelper
-import com.example.mantiskeyboard.service.SpellCheckerManager
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.EntryPoint
@@ -55,11 +54,5 @@ object KeyboardModule {
     @Singleton
     fun provideVoiceRecognitionHelper(@ApplicationContext context: Context): VoiceRecognitionHelper {
         return VoiceRecognitionHelper(context)
-    }
-
-    @Provides
-    @Singleton
-    fun provideSpellCheckerManager(predictionEngine: PredictionEngine): SpellCheckerManager {
-        return SpellCheckerManager(predictionEngine)
     }
 }

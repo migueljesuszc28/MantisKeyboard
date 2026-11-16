@@ -1,29 +1,54 @@
 package com.example.mantiskeyboard.ui.keyboard.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import kotlinx.coroutines.delay
+import kotlin.time.Duration.Companion.milliseconds
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.graphicsLayer
@@ -34,6 +59,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.annotation.StringRes
 import com.example.mantiskeyboard.data.repository.ThemeUtils.getKeyboardString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.mantiskeyboard.R
@@ -109,12 +135,16 @@ fun Modifier.bounceClick(
     enabled: Boolean = true,
     bounceEnabled: Boolean = LocalKeyBounceEnabled.current,
     pressedScale: Float = 0.88f,
+    interactionSource: MutableInteractionSource? = null,
     onClick: () -> Unit = {},
     onLongClick: (() -> Unit)? = null
 ): Modifier {
     if (!enabled) return this
     if (!bounceEnabled) {
+        val resolvedSource = interactionSource ?: remember { MutableInteractionSource() }
         return this.combinedClickable(
+            interactionSource = resolvedSource,
+            indication = null,
             onClick = onClick,
             onLongClick = onLongClick
         )
@@ -128,9 +158,12 @@ fun Modifier.bounceClick(
             scaleX = scale.value
             scaleY = scale.value
         }
-        .pointerInput(onClick, onLongClick, bounceEnabled) {
+        .pointerInput(onClick, onLongClick, bounceEnabled, interactionSource) {
             detectTapGestures(
-                onPress = {
+                onPress = { pressOffset ->
+                    val pressInteraction = interactionSource?.let { source ->
+                        PressInteraction.Press(pressOffset).also { source.tryEmit(it) }
+                    }
                     scope.launch {
                         scale.animateTo(
                             pressedScale,
@@ -140,9 +173,16 @@ fun Modifier.bounceClick(
                             )
                         )
                     }
-                    try {
+                    val released = try {
                         tryAwaitRelease()
                     } catch (_: Exception) {
+                        false
+                    }
+                    if (pressInteraction != null) {
+                        interactionSource.tryEmit(
+                            if (released) PressInteraction.Release(pressInteraction)
+                            else PressInteraction.Cancel(pressInteraction)
+                        )
                     }
                     scope.launch {
                         scale.animateTo(
@@ -171,91 +211,29 @@ fun EmojiSearchBar(
     glassConfig: GlassEffectConfig = LocalGlassEffectConfig.current,
     showBackButton: Boolean = true
 ) {
-    val context = LocalContext.current
-    val iconColor = glassContentColorFor(
-        behind = Color(theme.backgroundColor),
-        tint = glassConfig.surfaceTintColor,
-        opacity = glassConfig.surfaceOpacity
+    val isSearchActive by viewModel.isEmojiSearchActive.collectAsState()
+    ActiveSearchBarRow(
+        theme = theme,
+        query = query,
+        hint = keyboardStringResource(R.string.emoji_search_hint),
+        isSearchActive = isSearchActive,
+        showBackButton = showBackButton,
+        onBackClick = {
+            if (viewModel.isEmojiSearchActive.value) {
+                viewModel.setEmojiSearchActive(false)
+            } else {
+                viewModel.setCurrentView("keyboard")
+            }
+        },
+        onSearchBoxClick = {
+            viewModel.setEmojiSearchActive(true)
+        },
+        onClearClick = {
+            viewModel.updateEmojiSearchQuery("")
+        },
+        modifier = modifier,
+        glassConfig = glassConfig
     )
-    val textColor = Color(theme.keyTextColor)
-    val searchShape = remember { RoundedCornerShape(20.dp) }
-
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(42.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (showBackButton) {
-            // Botón circular con efecto Liquid Glass dinámico para el icono de teclado (solo en panel de emojis)
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .bounceClick(
-                        onClick = {
-                            FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                            if (viewModel.isEmojiSearchActive.value) {
-                                viewModel.setEmojiSearchActive(false)
-                            } else {
-                                viewModel.setCurrentView("keyboard")
-                            }
-                        }
-                    )
-                    .liquidGlass(
-                        config = glassConfig,
-                        shape = CircleShape,
-                        highlightAlpha = 0.3f
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Keyboard,
-                    contentDescription = keyboardStringResource(R.string.btn_close),
-                    tint = iconColor,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-
-            Spacer(modifier = Modifier.width(8.dp))
-        }
-
-        // Barra de búsqueda de emojis con efecto Liquid Glass dinámico
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight()
-                .liquidGlass(
-                    config = glassConfig,
-                    shape = searchShape,
-                    highlightAlpha = 0.3f
-                )
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {
-                    FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                    viewModel.setEmojiSearchActive(true)
-                }
-                .padding(horizontal = 14.dp),
-            contentAlignment = Alignment.CenterStart
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Default.Search,
-                    contentDescription = null,
-                    tint = iconColor,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = query.ifEmpty { keyboardStringResource(R.string.emoji_search_hint) },
-                    color = textColor,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-        }
-    }
 }
 
 @Composable
@@ -266,14 +244,90 @@ fun CredentialsSearchBar(
     modifier: Modifier = Modifier,
     glassConfig: GlassEffectConfig = LocalGlassEffectConfig.current
 ) {
-    val context = LocalContext.current
-    val iconColor = glassContentColorFor(
-        behind = Color(theme.backgroundColor),
-        tint = glassConfig.surfaceTintColor,
-        opacity = glassConfig.surfaceOpacity
+    val isSearchActive by viewModel.isCredentialsSearchActive.collectAsState()
+    ActiveSearchBarRow(
+        theme = theme,
+        query = query,
+        hint = keyboardStringResource(R.string.credentials_search_hint),
+        isSearchActive = isSearchActive,
+        showBackButton = true,
+        onBackClick = {
+            if (viewModel.isCredentialsSearchActive.value) {
+                viewModel.setCredentialsSearchActive(false)
+            } else {
+                viewModel.setCurrentView("keyboard")
+            }
+        },
+        onSearchBoxClick = {
+            viewModel.setCredentialsSearchActive(true)
+        },
+        onClearClick = {
+            viewModel.updateCredentialsSearchQuery("")
+        },
+        modifier = modifier,
+        glassConfig = glassConfig
     )
+}
+
+@Composable
+private fun ActiveSearchBarRow(
+    theme: KeyboardTheme,
+    query: String,
+    hint: String,
+    isSearchActive: Boolean,
+    showBackButton: Boolean,
+    onBackClick: () -> Unit,
+    onSearchBoxClick: () -> Unit,
+    onClearClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    glassConfig: GlassEffectConfig = LocalGlassEffectConfig.current
+) {
+    val context = LocalContext.current
     val textColor = Color(theme.keyTextColor)
+    val isGlassTheme = theme.id == "glass"
+    val isDark = textColor.luminance() > 0.5f
+    val iconColor = if (isGlassTheme) {
+        if (isDark) Color.White else Color(0xFF1C1C1E)
+    } else {
+        glassContentColorFor(
+            behind = Color(theme.backgroundColor),
+            tint = glassConfig.surfaceTintColor,
+            opacity = glassConfig.surfaceOpacity
+        )
+    }
+    val accentColor = remember(theme, iconColor) {
+        val shift = theme.keyShiftActiveColor
+        if (shift != null && shift != theme.keyboardIconTint) {
+            Color(shift)
+        } else if (theme.id == "m3_dynamic") {
+            Color(theme.keyBackgroundSpecialColor)
+        } else if (isGlassTheme) {
+            if (isDark) Color(0xFF64B5F6) else Color(0xFF007AFF)
+        } else {
+            Color(0xFF4285F4)
+        }
+    }
     val searchShape = remember { RoundedCornerShape(20.dp) }
+    val scrollState = rememberScrollState()
+
+    var cursorVisible by remember { mutableStateOf(true) }
+    LaunchedEffect(isSearchActive, query) {
+        if (!isSearchActive) {
+            cursorVisible = false
+            return@LaunchedEffect
+        }
+        cursorVisible = true
+        while (true) {
+            delay(530.milliseconds)
+            cursorVisible = !cursorVisible
+        }
+    }
+
+    LaunchedEffect(query) {
+        if (query.isNotEmpty()) {
+            scrollState.scrollTo(scrollState.maxValue)
+        }
+    }
 
     Row(
         modifier = modifier
@@ -281,38 +335,56 @@ fun CredentialsSearchBar(
             .height(42.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Botón circular con efecto Liquid Glass dinámico para el icono de teclado
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .bounceClick(
-                    onClick = {
-                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                        if (viewModel.isCredentialsSearchActive.value) {
-                            viewModel.setCredentialsSearchActive(false)
-                        } else {
-                            viewModel.setCurrentView("keyboard")
-                        }
-                    }
-                )
-                .liquidGlass(
-                    config = glassConfig,
-                    shape = CircleShape,
-                    highlightAlpha = 0.3f
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Default.Keyboard,
-                contentDescription = keyboardStringResource(R.string.btn_close),
-                tint = iconColor,
-                modifier = Modifier.size(20.dp)
+        AnimatedVisibility(
+            visible = showBackButton,
+            enter = fadeIn(tween(140)) + expandHorizontally(
+                animationSpec = tween(150, easing = FastOutSlowInEasing),
+                expandFrom = Alignment.Start
+            ),
+            exit = fadeOut(tween(100)) + shrinkHorizontally(
+                animationSpec = tween(120, easing = FastOutSlowInEasing),
+                shrinkTowards = Alignment.Start
             )
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .bounceClick(
+                            onClick = {
+                                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                onBackClick()
+                            }
+                        )
+                        .liquidGlass(
+                            config = glassConfig,
+                            shape = CircleShape,
+                            highlightAlpha = 0.3f
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AnimatedContent(
+                        targetState = isSearchActive,
+                        transitionSpec = {
+                            (scaleIn(initialScale = 0.78f, animationSpec = tween(140)) + fadeIn(tween(140)))
+                                .togetherWith(scaleOut(targetScale = 0.78f, animationSpec = tween(100)) + fadeOut(tween(100)))
+                        },
+                        label = "search_back_icon"
+                    ) { active ->
+                        Icon(
+                            imageVector = if (active) Icons.AutoMirrored.Filled.ArrowBack else Icons.Default.Keyboard,
+                            contentDescription = keyboardStringResource(if (active) R.string.btn_back else R.string.btn_close),
+                            tint = iconColor,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+            }
         }
 
-        Spacer(modifier = Modifier.width(8.dp))
-
-        // Barra de búsqueda de contraseñas con efecto Liquid Glass dinámico
+        // Cápsula de búsqueda con efecto Liquid Glass dinámico, cursor y botón limpiar
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -320,32 +392,120 @@ fun CredentialsSearchBar(
                 .liquidGlass(
                     config = glassConfig,
                     shape = searchShape,
-                    highlightAlpha = 0.3f
+                    highlightAlpha = if (isSearchActive) 0.38f else 0.3f
                 )
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
                 ) {
-                    FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                    viewModel.setCredentialsSearchActive(true)
+                    if (!isSearchActive) {
+                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                        onSearchBoxClick()
+                    }
                 }
-                .padding(horizontal = 14.dp),
+                .padding(start = 14.dp, end = if (isSearchActive && query.isNotEmpty()) 6.dp else 14.dp),
             contentAlignment = Alignment.CenterStart
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Icon(
                     imageVector = Icons.Default.Search,
                     contentDescription = null,
-                    tint = iconColor,
+                    tint = if (isSearchActive) accentColor else iconColor,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = query.ifEmpty { keyboardStringResource(R.string.credentials_search_hint) },
-                    color = textColor,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium
-                )
+
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (query.isEmpty()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (isSearchActive) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(2.dp)
+                                        .height(17.dp)
+                                        .alpha(if (cursorVisible) 1f else 0f)
+                                        .background(accentColor, RoundedCornerShape(1.dp))
+                                )
+                                Spacer(modifier = Modifier.width(2.dp))
+                            }
+                            Text(
+                                text = hint,
+                                color = textColor.copy(alpha = if (isSearchActive) 0.50f else 0.68f),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(scrollState),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = query,
+                                color = textColor,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            if (isSearchActive) {
+                                Spacer(modifier = Modifier.width(1.5.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .width(2.dp)
+                                        .height(17.dp)
+                                        .alpha(if (cursorVisible) 1f else 0f)
+                                        .background(accentColor, RoundedCornerShape(1.dp))
+                                )
+                            }
+                        }
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = isSearchActive && query.isNotEmpty(),
+                    enter = scaleIn(
+                        initialScale = 0.7f,
+                        animationSpec = spring(dampingRatio = 0.78f, stiffness = 620f)
+                    ) + fadeIn(tween(130)),
+                    exit = scaleOut(
+                        targetScale = 0.7f,
+                        animationSpec = tween(100)
+                    ) + fadeOut(tween(100))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .bounceClick(
+                                onClick = {
+                                    FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.TICK)
+                                    onClearClick()
+                                }
+                            )
+                            .background(
+                                color = textColor.copy(alpha = 0.12f),
+                                shape = CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = keyboardStringResource(R.string.btn_clear),
+                            tint = iconColor,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
             }
         }
     }
@@ -410,5 +570,154 @@ fun PanelHeader(
             fontWeight = FontWeight.Medium,
             modifier = Modifier.padding(start = 12.dp)
         )
+    }
+}
+
+@Composable
+fun ClipboardEditBar(
+    viewModel: KeyboardViewModel,
+    theme: KeyboardTheme,
+    canSave: Boolean,
+    canClear: Boolean,
+    modifier: Modifier = Modifier,
+    glassConfig: GlassEffectConfig = LocalGlassEffectConfig.current
+) {
+    val context = LocalContext.current
+    val textColor = Color(theme.keyTextColor)
+    val isGlassTheme = theme.id == "glass"
+    val isDark = textColor.luminance() > 0.5f
+    val iconColor = if (isGlassTheme) {
+        if (isDark) Color.White else Color(0xFF1C1C1E)
+    } else {
+        glassContentColorFor(
+            behind = Color(theme.backgroundColor),
+            tint = glassConfig.surfaceTintColor,
+            opacity = glassConfig.surfaceOpacity
+        )
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(42.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .bounceClick(
+                    onClick = {
+                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                        viewModel.cancelClipboardEdit()
+                    }
+                )
+                .liquidGlass(
+                    config = glassConfig,
+                    shape = CircleShape,
+                    highlightAlpha = 0.3f
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = keyboardStringResource(R.string.btn_back),
+                tint = iconColor,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+
+        Text(
+            text = keyboardStringResource(R.string.menu_edit),
+            color = textColor,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 10.dp)
+        )
+
+        AnimatedVisibility(
+            visible = canClear,
+            enter = scaleIn(
+                initialScale = 0.72f,
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = 600f)
+            ) + fadeIn(animationSpec = tween(140)),
+            exit = scaleOut(
+                targetScale = 0.72f,
+                animationSpec = tween(110)
+            ) + fadeOut(animationSpec = tween(110))
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .bounceClick(
+                            onClick = {
+                                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                viewModel.clearClipboardEditText()
+                            }
+                        )
+                        .liquidGlass(
+                            config = glassConfig,
+                            shape = CircleShape,
+                            highlightAlpha = 0.3f
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = keyboardStringResource(R.string.btn_clear),
+                        tint = iconColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+            }
+        }
+
+        val saveAlpha by animateFloatAsState(
+            targetValue = if (canSave) 1f else 0.45f,
+            animationSpec = tween(durationMillis = 150),
+            label = "clipboard_save_alpha"
+        )
+
+        Box(
+            modifier = Modifier
+                .height(38.dp)
+                .alpha(saveAlpha)
+                .bounceClick(
+                    enabled = canSave,
+                    onClick = {
+                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                        viewModel.saveClipboardEdit(context)
+                    }
+                )
+                .liquidGlass(
+                    config = glassConfig,
+                    shape = CircleShape,
+                    highlightAlpha = 0.3f
+                )
+                .padding(horizontal = 14.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = null,
+                    tint = iconColor,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = keyboardStringResource(R.string.btn_save),
+                    color = iconColor,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
+        }
     }
 }

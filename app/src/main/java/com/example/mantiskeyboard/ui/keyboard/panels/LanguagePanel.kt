@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.datastore.preferences.core.edit
 import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
+import com.convx.music.ui.component.backdrop.backdrops.rememberCombinedBackdrop
 import com.example.mantiskeyboard.ui.component.backdrop.backdrops.rememberLayerBackdrop
 import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.repository.KeyboardTheme
@@ -72,7 +73,9 @@ fun LanguagePanel(
     val secLangFlow = remember { dataStore.data.map { it[ThemeUtils.SECONDARY_LANGUAGE] ?: "" } }
     val secLang by secLangFlow.collectAsState("")
 
-    val backdrop = rememberLayerBackdrop()
+    val parentBackdrop = LocalAppBackdrop.current
+    val scrollBackdrop = rememberLayerBackdrop()
+    val combinedBackdrop = rememberCombinedBackdrop(parentBackdrop, scrollBackdrop)
     val savedGlassConfigFlow = remember { ThemeUtils.getGlassEffectConfigFlow(context) }
     val savedGlassConfig by savedGlassConfigFlow.collectAsState(initial = GlassEffectConfig())
     val isGlassTheme = theme.id == "glass"
@@ -137,7 +140,7 @@ fun LanguagePanel(
     val bottomPadding = (70 + bottomOffset + navBarBottomDp).dp
 
     CompositionLocalProvider(
-        LocalAppBackdrop provides backdrop,
+        LocalAppBackdrop provides combinedBackdrop,
         LocalGlassEffectConfig provides glassConfig
     ) {
         Box(
@@ -148,7 +151,7 @@ fun LanguagePanel(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .layerBackdrop(backdrop)
+                    .layerBackdrop(scrollBackdrop)
             ) {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),

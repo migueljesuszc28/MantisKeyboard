@@ -6,17 +6,24 @@ import android.text.InputType
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -46,10 +53,22 @@ fun KeyboardMainSection(
     val currentView by viewModel.currentView.collectAsState()
     val isEmojiSearchActive by viewModel.isEmojiSearchActive.collectAsState()
     val isCredentialsSearchActive by viewModel.isCredentialsSearchActive.collectAsState()
-    val isSearchActive = isEmojiSearchActive || isCredentialsSearchActive
+    val editingClipboardItem by viewModel.editingClipboardItem.collectAsState()
+    val isClipboardEditActive = editingClipboardItem != null
+    val isSearchActive = isEmojiSearchActive || isCredentialsSearchActive || isClipboardEditActive
+    val inlinePanelHeight = if (isClipboardEditActive) 132.dp else 180.dp
+    val animatedTopPaddingState = animateDpAsState(
+        targetValue = if (isSearchActive) inlinePanelHeight else 0.dp,
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        label = "inline_panel_top_padding"
+    )
     val currentLocale by viewModel.currentLocale.collectAsState()
     val isSplitMode by viewModel.isSplitMode.collectAsState()
     val keyboardVisible = currentView == "keyboard" || isSearchActive
+    val currentKeyboardVisible = rememberUpdatedState(keyboardVisible)
+    val shouldShowKeyboardView by remember {
+        derivedStateOf { currentKeyboardVisible.value || animatedTopPaddingState.value > 0.dp }
+    }
 
     val context = LocalContext.current
     val service = context as? KeyboardService
@@ -101,10 +120,27 @@ fun KeyboardMainSection(
                 if (!currentIsResizeMode) currentViewModel.onCharTyped(text)
             }
             override fun onCharWithPoint(text: String, x: Float, y: Float) {
-                if (!currentIsResizeMode) currentService?.recordTouchPoint(text, x, y)
+                if (!currentIsResizeMode && !currentViewModel.isSearchModeActive()) {
+                    currentService?.recordTouchPoint(text, x, y)
+                }
             }
             override fun onDelete() {
-                if (!currentIsResizeMode) currentViewModel.onDelete()
+                if (!currentIsResizeMode) {
+                    if (currentViewModel.isSearchModeActive()) {
+                        currentService?.mKeyboardView?.triggerVibration(FeedbackManager.HapticType.DELETE)
+                        currentService?.mKeyboardView?.triggerSound()
+                    }
+                    currentViewModel.onDelete()
+                }
+            }
+            override fun onDeleteWord() {
+                if (!currentIsResizeMode) {
+                    if (currentViewModel.isSearchModeActive()) {
+                        currentService?.mKeyboardView?.triggerVibration(FeedbackManager.HapticType.DELETE)
+                        currentService?.mKeyboardView?.triggerSound()
+                    }
+                    currentViewModel.onDeleteWord()
+                }
             }
             override fun onEnter() {
                 if (!currentIsResizeMode) currentViewModel.onEnter()
@@ -118,11 +154,27 @@ fun KeyboardMainSection(
             }
             override fun onGesture(points: List<PointF>) {
                 val kbView = currentService?.mKeyboardView ?: return
-                if (!currentIsResizeMode) currentService?.handleGesture(points, kbView.allKeys)
+                if (!currentIsResizeMode && !currentViewModel.isSearchModeActive()) {
+                    currentService?.handleGesture(points, kbView.allKeys)
+                }
+            }
+            override fun onGestureWithTimestamps(points: List<PointF>, timestamps: List<Long>) {
+                val kbView = currentService?.mKeyboardView ?: return
+                if (!currentIsResizeMode && !currentViewModel.isSearchModeActive()) {
+                    currentService?.handleGesture(points, kbView.allKeys, timestamps)
+                }
             }
             override fun onLiveGesture(points: List<PointF>) {
                 val kbView = currentService?.mKeyboardView ?: return
-                if (!currentIsResizeMode) currentService?.handleLiveGesture(points, kbView.allKeys)
+                if (!currentIsResizeMode && !currentViewModel.isSearchModeActive()) {
+                    currentService?.handleLiveGesture(points, kbView.allKeys)
+                }
+            }
+            override fun onLiveGestureWithTimestamps(points: List<PointF>, timestamps: List<Long>) {
+                val kbView = currentService?.mKeyboardView ?: return
+                if (!currentIsResizeMode && !currentViewModel.isSearchModeActive()) {
+                    currentService?.handleLiveGesture(points, kbView.allKeys, timestamps)
+                }
             }
             override fun onKeyClick(key: KeyboardLayoutEngine.Key) {
                 if (currentIsResizeMode) return
@@ -165,62 +217,116 @@ fun KeyboardMainSection(
             if (isResizeMode) {
                 view.setCustomKeyboardHeight(tempKeyboardHeight)
             }
-            view.visibility = if (keyboardVisible) View.VISIBLE else View.INVISIBLE
+            view.visibility = if (shouldShowKeyboardView) View.VISIBLE else View.INVISIBLE
 
             view.fontPages = service?.fontPages ?: emptyList()
 
-            service?.currentInputEditorInfo?.let { info ->
-                val effectiveAction = service.getEffectiveImeAction(info)
-                val inputType = info.inputType
-                val classMask = inputType and InputType.TYPE_MASK_CLASS
-                
-                val isTextClass = classMask == InputType.TYPE_CLASS_TEXT
-                val hasMultiLineFlag = (inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0
-                val isMultiLine = isTextClass && hasMultiLineFlag && (effectiveAction == EditorInfo.IME_ACTION_NONE || effectiveAction == EditorInfo.IME_ACTION_UNSPECIFIED)
-                
-                view.setImeAction(effectiveAction)
-                view.isMultiLine = isMultiLine
+            if (isClipboardEditActive) {
+                view.setImeAction(EditorInfo.IME_ACTION_NONE)
+                view.isMultiLine = true
+            } else {
+                service?.currentInputEditorInfo?.let { info ->
+                    val effectiveAction = service.getEffectiveImeAction(info)
+                    val inputType = info.inputType
+                    val classMask = inputType and InputType.TYPE_MASK_CLASS
+
+                    val isTextClass = classMask == InputType.TYPE_CLASS_TEXT
+                    val hasMultiLineFlag = (inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0
+                    val isMultiLine = isTextClass && hasMultiLineFlag && (effectiveAction == EditorInfo.IME_ACTION_NONE || effectiveAction == EditorInfo.IME_ACTION_UNSPECIFIED)
+
+                    view.setImeAction(effectiveAction)
+                    view.isMultiLine = isMultiLine
+                }
             }
 
             view.listener = keyboardListener
         },
-        modifier = Modifier.fillMaxWidth().then(if (isSearchActive) Modifier.padding(top = 180.dp) else Modifier)
+        modifier = Modifier
+            .fillMaxWidth()
+            .layout { measurable, constraints ->
+                val topPx = animatedTopPaddingState.value.roundToPx().coerceAtLeast(0)
+                val placeable = measurable.measure(constraints)
+                layout(placeable.width, placeable.height + topPx) {
+                    placeable.place(0, topPx)
+                }
+            }
     )
 }
 
 @Composable
-fun BoxScope.PanelsSection(viewModel: KeyboardViewModel, theme: KeyboardTheme, bottomOffset: Int = 0, navBarBottomDp: Int = 0) {
+fun BoxScope.PanelsSection(
+    viewModel: KeyboardViewModel,
+    theme: KeyboardTheme,
+    bottomOffset: Int = 0,
+    navBarBottomDp: Int = 0,
+    animateKeyboardPanelSwitch: Boolean = false,
+    isInlineSlot: Boolean = false
+) {
     val currentView by viewModel.currentView.collectAsState()
     val clipboardHistory by viewModel.clipboardHistory.collectAsState()
     val isEmojiSearchActive by viewModel.isEmojiSearchActive.collectAsState()
     val isCredentialsSearchActive by viewModel.isCredentialsSearchActive.collectAsState()
-    val isSearchActive = isEmojiSearchActive || isCredentialsSearchActive
+    val editingClipboardItem by viewModel.editingClipboardItem.collectAsState()
+    val isClipboardEditActive = editingClipboardItem != null
+    val isSearchActive = isEmojiSearchActive || isCredentialsSearchActive || isClipboardEditActive
+    val targetInlineHeight = if (isClipboardEditActive || currentView == "clipboard") 132.dp else 226.dp
+    val animatedInlineHeightState = animateDpAsState(
+        targetValue = targetInlineHeight,
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        label = "inline_panel_height"
+    )
     val context = LocalContext.current
 
-    val panelModifier = if (isSearchActive) Modifier.fillMaxWidth().height(180.dp) else Modifier.matchParentSize()
+    val panelModifier = if (isSearchActive || isInlineSlot) {
+        Modifier
+            .fillMaxWidth()
+            .layout { measurable, constraints ->
+                val h = animatedInlineHeightState.value.roundToPx().coerceAtLeast(0)
+                val placeable = measurable.measure(
+                    constraints.copy(minHeight = h, maxHeight = h)
+                )
+                layout(placeable.width, h) {
+                    placeable.place(0, 0)
+                }
+            }
+    } else {
+        Modifier.matchParentSize()
+    }
 
     AnimatedContent(
         targetState = currentView,
         transitionSpec = {
-            val expressiveFloatSpring = spring<Float>(dampingRatio = 0.78f, stiffness = 450f)
-            val expressiveIntOffsetSpring = spring<androidx.compose.ui.unit.IntOffset>(dampingRatio = 0.78f, stiffness = 450f)
-            if (targetState != "keyboard") {
-                (slideInVertically(
-                    initialOffsetY = { (it * 0.15f).toInt() },
-                    animationSpec = expressiveIntOffsetSpring
-                ) + fadeIn(animationSpec = expressiveFloatSpring)).togetherWith(
-                    fadeOut(animationSpec = tween(180)) + slideOutVertically(
-                        targetOffsetY = { (it * 0.15f).toInt() },
-                        animationSpec = expressiveIntOffsetSpring
-                    )
+            val switchingBetweenPanels = initialState != "keyboard" && targetState != "keyboard"
+            if (switchingBetweenPanels) {
+                val horizontalSpring = spring<androidx.compose.ui.unit.IntOffset>(dampingRatio = 0.86f, stiffness = 520f)
+                (slideInHorizontally(initialOffsetX = { it / 6 }, animationSpec = horizontalSpring) +
+                    fadeIn(tween(170, easing = FastOutSlowInEasing))).togetherWith(
+                    slideOutHorizontally(targetOffsetX = { -it / 8 }, animationSpec = tween(130)) +
+                        fadeOut(tween(120))
                 )
+            } else if (!animateKeyboardPanelSwitch) {
+                EnterTransition.None.togetherWith(ExitTransition.None)
             } else {
-                (fadeIn(animationSpec = expressiveFloatSpring)).togetherWith(
-                    slideOutVertically(
-                        targetOffsetY = { (it * 0.15f).toInt() },
+                val expressiveFloatSpring = spring<Float>(dampingRatio = 0.82f, stiffness = 460f)
+                val expressiveIntOffsetSpring = spring<androidx.compose.ui.unit.IntOffset>(dampingRatio = 0.82f, stiffness = 460f)
+                if (targetState != "keyboard") {
+                    (slideInVertically(
+                        initialOffsetY = { (it * 0.15f).toInt() },
                         animationSpec = expressiveIntOffsetSpring
-                    ) + fadeOut(animationSpec = expressiveFloatSpring)
-                )
+                    ) + fadeIn(animationSpec = expressiveFloatSpring)).togetherWith(
+                        fadeOut(animationSpec = tween(160)) + slideOutVertically(
+                            targetOffsetY = { (it * 0.15f).toInt() },
+                            animationSpec = expressiveIntOffsetSpring
+                        )
+                    )
+                } else {
+                    (fadeIn(animationSpec = expressiveFloatSpring)).togetherWith(
+                        slideOutVertically(
+                            targetOffsetY = { (it * 0.15f).toInt() },
+                            animationSpec = expressiveIntOffsetSpring
+                        ) + fadeOut(animationSpec = expressiveFloatSpring)
+                    )
+                }
             }
         },
         label = "panel_animation",
@@ -233,7 +339,8 @@ fun BoxScope.PanelsSection(viewModel: KeyboardViewModel, theme: KeyboardTheme, b
                 theme = theme, 
                 viewModel = viewModel, 
                 bottomOffset = bottomOffset,
-                navBarBottomDp = navBarBottomDp
+                navBarBottomDp = navBarBottomDp,
+                isInlineSlot = isInlineSlot
             )
             "clipboard" -> ClipboardPanel(
                 history = clipboardHistory,
@@ -243,7 +350,8 @@ fun BoxScope.PanelsSection(viewModel: KeyboardViewModel, theme: KeyboardTheme, b
                 theme = theme,
                 viewModel = viewModel,
                 bottomOffset = bottomOffset,
-                navBarBottomDp = navBarBottomDp
+                navBarBottomDp = navBarBottomDp,
+                isInlineSlot = isInlineSlot
             )
             "functions" -> FunctionsPanel(
                 onBack = { viewModel.setCurrentView("keyboard") },
@@ -256,7 +364,9 @@ fun BoxScope.PanelsSection(viewModel: KeyboardViewModel, theme: KeyboardTheme, b
             "credentials" -> {
                 val credentials by viewModel.credentials.collectAsState()
                 LaunchedEffect(Unit) {
-                    viewModel.loadCredentials(context)
+                    if (credentials.isEmpty()) {
+                        viewModel.loadCredentials(context)
+                    }
                 }
                 CredentialsPanel(
                     credentials = credentials,
@@ -268,7 +378,8 @@ fun BoxScope.PanelsSection(viewModel: KeyboardViewModel, theme: KeyboardTheme, b
                     theme = theme,
                     viewModel = viewModel,
                     bottomOffset = bottomOffset,
-                    navBarBottomDp = navBarBottomDp
+                    navBarBottomDp = navBarBottomDp,
+                    isInlineSlot = isInlineSlot
                 )
             }
             "languages" -> LanguagePanel(

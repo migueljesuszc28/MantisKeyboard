@@ -22,6 +22,8 @@ class KeyboardViewModelResizeTest {
     fun startResizeMode_exposesStoredLayoutTypeAndKeySizeBeforeResizeModeIsActive() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         ThemeUtils.getDataStore(context).edit { prefs ->
+            prefs.remove(ThemeUtils.HEX_KEY_SIZE)
+            prefs.remove(ThemeUtils.QWERTY_KEY_SIZE)
             prefs[ThemeUtils.KEYBOARD_LAYOUT_TYPE] = "qwerty"
             prefs[ThemeUtils.KEYBOARD_KEY_SIZE] = 75
         }
@@ -70,5 +72,63 @@ class KeyboardViewModelResizeTest {
 
         viewModel.resetResizeToDefaults(isButtonNav = false)
         assertEquals(30, viewModel.tempBottomOffset.value)
+    }
+
+    @Test
+    fun startResizeMode_usesIndependentHexAndQwertyKeySizes() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        ThemeUtils.getDataStore(context).edit { prefs ->
+            prefs[ThemeUtils.HEX_KEY_SIZE] = 62
+            prefs[ThemeUtils.QWERTY_KEY_SIZE] = 84
+            prefs[ThemeUtils.KEYBOARD_LAYOUT_TYPE] = "qwerty"
+        }
+
+        val qwertyVm = KeyboardViewModel()
+        qwertyVm.startResizeMode(context)
+        withTimeout(10_000) { qwertyVm.isResizeMode.first { it } }
+        assertEquals("qwerty", qwertyVm.resizeLayoutType.value)
+        assertEquals(84, qwertyVm.resizeKeySizePercent.value)
+
+        ThemeUtils.getDataStore(context).edit { prefs ->
+            prefs[ThemeUtils.KEYBOARD_LAYOUT_TYPE] = "default"
+        }
+
+        val hexVm = KeyboardViewModel()
+        hexVm.startResizeMode(context)
+        withTimeout(10_000) { hexVm.isResizeMode.first { it } }
+        assertEquals("default", hexVm.resizeLayoutType.value)
+        assertEquals(62, hexVm.resizeKeySizePercent.value)
+    }
+
+    @Test
+    fun popupScale_isIndependentBetweenHexAndQwerty_andFallsBackToLegacyKey() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dataStore = ThemeUtils.getDataStore(context)
+
+        dataStore.edit { prefs ->
+            prefs.remove(ThemeUtils.HEX_POPUP_SCALE)
+            prefs.remove(ThemeUtils.QWERTY_POPUP_SCALE)
+            prefs[ThemeUtils.POPUP_SCALE] = 115
+        }
+        var prefs = dataStore.data.first()
+        assertEquals(115, ThemeUtils.getHexPopupScale(prefs))
+        assertEquals(115, ThemeUtils.getQwertyPopupScale(prefs))
+
+        dataStore.edit { p ->
+            p[ThemeUtils.HEX_POPUP_SCALE] = 65
+            p[ThemeUtils.QWERTY_POPUP_SCALE] = 135
+        }
+        prefs = dataStore.data.first()
+        assertEquals(65, ThemeUtils.getHexPopupScale(prefs))
+        assertEquals(135, ThemeUtils.getQwertyPopupScale(prefs))
+
+        ThemeUtils.resetDimensionsSettings(context)
+        prefs = dataStore.data.first()
+        assertEquals(ThemeUtils.DEFAULT_HEX_POPUP_SCALE, ThemeUtils.getHexPopupScale(prefs))
+        assertEquals(ThemeUtils.DEFAULT_QWERTY_POPUP_SCALE, ThemeUtils.getQwertyPopupScale(prefs))
+        assertEquals(ThemeUtils.DEFAULT_HEX_KEY_SIZE, ThemeUtils.getHexKeySize(prefs))
+        assertEquals(ThemeUtils.DEFAULT_QWERTY_KEY_SIZE, ThemeUtils.getQwertyKeySize(prefs))
+        assertEquals(ThemeUtils.DEFAULT_HEX_KEY_CORNER_RADIUS, ThemeUtils.getHexKeyCornerRadius(prefs))
+        assertEquals(ThemeUtils.DEFAULT_QWERTY_KEY_CORNER_RADIUS, ThemeUtils.getQwertyKeyCornerRadius(prefs))
     }
 }

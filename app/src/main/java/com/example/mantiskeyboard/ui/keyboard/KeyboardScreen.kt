@@ -1,7 +1,6 @@
 package com.example.mantiskeyboard.ui.keyboard
 
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
 import kotlinx.coroutines.CoroutineScope
 import androidx.compose.animation.*
@@ -26,12 +25,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -47,7 +48,6 @@ import com.example.mantiskeyboard.logic.managers.ClipboardHistoryManager
 import com.example.mantiskeyboard.logic.managers.FeedbackManager
 import com.example.mantiskeyboard.service.KeyboardService
 import com.example.mantiskeyboard.ui.keyboard.panels.ClipboardImageThumbnail
-import com.example.mantiskeyboard.ui.settings.ClipboardEditActivity
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
 import kotlinx.coroutines.flow.map
 import com.example.mantiskeyboard.ui.component.backdrop.backdrops.rememberLayerBackdrop
@@ -183,8 +183,21 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
     val currentView by viewModel.currentView.collectAsState()
     val isEmojiSearchActive by viewModel.isEmojiSearchActive.collectAsState()
     val isCredentialsSearchActive by viewModel.isCredentialsSearchActive.collectAsState()
-    val isSearchActive = isEmojiSearchActive || isCredentialsSearchActive
+    val editingClipboardItem by viewModel.editingClipboardItem.collectAsState()
+    val isClipboardEditActive = editingClipboardItem != null
     val isFullPanel = currentView == "emoji" || currentView == "credentials" || currentView == "languages" || currentView == "clipboard" || currentView == "functions"
+    val isInlineSearchOverlay = isFullPanel && (isEmojiSearchActive || isCredentialsSearchActive)
+    val isSearchActive = isEmojiSearchActive || isCredentialsSearchActive || isClipboardEditActive
+    val inlineSearchOverlayHeightState = animateDpAsState(
+        targetValue = if (isInlineSearchOverlay) 226.dp else 46.dp,
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        label = "inline_search_overlay_height"
+    )
+    val panelOverlayMode = when {
+        !isFullPanel -> PanelOverlayMode.NONE
+        isSearchActive -> PanelOverlayMode.INLINE_SEARCH
+        else -> PanelOverlayMode.FULL_PANEL
+    }
     val clipboardItemWithOptions by viewModel.clipboardItemWithOptions.collectAsState()
 
     val isFloatingMode by viewModel.isFloatingMode.collectAsState()
@@ -221,16 +234,16 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                         .fillMaxWidth()
                         .wrapContentHeight()
                 ) {
-                    val mainSectionAlpha by animateFloatAsState(
+                    val mainSectionAlphaState = animateFloatAsState(
                         targetValue = if (isFullPanel && !isSearchActive) 0f else 1f,
-                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                        animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
                         label = "main_section_fade_floating"
                     )
 
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .alpha(mainSectionAlpha)
+                            .graphicsLayer { alpha = mainSectionAlphaState.value }
                     ) {
                         Box(modifier = Modifier.fillMaxWidth().height(46.dp)) {
                             SuggestionsBarSection(viewModel, keyboardTheme)
@@ -243,60 +256,140 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                             contentAlignment = Alignment.TopCenter
                         ) {
                             KeyboardMainSection(viewModel, keyboardTheme, hasBackgroundImage)
-                            if (!isFullPanel || isSearchActive) {
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = isFullPanel && isClipboardEditActive,
+                                enter = fadeIn(tween(140, easing = FastOutSlowInEasing)),
+                                exit = fadeOut(tween(110, easing = FastOutLinearInEasing)),
+                                modifier = Modifier.align(Alignment.TopCenter)
+                            ) {
+                                Box(modifier = Modifier.fillMaxWidth().wrapContentHeight()) {
+                                    PanelsSection(viewModel, keyboardTheme, 0, 0, isInlineSlot = true)
+                                }
+                            }
+                        }
+                    }
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = isInlineSearchOverlay,
+                        enter = fadeIn(tween(120, easing = FastOutSlowInEasing)),
+                        exit = fadeOut(tween(110, easing = FastOutLinearInEasing)),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                            .clipToBounds()
+                            .layout { measurable, constraints ->
+                                val fullH = 226.dp.roundToPx()
+                                val visibleH = inlineSearchOverlayHeightState.value.roundToPx().coerceIn(0, fullH)
+                                val placeable = measurable.measure(constraints.copy(minHeight = fullH, maxHeight = fullH))
+                                layout(placeable.width, visibleH) {
+                                    placeable.place(0, 0)
+                                }
+                            }
+                    ) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            PanelsSection(viewModel, keyboardTheme, 0, 0, isInlineSlot = true)
+                        }
+                    }
+
+                    AnimatedContent(
+                        targetState = panelOverlayMode,
+                        transitionSpec = {
+                            when {
+                                initialState == PanelOverlayMode.NONE && targetState == PanelOverlayMode.FULL_PANEL -> {
+                                    (slideInVertically(
+                                        initialOffsetY = { (it * 0.16f).toInt() },
+                                        animationSpec = spring(
+                                            dampingRatio = 0.84f,
+                                            stiffness = 440f
+                                        )
+                                    ) + fadeIn(animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing))).togetherWith(
+                                        fadeOut(animationSpec = tween(150, easing = FastOutLinearInEasing))
+                                    )
+                                }
+                                initialState == PanelOverlayMode.FULL_PANEL && targetState == PanelOverlayMode.NONE -> {
+                                    fadeIn(animationSpec = tween(180, easing = FastOutSlowInEasing)).togetherWith(
+                                        slideOutVertically(
+                                            targetOffsetY = { (it * 0.12f).toInt() },
+                                            animationSpec = tween(durationMillis = 180, easing = FastOutLinearInEasing)
+                                        ) + fadeOut(animationSpec = tween(durationMillis = 170, easing = FastOutLinearInEasing))
+                                    )
+                                }
+                                initialState == PanelOverlayMode.INLINE_SEARCH && targetState == PanelOverlayMode.FULL_PANEL -> {
+                                    fadeIn(tween(160, easing = FastOutSlowInEasing))
+                                        .togetherWith(ExitTransition.None)
+                                        .using(SizeTransform(clip = false))
+                                }
+                                initialState == PanelOverlayMode.FULL_PANEL && targetState == PanelOverlayMode.INLINE_SEARCH -> {
+                                    EnterTransition.None
+                                        .togetherWith(fadeOut(tween(130, easing = FastOutLinearInEasing)))
+                                        .using(SizeTransform(clip = false))
+                                }
+                                else -> {
+                                    EnterTransition.None
+                                        .togetherWith(ExitTransition.None)
+                                        .using(SizeTransform(clip = false))
+                                }
+                            }
+                        },
+                        label = "floating_full_panel_transition",
+                        modifier = Modifier.matchParentSize()
+                    ) { mode ->
+                        if (mode == PanelOverlayMode.FULL_PANEL) {
+                            Box(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .clip(RoundedCornerShape(20.dp))
+                            ) {
                                 PanelsSection(viewModel, keyboardTheme, 0, 0)
                             }
                         }
                     }
 
-                    if (isFullPanel && !isSearchActive) {
-                        Box(
-                            modifier = Modifier
-                                .matchParentSize()
-                                .clip(RoundedCornerShape(20.dp))
-                        ) {
-                            PanelsSection(viewModel, keyboardTheme, 0, 0)
-                        }
-                    }
-
-                    if (clipboardItemWithOptions != null) {
-                        val currentLocale by viewModel.currentLocale.collectAsState()
-                        ClipboardOptionsMenuOverlay(
-                            item = clipboardItemWithOptions!!,
-                            keyboardTheme = keyboardTheme,
-                            currentLocale = currentLocale,
-                            context = context,
-                            service = service,
-                            scope = scope,
-                            viewModel = viewModel,
-                            isFloating = true,
-                            modifier = Modifier
-                                .matchParentSize()
-                                .clip(RoundedCornerShape(20.dp))
-                        )
-                    }
+                    val currentLocaleFloating by viewModel.currentLocale.collectAsState()
+                    ClipboardOptionsMenuOverlay(
+                        item = clipboardItemWithOptions,
+                        keyboardTheme = keyboardTheme,
+                        currentLocale = currentLocaleFloating,
+                        context = context,
+                        service = service,
+                        scope = scope,
+                        viewModel = viewModel,
+                        isFloating = true,
+                        modifier = Modifier
+                            .matchParentSize()
+                            .clip(RoundedCornerShape(20.dp))
+                    )
 
                     val learnedWordToDeleteFloating by viewModel.learnedWordToDelete.collectAsState()
-                    if (learnedWordToDeleteFloating != null) {
-                        val currentLocale by viewModel.currentLocale.collectAsState()
-                        DeleteLearnedWordOverlay(
-                            word = learnedWordToDeleteFloating!!,
-                            keyboardTheme = keyboardTheme,
-                            currentLocale = currentLocale,
-                            onConfirmDelete = {
-                                viewModel.deleteLearnedWord(learnedWordToDeleteFloating!!)
-                            },
-                            onDismiss = {
-                                viewModel.setLearnedWordToDelete(null)
-                            },
-                            modifier = Modifier
-                                .matchParentSize()
-                                .clip(RoundedCornerShape(20.dp))
-                        )
-                    }
+                    DeleteLearnedWordOverlay(
+                        word = learnedWordToDeleteFloating,
+                        keyboardTheme = keyboardTheme,
+                        currentLocale = currentLocaleFloating,
+                        onConfirmDelete = { word ->
+                            viewModel.deleteLearnedWord(word)
+                        },
+                        onDismiss = {
+                            viewModel.setLearnedWordToDelete(null)
+                        },
+                        modifier = Modifier
+                            .matchParentSize()
+                            .clip(RoundedCornerShape(20.dp))
+                    )
 
                     val isResizeMode by viewModel.isResizeMode.collectAsState()
-                    if (isResizeMode) {
+                    AnimatedVisibility(
+                        visible = isResizeMode,
+                        enter = fadeIn(tween(160, easing = FastOutSlowInEasing)) + scaleIn(
+                            initialScale = 0.96f,
+                            animationSpec = tween(160, easing = FastOutSlowInEasing)
+                        ),
+                        exit = fadeOut(tween(130, easing = FastOutLinearInEasing)) + scaleOut(
+                            targetScale = 0.96f,
+                            animationSpec = tween(130, easing = FastOutLinearInEasing)
+                        ),
+                        modifier = Modifier.matchParentSize()
+                    ) {
                         ResizeOverlay(
                             viewModel = viewModel,
                             theme = keyboardTheme,
@@ -335,6 +428,13 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                                 .alpha(keyboardTheme.backgroundOpacity),
                             contentScale = ContentScale.Crop
                         )
+                        if (!isGlassTheme && hasBackgroundImage) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color(keyboardTheme.backgroundColor).copy(alpha = 1f - keyboardTheme.backgroundOpacity))
+                            )
+                        }
                     } else if (isGlassTheme) {
                         // Frosted ambient scrim so keys pop cleanly on both white and black apps
                         val scrimColor = if (isDark) {
@@ -372,17 +472,11 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                                 applyEdgeEffects = true
                             )
                     )
-                } else if (hasBackgroundImage) {
-                    Box(
-                        modifier = Modifier
-                            .matchParentSize()
-                            .background(Color(keyboardTheme.backgroundColor).copy(alpha = 1f - keyboardTheme.backgroundOpacity))
-                    )
                 }
 
-                val mainSectionAlpha by animateFloatAsState(
+                val mainSectionAlphaState = animateFloatAsState(
                     targetValue = if (isFullPanel && !isSearchActive) 0f else 1f,
-                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                    animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
                     label = "main_section_fade"
                 )
 
@@ -398,7 +492,7 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .alpha(mainSectionAlpha)
+                                .graphicsLayer { alpha = mainSectionAlphaState.value }
                         ) {
                             Box(modifier = Modifier.fillMaxWidth().height(46.dp)) {
                                 SuggestionsBarSection(viewModel, keyboardTheme)
@@ -411,8 +505,15 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                                 contentAlignment = Alignment.TopCenter
                             ) {
                                 KeyboardMainSection(viewModel, keyboardTheme, hasBackgroundImage)
-                                if (!isFullPanel || isSearchActive) {
-                                    PanelsSection(viewModel, keyboardTheme, effectiveBottomOffset, navBarBottomDp)
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = isFullPanel && isClipboardEditActive,
+                                    enter = fadeIn(tween(140, easing = FastOutSlowInEasing)),
+                                    exit = fadeOut(tween(110, easing = FastOutLinearInEasing)),
+                                    modifier = Modifier.align(Alignment.TopCenter)
+                                ) {
+                                    Box(modifier = Modifier.fillMaxWidth().wrapContentHeight()) {
+                                        PanelsSection(viewModel, keyboardTheme, effectiveBottomOffset, navBarBottomDp, isInlineSlot = true)
+                                    }
                                 }
                             }
 
@@ -422,33 +523,74 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                             }
                         }
 
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = isInlineSearchOverlay,
+                            enter = fadeIn(tween(120, easing = FastOutSlowInEasing)),
+                            exit = fadeOut(tween(110, easing = FastOutLinearInEasing)),
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .clip(glassShape)
+                                .clipToBounds()
+                                .layout { measurable, constraints ->
+                                    val fullH = 226.dp.roundToPx()
+                                    val visibleH = inlineSearchOverlayHeightState.value.roundToPx().coerceIn(0, fullH)
+                                    val placeable = measurable.measure(constraints.copy(minHeight = fullH, maxHeight = fullH))
+                                    layout(placeable.width, visibleH) {
+                                        placeable.place(0, 0)
+                                    }
+                                }
+                        ) {
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                PanelsSection(viewModel, keyboardTheme, effectiveBottomOffset, navBarBottomDp, isInlineSlot = true)
+                            }
+                        }
+
                         // Capa 2: Panel de Emojis/Credenciales/Idioma a pantalla completa con Animación Material 3 Expressive y Shadow Mask
                         AnimatedContent(
-                            targetState = isFullPanel && !isSearchActive,
+                            targetState = panelOverlayMode,
                             transitionSpec = {
-                                if (targetState) {
-                                    (slideInVertically(
-                                        initialOffsetY = { (it * 0.18f).toInt() },
-                                        animationSpec = spring(
-                                            dampingRatio = 0.82f,
-                                            stiffness = 380f
+                                when {
+                                    initialState == PanelOverlayMode.NONE && targetState == PanelOverlayMode.FULL_PANEL -> {
+                                        (slideInVertically(
+                                            initialOffsetY = { (it * 0.18f).toInt() },
+                                            animationSpec = spring(
+                                                dampingRatio = 0.82f,
+                                                stiffness = 380f
+                                            )
+                                        ) + fadeIn(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing))).togetherWith(
+                                            fadeOut(animationSpec = tween(160, easing = FastOutLinearInEasing))
                                         )
-                                    ) + fadeIn(animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing))).togetherWith(
-                                        fadeOut(animationSpec = tween(200, easing = FastOutLinearInEasing))
-                                    )
-                                } else {
-                                    fadeIn(animationSpec = tween(220, easing = FastOutSlowInEasing)).togetherWith(
-                                        slideOutVertically(
-                                            targetOffsetY = { (it * 0.12f).toInt() },
-                                            animationSpec = tween(durationMillis = 200, easing = FastOutLinearInEasing)
-                                        ) + fadeOut(animationSpec = tween(durationMillis = 200, easing = FastOutLinearInEasing))
-                                    )
+                                    }
+                                    initialState == PanelOverlayMode.FULL_PANEL && targetState == PanelOverlayMode.NONE -> {
+                                        fadeIn(animationSpec = tween(200, easing = FastOutSlowInEasing)).togetherWith(
+                                            slideOutVertically(
+                                                targetOffsetY = { (it * 0.12f).toInt() },
+                                                animationSpec = tween(durationMillis = 190, easing = FastOutLinearInEasing)
+                                            ) + fadeOut(animationSpec = tween(durationMillis = 180, easing = FastOutLinearInEasing))
+                                        )
+                                    }
+                                    initialState == PanelOverlayMode.INLINE_SEARCH && targetState == PanelOverlayMode.FULL_PANEL -> {
+                                        fadeIn(tween(160, easing = FastOutSlowInEasing))
+                                            .togetherWith(ExitTransition.None)
+                                            .using(SizeTransform(clip = false))
+                                    }
+                                    initialState == PanelOverlayMode.FULL_PANEL && targetState == PanelOverlayMode.INLINE_SEARCH -> {
+                                        EnterTransition.None
+                                            .togetherWith(fadeOut(tween(130, easing = FastOutLinearInEasing)))
+                                            .using(SizeTransform(clip = false))
+                                    }
+                                    else -> {
+                                        EnterTransition.None
+                                            .togetherWith(ExitTransition.None)
+                                            .using(SizeTransform(clip = false))
+                                    }
                                 }
                             },
                             label = "m3_expressive_emoji_transition",
                             modifier = Modifier.matchParentSize()
-                        ) { showEmojiPanel ->
-                            if (showEmojiPanel) {
+                        ) { mode ->
+                            if (mode == PanelOverlayMode.FULL_PANEL) {
                                 Box(
                                     modifier = Modifier
                                         .matchParentSize()
@@ -462,52 +604,58 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                     }
                 }
 
-                if (clipboardItemWithOptions != null) {
-                    val currentLocale by viewModel.currentLocale.collectAsState()
-                    ClipboardOptionsMenuOverlay(
-                        item = clipboardItemWithOptions!!,
-                        keyboardTheme = keyboardTheme,
-                        currentLocale = currentLocale,
-                        context = context,
-                        service = service,
-                        scope = scope,
-                        viewModel = viewModel,
-                        isFloating = false,
-                        modifier = Modifier
-                            .matchParentSize()
-                            .clip(glassShape)
-                    )
-                }
+                val currentLocaleDocked by viewModel.currentLocale.collectAsState()
+                ClipboardOptionsMenuOverlay(
+                    item = clipboardItemWithOptions,
+                    keyboardTheme = keyboardTheme,
+                    currentLocale = currentLocaleDocked,
+                    context = context,
+                    service = service,
+                    scope = scope,
+                    viewModel = viewModel,
+                    isFloating = false,
+                    modifier = Modifier
+                        .matchParentSize()
+                        .clip(glassShape)
+                )
 
                 val learnedWordToDeleteDocked by viewModel.learnedWordToDelete.collectAsState()
-                if (learnedWordToDeleteDocked != null) {
-                    val currentLocale by viewModel.currentLocale.collectAsState()
-                    DeleteLearnedWordOverlay(
-                        word = learnedWordToDeleteDocked!!,
-                        keyboardTheme = keyboardTheme,
-                        currentLocale = currentLocale,
-                        onConfirmDelete = {
-                            viewModel.deleteLearnedWord(learnedWordToDeleteDocked!!)
-                        },
-                        onDismiss = {
-                            viewModel.setLearnedWordToDelete(null)
-                        },
-                        modifier = Modifier
-                            .matchParentSize()
-                            .clip(glassShape)
-                    )
-                }
+                DeleteLearnedWordOverlay(
+                    word = learnedWordToDeleteDocked,
+                    keyboardTheme = keyboardTheme,
+                    currentLocale = currentLocaleDocked,
+                    onConfirmDelete = { word ->
+                        viewModel.deleteLearnedWord(word)
+                    },
+                    onDismiss = {
+                        viewModel.setLearnedWordToDelete(null)
+                    },
+                    modifier = Modifier
+                        .matchParentSize()
+                        .clip(glassShape)
+                )
 
                 val isResizeMode by viewModel.isResizeMode.collectAsState()
-                if (isResizeMode) {
+                AnimatedVisibility(
+                    visible = isResizeMode,
+                    enter = fadeIn(tween(160, easing = FastOutSlowInEasing)) + scaleIn(
+                        initialScale = 0.96f,
+                        animationSpec = tween(160, easing = FastOutSlowInEasing)
+                    ),
+                    exit = fadeOut(tween(130, easing = FastOutLinearInEasing)) + scaleOut(
+                        targetScale = 0.96f,
+                        animationSpec = tween(130, easing = FastOutLinearInEasing)
+                    ),
+                    modifier = Modifier
+                        .matchParentSize()
+                        .clip(glassShape)
+                ) {
                     ResizeOverlay(
                         viewModel = viewModel,
                         theme = keyboardTheme,
                         navBarBottomDp = navBarBottomDp,
                         isButtonNav = isButtonNav,
-                        modifier = Modifier
-                            .matchParentSize()
-                            .clip(glassShape)
+                        modifier = Modifier.matchParentSize()
                     )
                 }
             }
@@ -518,7 +666,7 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
 
 @Composable
 private fun ClipboardOptionsMenuOverlay(
-    item: com.example.mantiskeyboard.logic.managers.ClipboardItem,
+    item: com.example.mantiskeyboard.logic.managers.ClipboardItem?,
     keyboardTheme: KeyboardTheme,
     currentLocale: String,
     context: Context,
@@ -528,6 +676,10 @@ private fun ClipboardOptionsMenuOverlay(
     isFloating: Boolean,
     modifier: Modifier = Modifier
 ) {
+    var lastItem by remember { mutableStateOf(item) }
+    if (item != null) lastItem = item
+    val activeItem = lastItem ?: return
+
     val menuBgColor = if (keyboardTheme.id == "glass") {
         val isDark = Color(keyboardTheme.keyTextColor).luminance() > 0.5f
         if (isDark) Color(0xEE1E222A) else Color(0xF8FFFFFF)
@@ -537,31 +689,37 @@ private fun ClipboardOptionsMenuOverlay(
         Color(keyboardTheme.keyBackgroundColor).copy(alpha = keyboardTheme.keysOpacity.coerceAtLeast(0.85f))
     }
 
-    Box(
+    AnimatedVisibility(
+        visible = item != null,
+        enter = fadeIn(animationSpec = tween(150, easing = FastOutSlowInEasing)),
+        exit = fadeOut(animationSpec = tween(130, easing = FastOutLinearInEasing)),
         modifier = modifier
-            .background(Color.Black.copy(alpha = 0.55f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { viewModel.setClipboardItemWithOptions(null) },
-        contentAlignment = Alignment.Center
     ) {
-        AnimatedVisibility(
-            visible = true,
-            enter = scaleIn(
-                initialScale = 0.80f,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                    stiffness = Spring.StiffnessMediumLow
-                )
-            ) + fadeIn(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
-            exit = scaleOut(
-                targetScale = 0.85f,
-                animationSpec = spring(stiffness = Spring.StiffnessHigh)
-            ) + fadeOut(animationSpec = tween(120))
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.55f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { viewModel.setClipboardItemWithOptions(null) },
+            contentAlignment = Alignment.Center
         ) {
             Box(
                 modifier = Modifier
+                    .animateEnterExit(
+                        enter = scaleIn(
+                            initialScale = 0.84f,
+                            animationSpec = spring(
+                                dampingRatio = 0.76f,
+                                stiffness = 520f
+                            )
+                        ),
+                        exit = scaleOut(
+                            targetScale = 0.88f,
+                            animationSpec = tween(120, easing = FastOutLinearInEasing)
+                        )
+                    )
                     .fillMaxWidth()
                     .padding(horizontal = if (isFloating) 6.dp else 12.dp)
                     .clickable(enabled = false) {},
@@ -594,7 +752,7 @@ private fun ClipboardOptionsMenuOverlay(
                                 tint = Color(keyboardTheme.keyTextColor)
                             ) {
                                 FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                viewModel.onClipboardItemClick(item)
+                                viewModel.onClipboardItemClick(activeItem)
                                 viewModel.setClipboardItemWithOptions(null)
                             }
 
@@ -602,19 +760,19 @@ private fun ClipboardOptionsMenuOverlay(
 
                             // Row 2: Fijar / Desfijar
                             ClipboardMenuRow(
-                                icon = if (item.isPinned) Icons.Default.PushPin else Icons.Outlined.PushPin,
-                                label = if (item.isPinned) context.getKeyboardString(R.string.menu_unpin, currentLocale) else context.getKeyboardString(R.string.menu_pin, currentLocale),
+                                icon = if (activeItem.isPinned) Icons.Default.PushPin else Icons.Outlined.PushPin,
+                                label = if (activeItem.isPinned) context.getKeyboardString(R.string.menu_unpin, currentLocale) else context.getKeyboardString(R.string.menu_pin, currentLocale),
                                 tint = Color(keyboardTheme.keyTextColor)
                             ) {
                                 FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.TICK)
                                 scope.launch {
-                                    ClipboardHistoryManager.togglePin(context, item)
+                                    ClipboardHistoryManager.togglePin(context, activeItem)
                                     service?.refreshClipboardHistory(triggerSuggestionsUpdate = true)
                                 }
                                 viewModel.setClipboardItemWithOptions(null)
                             }
 
-                            if (!item.isImage) {
+                            if (!activeItem.isImage) {
                                 HorizontalDivider(color = Color(keyboardTheme.keyTextColor).copy(alpha = 0.12f))
 
                                 // Row 3: Editar
@@ -624,16 +782,7 @@ private fun ClipboardOptionsMenuOverlay(
                                     tint = Color(keyboardTheme.keyTextColor)
                                 ) {
                                     FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.TICK)
-                                    val intent = Intent(context, ClipboardEditActivity::class.java).apply {
-                                        putExtra("item_text", item.text)
-                                        putExtra("item_timestamp", item.timestamp)
-                                        putExtra("item_image_uri", item.imageUri)
-                                        putExtra("item_mime_type", item.mimeType)
-                                        putExtra("item_is_pinned", item.isPinned)
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    }
-                                    context.startActivity(intent)
-                                    viewModel.setClipboardItemWithOptions(null)
+                                    viewModel.startClipboardEdit(activeItem)
                                 }
                             }
 
@@ -648,9 +797,9 @@ private fun ClipboardOptionsMenuOverlay(
                                 FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.DELETE)
                                 scope.launch {
                                     if (service != null) {
-                                        service.deleteClipboardItem(item)
+                                        service.deleteClipboardItem(activeItem)
                                     } else {
-                                        ClipboardHistoryManager.deleteItem(context, item)
+                                        ClipboardHistoryManager.deleteItem(context, activeItem)
                                     }
                                 }
                                 viewModel.setClipboardItemWithOptions(null)
@@ -674,9 +823,9 @@ private fun ClipboardOptionsMenuOverlay(
                                 .fillMaxSize()
                                 .padding(14.dp)
                         ) {
-                            if (item.isImage && !item.imageUri.isNullOrEmpty()) {
+                            if (activeItem.isImage && !activeItem.imageUri.isNullOrEmpty()) {
                                 ClipboardImageThumbnail(
-                                    imageUriString = item.imageUri,
+                                    imageUriString = activeItem.imageUri,
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .clip(RoundedCornerShape(12.dp))
@@ -688,7 +837,7 @@ private fun ClipboardOptionsMenuOverlay(
                                         .verticalScroll(rememberScrollState())
                                 ) {
                                     Text(
-                                        text = item.text,
+                                        text = activeItem.text,
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = Color(keyboardTheme.keyTextColor),
                                         lineHeight = 20.sp
@@ -765,13 +914,17 @@ fun ClipboardMenuRow(
 
 @Composable
 private fun DeleteLearnedWordOverlay(
-    word: String,
+    word: String?,
     keyboardTheme: KeyboardTheme,
     currentLocale: String,
-    onConfirmDelete: () -> Unit,
+    onConfirmDelete: (String) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var lastWord by remember { mutableStateOf(word) }
+    if (word != null) lastWord = word
+    val activeWord = lastWord ?: return
+
     val menuBgColor = if (keyboardTheme.id == "glass") {
         val isDark = Color(keyboardTheme.keyTextColor).luminance() > 0.5f
         if (isDark) Color(0xEE1E222A) else Color(0xF8FFFFFF)
@@ -784,28 +937,37 @@ private fun DeleteLearnedWordOverlay(
     val primaryTextColor = Color(keyboardTheme.keyTextColor)
     val accentColor = Color(keyboardTheme.keyboardIconTint)
 
-    Box(
+    AnimatedVisibility(
+        visible = word != null,
+        enter = fadeIn(animationSpec = tween(150, easing = FastOutSlowInEasing)),
+        exit = fadeOut(animationSpec = tween(120, easing = FastOutLinearInEasing)),
         modifier = modifier
-            .background(Color.Black.copy(alpha = 0.35f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { onDismiss() },
-        contentAlignment = Alignment.Center
     ) {
-        AnimatedVisibility(
-            visible = true,
-            enter = scaleIn(
-                initialScale = 0.90f,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                    stiffness = Spring.StiffnessMediumLow
-                )
-            ) + fadeIn(),
-            exit = scaleOut(targetScale = 0.90f) + fadeOut()
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.35f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { onDismiss() },
+            contentAlignment = Alignment.Center
         ) {
             Surface(
                 modifier = Modifier
+                    .animateEnterExit(
+                        enter = scaleIn(
+                            initialScale = 0.90f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        ),
+                        exit = scaleOut(
+                            targetScale = 0.90f,
+                            animationSpec = tween(120, easing = FastOutLinearInEasing)
+                        )
+                    )
                     .fillMaxWidth(0.72f)
                     .wrapContentHeight()
                     .clickable(enabled = false) {},
@@ -841,7 +1003,7 @@ private fun DeleteLearnedWordOverlay(
                     }
                     Spacer(modifier = Modifier.height(3.dp))
                     Text(
-                        text = "\"$word\"",
+                        text = "\"$activeWord\"",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = accentColor,
@@ -870,7 +1032,7 @@ private fun DeleteLearnedWordOverlay(
                             )
                         }
                         Button(
-                            onClick = onConfirmDelete,
+                            onClick = { onConfirmDelete(activeWord) },
                             modifier = Modifier
                                 .weight(1f)
                                 .height(30.dp),
@@ -892,4 +1054,10 @@ private fun DeleteLearnedWordOverlay(
             }
         }
     }
+}
+
+private enum class PanelOverlayMode {
+    NONE,
+    INLINE_SEARCH,
+    FULL_PANEL
 }

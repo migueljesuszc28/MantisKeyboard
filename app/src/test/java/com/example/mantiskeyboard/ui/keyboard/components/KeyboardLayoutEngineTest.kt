@@ -262,4 +262,74 @@ class KeyboardLayoutEngineTest {
             assertEquals("Font layout characters should all be distinct (no duplicates) for language=$lang", 26, uniqueValues.size)
         }
     }
+
+    @Test
+    fun hexAndQwertyKeyScales_areIndependent() {
+        val engine = KeyboardLayoutEngine().apply {
+            hexKeyScale = 0.6f
+            qwertyKeyScale = 1.0f
+            layoutType = "default"
+        }
+        val hexKeysSmall = engine.buildLayout(width, LayoutMode.ALPHA, "basic", 0, shifted = false, capsLock = false)
+        val hexSampleSmall = hexKeysSmall.first { it.type == KeyboardLayoutEngine.KeyType.CHAR }
+
+        engine.layoutType = "qwerty"
+        val qwertyKeysLarge = engine.buildLayout(width, LayoutMode.ALPHA, "basic", 0, shifted = false, capsLock = false)
+        val qwertySampleLarge = qwertyKeysLarge.first { it.type == KeyboardLayoutEngine.KeyType.CHAR }
+
+        // Changing qwertyKeyScale must not affect hexagonal key dimensions
+        engine.qwertyKeyScale = 0.5f
+        val qwertyKeysSmall = engine.buildLayout(width, LayoutMode.ALPHA, "basic", 0, shifted = false, capsLock = false)
+        val qwertySampleSmall = qwertyKeysSmall.first { it.type == KeyboardLayoutEngine.KeyType.CHAR }
+        assertTrue(qwertySampleSmall.rx < qwertySampleLarge.rx)
+        assertTrue(qwertySampleSmall.ry < qwertySampleLarge.ry)
+
+        engine.layoutType = "default"
+        val hexKeysAfterQwertyChange = engine.buildLayout(width, LayoutMode.ALPHA, "basic", 0, shifted = false, capsLock = false)
+        val hexSampleAfter = hexKeysAfterQwertyChange.first { it.type == KeyboardLayoutEngine.KeyType.CHAR }
+        assertEquals(hexSampleSmall.rx, hexSampleAfter.rx, epsilon)
+        assertEquals(hexSampleSmall.ry, hexSampleAfter.ry, epsilon)
+
+        // Changing hexKeyScale must affect hexagonal keys without changing qwerty keys
+        engine.hexKeyScale = 0.95f
+        val hexKeysLarge = engine.buildLayout(width, LayoutMode.ALPHA, "basic", 0, shifted = false, capsLock = false)
+        val hexSampleLarge = hexKeysLarge.first { it.type == KeyboardLayoutEngine.KeyType.CHAR }
+        assertTrue(hexSampleLarge.rx > hexSampleSmall.rx)
+        assertTrue(hexSampleLarge.ry > hexSampleSmall.ry)
+
+        engine.layoutType = "qwerty"
+        val qwertyAfterHexChange = engine.buildLayout(width, LayoutMode.ALPHA, "basic", 0, shifted = false, capsLock = false)
+            .first { it.type == KeyboardLayoutEngine.KeyType.CHAR }
+        assertEquals(qwertySampleSmall.rx, qwertyAfterHexChange.rx, epsilon)
+        assertEquals(qwertySampleSmall.ry, qwertyAfterHexChange.ry, epsilon)
+    }
+
+    @Test
+    fun hexAndQwertyCornerCurvatures_areIndependentAndPropagatedToKeys() {
+        val engine = KeyboardLayoutEngine().apply {
+            hexCornerRounding = 0f
+            qwertyCornerFactor = 0.85f
+            layoutType = "default"
+        }
+        val hexSharpKey = engine.buildLayout(width, LayoutMode.ALPHA, "basic", 0, shifted = false, capsLock = false)
+            .first { it.type == KeyboardLayoutEngine.KeyType.CHAR }
+        assertEquals(0f, hexSharpKey.cornerRounding, epsilon)
+
+        engine.layoutType = "qwerty"
+        val qwertyRoundedKey = engine.buildLayout(width, LayoutMode.ALPHA, "basic", 0, shifted = false, capsLock = false)
+            .first { it.type == KeyboardLayoutEngine.KeyType.CHAR }
+        assertEquals(0.85f, qwertyRoundedKey.cornerFactor, epsilon)
+
+        engine.hexCornerRounding = 0.45f
+        engine.qwertyCornerFactor = 0f
+
+        val qwertySharpKey = engine.buildLayout(width, LayoutMode.ALPHA, "basic", 0, shifted = false, capsLock = false)
+            .first { it.type == KeyboardLayoutEngine.KeyType.CHAR }
+        assertEquals(0f, qwertySharpKey.cornerFactor, epsilon)
+
+        engine.layoutType = "default"
+        val hexRoundedKey = engine.buildLayout(width, LayoutMode.ALPHA, "basic", 0, shifted = false, capsLock = false)
+            .first { it.type == KeyboardLayoutEngine.KeyType.CHAR }
+        assertEquals(0.45f, hexRoundedKey.cornerRounding, epsilon)
+    }
 }

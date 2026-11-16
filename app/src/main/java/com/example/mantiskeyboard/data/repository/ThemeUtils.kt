@@ -126,8 +126,48 @@ object ThemeUtils {
     
     val KEYBOARD_HEIGHT = intPreferencesKey("keyboard_height")
     val KEYBOARD_KEY_SIZE = intPreferencesKey("keyboard_key_size")
+    val HEX_KEY_SIZE = intPreferencesKey("hex_key_size")
+    val QWERTY_KEY_SIZE = intPreferencesKey("qwerty_key_size")
+    val HEX_KEY_CORNER_RADIUS = intPreferencesKey("hex_key_corner_radius")
+    val QWERTY_KEY_CORNER_RADIUS = intPreferencesKey("qwerty_key_corner_radius")
+    val HEX_POPUP_SCALE = intPreferencesKey("hex_popup_scale")
+    val QWERTY_POPUP_SCALE = intPreferencesKey("qwerty_popup_scale")
     val KEYBOARD_BOTTOM_OFFSET = intPreferencesKey("keyboard_bottom_offset")
     val RESET_ON_CLOSE = booleanPreferencesKey("reset_on_close")
+
+    const val DEFAULT_HEX_KEY_SIZE = 90
+    const val DEFAULT_QWERTY_KEY_SIZE = 95
+    const val DEFAULT_HEX_KEY_CORNER_RADIUS = 56
+    const val DEFAULT_QWERTY_KEY_CORNER_RADIUS = 100
+    const val DEFAULT_HEX_POPUP_SCALE = 95
+    const val DEFAULT_QWERTY_POPUP_SCALE = 95
+
+    fun getHexKeySize(prefs: Preferences): Int =
+        (prefs[HEX_KEY_SIZE] ?: prefs[KEYBOARD_KEY_SIZE] ?: DEFAULT_HEX_KEY_SIZE).coerceIn(50, 100)
+
+    fun getQwertyKeySize(prefs: Preferences): Int =
+        (prefs[QWERTY_KEY_SIZE] ?: prefs[KEYBOARD_KEY_SIZE] ?: DEFAULT_QWERTY_KEY_SIZE).coerceIn(50, 100)
+
+    fun getKeySizeForLayout(prefs: Preferences, layoutType: String): Int =
+        if (layoutType == "qwerty") getQwertyKeySize(prefs) else getHexKeySize(prefs)
+
+    fun getHexKeyCornerRadius(prefs: Preferences): Int =
+        (prefs[HEX_KEY_CORNER_RADIUS] ?: DEFAULT_HEX_KEY_CORNER_RADIUS).coerceIn(0, 100)
+
+    fun getQwertyKeyCornerRadius(prefs: Preferences): Int =
+        (prefs[QWERTY_KEY_CORNER_RADIUS] ?: DEFAULT_QWERTY_KEY_CORNER_RADIUS).coerceIn(0, 100)
+
+    fun getHexPopupScale(prefs: Preferences): Int =
+        (prefs[HEX_POPUP_SCALE] ?: prefs[POPUP_SCALE] ?: DEFAULT_HEX_POPUP_SCALE).coerceIn(40, 150)
+
+    fun getQwertyPopupScale(prefs: Preferences): Int =
+        (prefs[QWERTY_POPUP_SCALE] ?: prefs[POPUP_SCALE] ?: DEFAULT_QWERTY_POPUP_SCALE).coerceIn(40, 150)
+
+    fun hexCornerPercentToRounding(percent: Int): Float =
+        (percent.coerceIn(0, 100) / 100f) * 0.50f
+
+    fun qwertyCornerPercentToFactor(percent: Int): Float =
+        percent.coerceIn(0, 100) / 100f
     
     val CLIPBOARD_AUTO_DELETE = booleanPreferencesKey("clipboard_auto_delete")
     val CLIPBOARD_EXPIRY_HOURS = stringPreferencesKey("clipboard_expiry_hours")
@@ -862,7 +902,8 @@ object ThemeUtils {
     suspend fun getKeyboardAspectRatio(context: Context): Float = withContext(Dispatchers.IO) {
         val prefs = context.dataStore.data.first()
         val hPref = prefs[KEYBOARD_HEIGHT] ?: 50
-        val ksPref = prefs[KEYBOARD_KEY_SIZE] ?: 90
+        val layoutType = prefs[KEYBOARD_LAYOUT_TYPE] ?: "default"
+        val ksPref = getKeySizeForLayout(prefs, layoutType)
         val boPref = prefs[KEYBOARD_BOTTOM_OFFSET] ?: 0
         computeKeyboardAspectRatio(context, hPref, ksPref, boPref)
     }
@@ -971,6 +1012,19 @@ object ThemeUtils {
         }
     }
 
+    suspend fun resetDimensionsSettings(context: Context) {
+        context.dataStore.edit { prefs ->
+            prefs.remove(KEYBOARD_KEY_SIZE)
+            prefs.remove(HEX_KEY_SIZE)
+            prefs.remove(QWERTY_KEY_SIZE)
+            prefs.remove(HEX_KEY_CORNER_RADIUS)
+            prefs.remove(QWERTY_KEY_CORNER_RADIUS)
+            prefs.remove(POPUP_SCALE)
+            prefs.remove(HEX_POPUP_SCALE)
+            prefs.remove(QWERTY_POPUP_SCALE)
+        }
+    }
+
     suspend fun resetAllSettings(context: Context) {
         cachedAppTheme = "system"
         cachedAppLanguage = "es"
@@ -992,6 +1046,10 @@ object ThemeUtils {
             prefs.remove(KEYBOARD_SOUND_VOLUME)
             prefs.remove(KEYBOARD_HEIGHT)
             prefs.remove(KEYBOARD_KEY_SIZE)
+            prefs.remove(HEX_KEY_SIZE)
+            prefs.remove(QWERTY_KEY_SIZE)
+            prefs.remove(HEX_KEY_CORNER_RADIUS)
+            prefs.remove(QWERTY_KEY_CORNER_RADIUS)
             prefs.remove(KEYBOARD_BOTTOM_OFFSET)
             prefs.remove(RESET_ON_CLOSE)
             prefs.remove(CLIPBOARD_AUTO_DELETE)
@@ -1005,6 +1063,8 @@ object ThemeUtils {
             prefs.remove(KEY_BOUNCE_ANIMATION)
             prefs.remove(SHOW_LONG_PRESS_INDICATORS)
             prefs.remove(POPUP_SCALE)
+            prefs.remove(HEX_POPUP_SCALE)
+            prefs.remove(QWERTY_POPUP_SCALE)
             prefs.remove(LONG_PRESS_DURATION)
             prefs.remove(FUNCTIONS_PANEL_ORDER)
             prefs.remove(SUGGESTIONS_BAR_SHORTCUTS)

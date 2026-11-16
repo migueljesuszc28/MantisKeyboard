@@ -47,6 +47,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
+import com.convx.music.ui.component.backdrop.backdrops.rememberCombinedBackdrop
 import com.example.mantiskeyboard.ui.component.backdrop.backdrops.rememberLayerBackdrop
 import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.repository.EmojiProvider
@@ -74,16 +75,20 @@ fun EmojiPanel(
     theme: KeyboardTheme,
     viewModel: KeyboardViewModel? = null,
     bottomOffset: Int = 0,
-    navBarBottomDp: Int = 0
+    navBarBottomDp: Int = 0,
+    isInlineSlot: Boolean = false
 ) {
     val context = LocalContext.current
     val searchQuery by (viewModel?.emojiSearchQuery ?: MutableStateFlow("")).collectAsState()
     val isEmojiSearchActive by (viewModel?.isEmojiSearchActive ?: MutableStateFlow(false)).collectAsState()
+    val effectiveInlineSearch = isEmojiSearchActive || isInlineSlot
     val skinTone by (viewModel?.selectedSkinTone ?: MutableStateFlow("")).collectAsState()
     val genderIndex by (viewModel?.selectedGenderIndex ?: MutableStateFlow(0)).collectAsState()
     val emojiList by (viewModel?.filteredEmojiList ?: MutableStateFlow(emptyList())).collectAsState()
 
-    val backdrop = rememberLayerBackdrop()
+    val parentBackdrop = LocalAppBackdrop.current
+    val scrollBackdrop = rememberLayerBackdrop()
+    val combinedBackdrop = rememberCombinedBackdrop(parentBackdrop, scrollBackdrop)
     val savedGlassConfigFlow = remember { ThemeUtils.getGlassEffectConfigFlow(context) }
     val savedGlassConfig by savedGlassConfigFlow.collectAsState(initial = GlassEffectConfig())
     val isGlassTheme = theme.id == "glass"
@@ -136,9 +141,11 @@ fun EmojiPanel(
     }
 
     LaunchedEffect(Unit) {
-        val json = ThemeUtils.getDataStore(context).data.map { it[ThemeUtils.RECENT_EMOJIS] ?: "" }.first()
-        val list = json.split(",").filter { it.isNotEmpty() }
-        viewModel?.updateRecentEmojis(list)
+        if (viewModel == null || viewModel.recentEmojis.value.isEmpty()) {
+            val json = ThemeUtils.getDataStore(context).data.map { it[ThemeUtils.RECENT_EMOJIS] ?: "" }.first()
+            val list = json.split(",").filter { it.isNotEmpty() }
+            viewModel?.updateRecentEmojis(list)
+        }
     }
 
     val gridState = rememberLazyGridState()
@@ -178,7 +185,7 @@ fun EmojiPanel(
     }
 
     CompositionLocalProvider(
-        LocalAppBackdrop provides backdrop,
+        LocalAppBackdrop provides combinedBackdrop,
         LocalGlassEffectConfig provides glassConfig
     ) {
         Box(
@@ -187,7 +194,7 @@ fun EmojiPanel(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .layerBackdrop(backdrop)
+                    .layerBackdrop(scrollBackdrop)
             ) {
                 if (searchQuery.isNotEmpty() && emojiList.isEmpty()) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -208,8 +215,8 @@ fun EmojiPanel(
                     }
                 }
 
-                val topPadding = if (isEmojiSearchActive) 8.dp else 52.dp
-                val bottomPadding = if (isEmojiSearchActive) 8.dp else (70 + bottomOffset + navBarBottomDp).dp
+                val topPadding = 52.dp
+                val bottomPadding = if (effectiveInlineSearch) 8.dp else (70 + bottomOffset + navBarBottomDp).dp
                 LazyVerticalGrid(
                     state = gridState,
                     columns = GridCells.Adaptive(minSize = 44.dp),
@@ -249,32 +256,32 @@ fun EmojiPanel(
                 }
             }
 
-            val totalBottomHazeHeight = (bottomOffset + navBarBottomDp + 16).dp
-            if (totalBottomHazeHeight > 0.dp) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(totalBottomHazeHeight)
-                        .background(bottomShadowMaskBrush)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { /* Absorbe toques */ }
-                )
+            if (!effectiveInlineSearch) {
+                val totalBottomHazeHeight = (bottomOffset + navBarBottomDp + 16).dp
+                if (totalBottomHazeHeight > 0.dp) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(totalBottomHazeHeight)
+                            .background(bottomShadowMaskBrush)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { /* Absorbe toques */ }
+                    )
+                }
             }
 
-            if (!isEmojiSearchActive) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .height(58.dp)
-                        .background(topShadowMaskBrush)
-                )
-            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(58.dp)
+                    .background(topShadowMaskBrush)
+            )
 
-            if (viewModel != null && !isEmojiSearchActive) {
+            if (viewModel != null) {
                 EmojiSearchBar(
                     viewModel = viewModel,
                     theme = theme,
@@ -283,11 +290,11 @@ fun EmojiPanel(
                         .align(Alignment.TopCenter)
                         .padding(start = 8.dp, end = 8.dp, top = 4.dp),
                     glassConfig = glassConfig,
-                    showBackButton = false
+                    showBackButton = effectiveInlineSearch
                 )
             }
 
-            if (searchQuery.isEmpty() && !isEmojiSearchActive) {
+            if (searchQuery.isEmpty() && !effectiveInlineSearch) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -395,6 +402,7 @@ fun EmojiHeader(name: String, theme: KeyboardTheme) {
         "Objetos" -> keyboardStringResource(R.string.emoji_cat_objects)
         "Símbolos" -> keyboardStringResource(R.string.emoji_cat_symbols)
         "Banderas" -> keyboardStringResource(R.string.emoji_cat_flags)
+        "Resultados" -> keyboardStringResource(R.string.emoji_cat_results)
         else -> name
     }
 

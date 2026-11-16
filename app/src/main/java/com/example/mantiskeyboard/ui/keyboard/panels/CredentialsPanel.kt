@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -27,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
+import com.convx.music.ui.component.backdrop.backdrops.rememberCombinedBackdrop
 import com.example.mantiskeyboard.ui.component.backdrop.backdrops.rememberLayerBackdrop
 import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.model.CredentialItem
@@ -53,7 +55,8 @@ fun CredentialsPanel(
     theme: KeyboardTheme,
     viewModel: KeyboardViewModel? = null,
     bottomOffset: Int = 0,
-    navBarBottomDp: Int = 0
+    navBarBottomDp: Int = 0,
+    isInlineSlot: Boolean = false
 ) {
     val context = LocalContext.current
     val currentLocaleFlow = remember(viewModel) { viewModel?.currentLocale ?: MutableStateFlow("es") }
@@ -61,6 +64,7 @@ fun CredentialsPanel(
 
     val searchQuery by (viewModel?.credentialsSearchQuery ?: MutableStateFlow("")).collectAsState()
     val isCredentialsSearchActive by (viewModel?.isCredentialsSearchActive ?: MutableStateFlow(false)).collectAsState()
+    val effectiveInlineSearch = isCredentialsSearchActive || isInlineSlot
 
     val filteredCredentials = remember(credentials, searchQuery) {
         if (searchQuery.isBlank()) {
@@ -73,7 +77,9 @@ fun CredentialsPanel(
         }
     }
 
-    val backdrop = rememberLayerBackdrop()
+    val parentBackdrop = LocalAppBackdrop.current
+    val scrollBackdrop = rememberLayerBackdrop()
+    val combinedBackdrop = rememberCombinedBackdrop(parentBackdrop, scrollBackdrop)
     val savedGlassConfigFlow = remember { ThemeUtils.getGlassEffectConfigFlow(context) }
     val savedGlassConfig by savedGlassConfigFlow.collectAsState(initial = GlassEffectConfig())
     val isGlassTheme = theme.id == "glass"
@@ -138,7 +144,7 @@ fun CredentialsPanel(
     }
 
     CompositionLocalProvider(
-        LocalAppBackdrop provides backdrop,
+        LocalAppBackdrop provides combinedBackdrop,
         LocalGlassEffectConfig provides glassConfig
     ) {
         Box(
@@ -150,7 +156,7 @@ fun CredentialsPanel(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .layerBackdrop(backdrop)
+                    .layerBackdrop(scrollBackdrop)
             ) {
                 if (isLocked) {
                     Box(
@@ -216,25 +222,36 @@ fun CredentialsPanel(
                         }
                     }
                 } else if (filteredCredentials.isEmpty()) {
+                    val emptyBottomPadding = if (effectiveInlineSearch) 8.dp else (70 + bottomOffset + navBarBottomDp).dp
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(top = 52.dp, bottom = (70 + bottomOffset + navBarBottomDp).dp),
+                            .padding(top = 52.dp, bottom = emptyBottomPadding),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = if (searchQuery.isNotEmpty()) {
-                                context.getKeyboardString(R.string.cred_search_empty, currentLocale)
-                            } else {
-                                context.getKeyboardString(R.string.cred_empty, currentLocale)
-                            },
-                            color = Color(theme.keyTextColor).copy(alpha = 0.7f),
-                            style = MaterialTheme.typography.bodyMedium
-                        )
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            if (searchQuery.isNotEmpty()) {
+                                Icon(
+                                    imageVector = Icons.Default.SearchOff,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(38.dp),
+                                    tint = Color(theme.keyTextColor).copy(alpha = 0.7f)
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                            }
+                            Text(
+                                text = if (searchQuery.isNotEmpty()) {
+                                    context.getKeyboardString(R.string.cred_search_empty, currentLocale)
+                                } else {
+                                    context.getKeyboardString(R.string.cred_empty, currentLocale)
+                                },
+                                color = Color(theme.keyTextColor).copy(alpha = 0.7f),
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
                     }
                 } else {
-                    val topPadding = if (isCredentialsSearchActive) 8.dp else 52.dp
-                    val bottomPadding = if (isCredentialsSearchActive) 8.dp else (70 + bottomOffset + navBarBottomDp).dp
+                    val bottomPadding = if (effectiveInlineSearch) 8.dp else (70 + bottomOffset + navBarBottomDp).dp
 
                     LazyColumn(
                         state = listState,
@@ -242,7 +259,7 @@ fun CredentialsPanel(
                         contentPadding = PaddingValues(
                             start = 12.dp,
                             end = 12.dp,
-                            top = topPadding,
+                            top = 52.dp,
                             bottom = bottomPadding
                         ),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -254,33 +271,33 @@ fun CredentialsPanel(
                 }
             }
 
-            val totalBottomHazeHeight = (bottomOffset + navBarBottomDp + 16).dp
-            if (totalBottomHazeHeight > 0.dp) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(totalBottomHazeHeight)
-                        .background(bottomShadowMaskBrush)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { /* Absorbe toques */ }
-                )
+            if (!effectiveInlineSearch) {
+                val totalBottomHazeHeight = (bottomOffset + navBarBottomDp + 16).dp
+                if (totalBottomHazeHeight > 0.dp) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(totalBottomHazeHeight)
+                            .background(bottomShadowMaskBrush)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { /* Absorbe toques */ }
+                    )
+                }
             }
 
-            if (!isCredentialsSearchActive) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .height(58.dp)
-                        .background(topShadowMaskBrush)
-                )
-            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(58.dp)
+                    .background(topShadowMaskBrush)
+            )
 
             // Encabezado flotante: PanelHeader al estar bloqueado, CredentialsSearchBar al estar desbloqueado
-            if (viewModel != null && !isCredentialsSearchActive) {
+            if (viewModel != null) {
                 if (isLocked) {
                     PanelHeader(
                         title = context.getKeyboardString(R.string.panel_title_credentials, currentLocale),

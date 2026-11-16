@@ -71,6 +71,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
+import com.convx.music.ui.component.backdrop.backdrops.rememberCombinedBackdrop
 import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.model.QuickActionId
 import com.example.mantiskeyboard.data.model.execute
@@ -155,7 +156,9 @@ fun FunctionsPanel(
     val slotHitPaddingPx = with(density) { 10.dp.toPx() }
     val dragGhostHalfSizePx = with(density) { 28.dp.toPx() }
 
-    val backdrop = rememberLayerBackdrop()
+    val parentBackdrop = LocalAppBackdrop.current
+    val scrollBackdrop = rememberLayerBackdrop()
+    val combinedBackdrop = rememberCombinedBackdrop(parentBackdrop, scrollBackdrop)
     val isGlassTheme = theme.id == "glass"
     val isDark = Color(theme.keyTextColor).luminance() > 0.5f
     val savedGlassConfigFlow = remember { ThemeUtils.getGlassEffectConfigFlow(context) }
@@ -217,7 +220,7 @@ fun FunctionsPanel(
     val gridState = rememberLazyGridState()
 
     CompositionLocalProvider(
-        LocalAppBackdrop provides backdrop,
+        LocalAppBackdrop provides combinedBackdrop,
         LocalGlassEffectConfig provides glassConfig
     ) {
         Box(
@@ -231,7 +234,7 @@ fun FunctionsPanel(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .layerBackdrop(backdrop)
+                    .layerBackdrop(scrollBackdrop)
             ) {
                 LazyVerticalGrid(
                     state = gridState,

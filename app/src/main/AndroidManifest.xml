@@ -68,6 +68,13 @@
             android:theme="@style/Theme.MantisKeyboard" />
 
         <activity
+            android:name="com.example.mantiskeyboard.ui.settings.DimensionsSettingsActivity"
+            android:exported="false"
+            android:label="@string/dimensions_settings_title"
+            android:parentActivityName="com.example.mantiskeyboard.ui.settings.SettingsActivity"
+            android:theme="@style/Theme.MantisKeyboard" />
+
+        <activity
             android:name="com.example.mantiskeyboard.ui.settings.themes.ThemeEditorActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize"
@@ -100,13 +107,6 @@
             android:name="com.example.mantiskeyboard.ui.settings.themes.CropImageActivity"
             android:exported="false"
             android:label="Recortar imagen"
-            android:theme="@style/Theme.MantisKeyboard" />
-
-        <activity
-            android:name="com.example.mantiskeyboard.ui.settings.ClipboardEditActivity"
-            android:exported="false"
-            android:windowSoftInputMode="adjustResize"
-            android:label="Editar nota"
             android:theme="@style/Theme.MantisKeyboard" />
 
         <activity

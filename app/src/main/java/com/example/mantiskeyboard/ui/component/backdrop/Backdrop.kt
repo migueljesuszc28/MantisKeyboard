@@ -9,6 +9,8 @@
  */
 package com.convx.music.ui.component.backdrop
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -17,6 +19,24 @@ import androidx.compose.ui.unit.Density
 interface Backdrop {
 
     val isCoordinatesDependent: Boolean
+
+    /**
+     * Versión de geometría usada por [DrawBackdropModifier] para omitir re-grabaciones
+     * cuando no cambian ni el origen ni el desplazamiento del muestreador. Si devuelve `null`
+     * se re-graba en cada dibujo (p. ej. [CanvasBackdrop]).
+     */
+    val backdropGeometryVersion: Int? get() = null
+
+    /**
+     * Desplazamiento efectivo de [selfCoordinates] dentro del espacio de coordenadas de este
+     * backdrop, usado para detectar movimiento relativo entre el cristal y sus fuentes.
+     */
+    fun backdropOffsetIn(selfCoordinates: LayoutCoordinates?): Offset? = null
+
+    /**
+     * `true` si [rect] cae dentro de una región declarada estática por la fuente.
+     */
+    fun isBackdropRegionStatic(rect: Rect): Boolean = false
 
     fun DrawScope.drawBackdrop(
         density: Density,

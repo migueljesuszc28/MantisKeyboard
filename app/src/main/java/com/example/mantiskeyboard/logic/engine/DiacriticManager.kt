@@ -32,14 +32,45 @@ class DiacriticManager {
             "como" to "cómo",
             "que" to "qué",
             "donde" to "dónde",
+            "adonde" to "adónde",
             "cuando" to "cuándo",
             "quien" to "quién",
+            "quienes" to "quiénes",
             "cual" to "cuál",
+            "cuales" to "cuáles",
             "cuanto" to "cuánto",
+            "cuantos" to "cuántos",
+            "cuanta" to "cuánta",
+            "cuantas" to "cuántas",
             "solo" to "sólo"
         )
 
         private val REVERSE_DIACRITIC_PAIRS = DIACRITIC_PAIRS.entries.associate { (k, v) -> v to k }
+
+        private val INTERROGATIVE_WORDS = setOf(
+            "que", "como", "donde", "adonde", "cuando", "quien", "quienes",
+            "cual", "cuales", "cuanto", "cuantos", "cuanta", "cuantas"
+        )
+
+        // Palabras agudas (sustantivos/adverbios/gentilicios) cuya forma con tilde domina ampliamente
+        // sobre homógrafos raros o secundarios (ej. "mamá/mama", "papá/papa", "bebé/bebe", "café/cafe").
+        private val DOMINANT_ACCENTED_WORDS = setOf(
+            "mama", "papa", "bebe", "cafe", "sofa", "menu", "pure", "champu", "bambu",
+            "comite", "mani", "aji", "rubi", "colibri", "jabali", "peru", "panama",
+            "bogota", "canada", "paris", "berlin", "moscu", "ingles", "frances",
+            "portugues", "japones", "aleman", "irlandes", "escoces", "holandes",
+            "pais", "raiz", "maiz", "baul", "asi", "aqui", "ahi", "alli", "aca", "alla",
+            "ademas", "despues", "detras", "atras", "jamas", "quizas", "quiza", "ojala"
+        )
+
+        private val FEMININE_POTATO_TRIGGERS = setOf(
+            "la", "una", "esa", "esta", "otra", "mucha", "poca", "cada", "alguna", "ninguna", "toda"
+        )
+
+        private val VERB_BEBE_TRIGGERS = setOf(
+            "él", "ella", "usted", "se", "lo", "la", "le", "me", "te", "nos",
+            "no", "ya", "siempre", "nunca", "también", "tambien", "tampoco", "quien", "quién"
+        )
 
         // Preposiciones tras las cuales "el", "mi", "si" llevan tilde obligatoria ("con él", "para mí", "por sí")
         private val PREPOSITIONS_FOR_PRONOUNS = setOf(
@@ -52,6 +83,12 @@ class DiacriticManager {
             "sin", "hacia", "contra", "entre", "según", "segun", "tras", "sobre"
         )
 
+        private val EL_PRONOUN_CONTEXT_VERBS = setOf(
+            "es", "fue", "era", "todo", "nada", "hablé", "hable", "hablo", "hablando",
+            "fui", "estuve", "voy", "va", "dije", "digo", "di", "dio", "vi", "vio",
+            "pensé", "pense", "pienso", "creo", "junto", "cerca", "lejos", "acerca", "depende"
+        )
+
         // Contextos donde "esta" / "este" actúan como demostrativos (SIN tilde): "en esta", "de esta", "con esta", "para esta", "por esta", "toda esta"
         private val DEMONSTRATIVE_TRIGGERS = setOf(
             "en", "de", "con", "para", "por", "a", "toda", "todo", "sobre", "desde", "hasta", "durante", "bajo", "ante", "contra", "entre", "hacia", "sin", "tras"
@@ -60,10 +97,12 @@ class DiacriticManager {
         // Contextos donde "está" actúa como verbo (CON tilde): "ya está", "no está", "cómo está", "dónde está", "él está", "ella está", "que está", "si está", "todo está"
         private val VERB_ESTA_TRIGGERS = setOf(
             "ya", "no", "sí", "si", "como", "cómo", "donde", "dónde", "cuando", "cuándo",
-            "quien", "quién", "que", "qué", "él", "ella", "usted", "eso", "esto", "aquello",
+            "quien", "quién", "quienes", "quiénes", "cual", "cuál", "cuales", "cuáles",
+            "que", "qué", "él", "ella", "usted", "eso", "esto", "aquello",
             "todo", "nada", "alguien", "nadie", "me", "te", "se", "nos", "le", "les",
             "lo", "la", "también", "tambien", "tampoco", "siempre", "nunca", "todavía", "todavia",
-            "aún", "aun", "aquí", "aqui", "ahí", "ahi", "allí", "alli", "así", "asi", "hoy", "ahora"
+            "aún", "aun", "aquí", "aqui", "ahí", "ahi", "allí", "alli", "acá", "aca", "allá", "alla",
+            "así", "asi", "hoy", "ahora", "solo", "sola", "quizá", "quizás", "quiza", "ojalá", "ojala"
         )
 
         // Contextos que preceden a verbos interrogativos/exclamativos ("qué", "cómo", "dónde", "cuándo", "quién", "cuál")
@@ -77,8 +116,10 @@ class DiacriticManager {
         private val INTERROGATIVE_PREPS = mapOf(
             "que" to setOf("por", "para"),
             "donde" to setOf("a", "de", "hacia", "hasta", "por"),
+            "adonde" to setOf("a", "hacia", "para"),
             "cuando" to setOf("hasta", "desde", "para"),
-            "quien" to setOf("con", "para", "por", "de", "a")
+            "quien" to setOf("con", "para", "por", "de", "a"),
+            "quienes" to setOf("con", "para", "por", "de", "a")
         )
 
         // Contextos que fuerzan "que" / "como" relativo o conjunción (SIN tilde)
@@ -134,7 +175,8 @@ class DiacriticManager {
         previousWord: String?,
         prev2: String?,
         isDiacriticPair: Boolean,
-        accentedDominatesFrequency: Boolean = true
+        accentedDominatesFrequency: Boolean = true,
+        hasLeadingInterrogative: Boolean = false
     ): ContextPreference {
         val prev1 = previousWord?.trim()?.lowercase() ?: ""
         val p2 = prev2?.trim()?.lowercase() ?: ""
@@ -146,7 +188,9 @@ class DiacriticManager {
                     ContextPreference.PREFER_ACCENTED
                 }
                 "el" -> {
-                    if (prev1 in STRONG_EL_PRONOUN_PREPS || (prev1 == "para" && p2 in setOf("es", "fue", "era", "todo", "nada")) || (prev1 == "con" && p2 in setOf("hablé", "hable", "fui", "estuve", "voy", "hablar"))) {
+                    if (prev1 in STRONG_EL_PRONOUN_PREPS ||
+                        ((prev1 == "para" || prev1 == "con" || prev1 == "a" || prev1 == "de" || prev1 == "por" || prev1 == "en") && p2 in EL_PRONOUN_CONTEXT_VERBS)
+                    ) {
                         ContextPreference.PREFER_ACCENTED
                     } else if (prev1 == "con" || prev1 == "para" || prev1 == "por" || prev1 == "de" || prev1 == "a") {
                         ContextPreference.NEUTRAL
@@ -215,8 +259,10 @@ class DiacriticManager {
                         ContextPreference.PREFER_UNACCENTED
                     }
                 }
-                "que", "como", "donde", "cuando", "quien", "cual", "cuanto" -> {
-                    if (prev1 in INTERROGATIVE_TRIGGERS) {
+                in INTERROGATIVE_WORDS -> {
+                    if (hasLeadingInterrogative && prev1 !in RELATIVE_QUE_TRIGGERS) {
+                        ContextPreference.PREFER_ACCENTED // "¿qué", "¿cómo", "¿dónde", "¿quién", "¿cuál"
+                    } else if (prev1 in INTERROGATIVE_TRIGGERS) {
                         ContextPreference.PREFER_ACCENTED // "dime qué", "mira cómo", "sabes dónde"
                     } else if (p2 == "no" && (prev1 == "sé" || prev1 == "se")) {
                         ContextPreference.PREFER_ACCENTED // "no sé qué", "no sé cómo", "no sé dónde"
@@ -242,9 +288,27 @@ class DiacriticManager {
                 else -> ContextPreference.NEUTRAL
             }
         } else {
+            // Sustantivos/adverbios agudos frecuentes ("mamá", "papá", "bebé", "café", "sofá", "inglés", "así", "aquí", etc.)
+            if (normWord in DOMINANT_ACCENTED_WORDS) {
+                if (normWord == "papa" && prev1 in FEMININE_POTATO_TRIGGERS) {
+                    return ContextPreference.PREFER_UNACCENTED // "la papa", "una papa", "esa papa"
+                }
+                if (normWord == "bebe" && (prev1 in VERB_BEBE_TRIGGERS || (prev1 == "que" && p2 in setOf("dice", "dijo", "digo", "creo", "pienso", "parece", "veo", "siento")))) {
+                    return ContextPreference.PREFER_UNACCENTED // "él bebe", "se bebe", "no bebe"
+                }
+                return ContextPreference.PREFER_ACCENTED
+            }
+
             val endsWithAccentedVowel = accentedWord.lastOrNull() in setOf('ó', 'é', 'á', 'í', 'ú')
             if (endsWithAccentedVowel) {
-                // Clase A: Homógrafos agudos verbales/nominales (ej. "paso/pasó", "hablo/habló", "trabajo/trabajó", "canto/cantó")
+                // Clase A: Homógrafos agudos verbales/nominales (ej. "paso/pasó", "hablo/habló", "hable/hablé", "trabajo/trabajó")
+                if (prev1 == "yo") {
+                    // "yo pasé", "yo hablé", "yo llamé" -> pretérito (CON tilde), salvo subjuntivo tras "que"/"ojalá"
+                    if (accentedWord.endsWith('é') && p2 !in setOf("que", "para", "cuando", "aunque", "ojalá", "ojala", "si")) {
+                        return ContextPreference.PREFER_ACCENTED
+                    }
+                    return ContextPreference.PREFER_UNACCENTED
+                }
                 if (prev1 in UNACCENTED_HOMOGRAPH_TRIGGERS) {
                     return ContextPreference.PREFER_UNACCENTED
                 }
@@ -281,11 +345,18 @@ class DiacriticManager {
         previousWord: String?,
         prev2: String?,
         patternLearningManager: PatternLearningManager?,
-        isKnownWordExactFn: ((String) -> Boolean)? = null
+        isKnownWordExactFn: ((String) -> Boolean)? = null,
+        isSpanishActive: Boolean = true,
+        hasLeadingInterrogative: Boolean = false
     ): PredictionEngine.Suggestion? {
-        if (candidates.isEmpty()) return null
+        if (!isSpanishActive || candidates.isEmpty()) return null
 
-        val lowTyped = typedWord.lowercase()
+        val sanitized = WordSanitizer.sanitizeToken(typedWord)
+        val cleanTyped = sanitized.cleanWord.ifEmpty { typedWord }
+        val effectiveLeadingInterrogative = hasLeadingInterrogative ||
+            sanitized.leadingPunctuation.any { it == '¿' || it == '¡' }
+
+        val lowTyped = cleanTyped.lowercase()
         val normTyped = PredictionEngine.stripAccentsStatic(lowTyped)
 
         // Si el usuario ya ingresó una tilde explícitamente, no degradarla jamás
@@ -326,7 +397,8 @@ class DiacriticManager {
                 previousWord = previousWord,
                 prev2 = prev2,
                 isDiacriticPair = isDiacritic,
-                accentedDominatesFrequency = accentedDominatesFreq
+                accentedDominatesFrequency = accentedDominatesFreq,
+                hasLeadingInterrogative = effectiveLeadingInterrogative
             )
 
             val scoreUnaccented = patternLearningManager?.calculateContextScore(normTyped, previousWord, prev2) ?: 1.0
@@ -334,7 +406,7 @@ class DiacriticManager {
 
             return when (grammarPref) {
                 ContextPreference.PREFER_ACCENTED -> {
-                    // Regla gramatical o léxica favorece la tilde (ej. "ya está", "qué pasó", "para mí", "no sé", "página", "número")
+                    // Regla gramatical o léxica favorece la tilde (ej. "ya está", "qué pasó", "para mí", "no sé", "página", "mamá", "papá")
                     if (scoreUnaccented > scoreAccented * 2.5 && unaccentedCandidate != null) {
                         unaccentedCandidate
                     } else {

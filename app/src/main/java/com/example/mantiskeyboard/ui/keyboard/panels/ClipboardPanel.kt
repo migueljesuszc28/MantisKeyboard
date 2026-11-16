@@ -2,16 +2,29 @@ package com.example.mantiskeyboard.ui.keyboard.panels
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,7 +34,9 @@ import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.PushPin
@@ -40,16 +55,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
+import com.convx.music.ui.component.backdrop.backdrops.rememberCombinedBackdrop
 import com.example.mantiskeyboard.ui.component.backdrop.backdrops.rememberLayerBackdrop
 import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.repository.KeyboardTheme
@@ -66,7 +89,10 @@ import com.example.mantiskeyboard.ui.keyboard.components.rememberKeyBorderStroke
 import com.example.mantiskeyboard.ui.keyboard.components.rememberMorphingShape
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
+import kotlin.time.Duration.Companion.milliseconds
 
 @Composable
 fun ClipboardPanel(
@@ -77,11 +103,25 @@ fun ClipboardPanel(
     theme: KeyboardTheme,
     viewModel: KeyboardViewModel? = null,
     bottomOffset: Int = 0,
-    navBarBottomDp: Int = 0
+    navBarBottomDp: Int = 0,
+    isInlineSlot: Boolean = false
 ) {
     val context = LocalContext.current
-    val currentLocaleFlow = remember(viewModel) { viewModel?.currentLocale ?: kotlinx.coroutines.flow.MutableStateFlow("es") }
+    val currentLocaleFlow = remember(viewModel) { viewModel?.currentLocale ?: MutableStateFlow("es") }
     val currentLocale by currentLocaleFlow.collectAsState("es")
+    val editingClipboardItemFlow = remember(viewModel) { viewModel?.editingClipboardItem ?: MutableStateFlow(null) }
+    val clipboardEditTextFlow = remember(viewModel) { viewModel?.clipboardEditText ?: MutableStateFlow("") }
+    val clipboardEditCursorFlow = remember(viewModel) { viewModel?.clipboardEditCursor ?: MutableStateFlow(0) }
+    val editingClipboardItem by editingClipboardItemFlow.collectAsState()
+    val clipboardEditText by clipboardEditTextFlow.collectAsState()
+    val clipboardEditCursor by clipboardEditCursorFlow.collectAsState()
+
+    var lastInlineText by remember { mutableStateOf(clipboardEditText) }
+    var lastInlineCursor by remember { mutableStateOf(clipboardEditCursor) }
+    if (editingClipboardItem != null) {
+        lastInlineText = clipboardEditText
+        lastInlineCursor = clipboardEditCursor
+    }
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
@@ -89,7 +129,9 @@ fun ClipboardPanel(
         }
     }
 
-    val backdrop = rememberLayerBackdrop()
+    val parentBackdrop = LocalAppBackdrop.current
+    val scrollBackdrop = rememberLayerBackdrop()
+    val combinedBackdrop = rememberCombinedBackdrop(parentBackdrop, scrollBackdrop)
     val savedGlassConfigFlow = remember { ThemeUtils.getGlassEffectConfigFlow(context) }
     val savedGlassConfig by savedGlassConfigFlow.collectAsState(initial = GlassEffectConfig())
     val isGlassTheme = theme.id == "glass"
@@ -154,164 +196,316 @@ fun ClipboardPanel(
     val bottomPadding = (70 + bottomOffset + navBarBottomDp).dp
 
     CompositionLocalProvider(
-        LocalAppBackdrop provides backdrop,
         LocalGlassEffectConfig provides glassConfig
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Transparent)
-        ) {
-            // Capa del Backdrop registrada para capturar y difuminar dinámicamente las tarjetas al hacer scroll
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .layerBackdrop(backdrop)
-            ) {
-                if (history.isEmpty()) {
+        AnimatedContent(
+            targetState = (editingClipboardItem != null || isInlineSlot) && viewModel != null,
+            transitionSpec = {
+                val springSpec = spring<Float>(dampingRatio = 0.85f, stiffness = 540f)
+                val offsetSpring = spring<androidx.compose.ui.unit.IntOffset>(dampingRatio = 0.86f, stiffness = 540f)
+                if (targetState) {
+                    (fadeIn(tween(180, easing = FastOutSlowInEasing)) +
+                        scaleIn(initialScale = 0.94f, animationSpec = springSpec) +
+                        slideInVertically(initialOffsetY = { -it / 10 }, animationSpec = offsetSpring))
+                        .togetherWith(fadeOut(tween(120)))
+                } else {
+                    fadeIn(tween(180, easing = FastOutSlowInEasing))
+                        .togetherWith(
+                            fadeOut(tween(130)) +
+                                scaleOut(targetScale = 0.95f, animationSpec = tween(130))
+                        )
+                }
+            },
+            label = "clipboard_inline_editor_transition"
+        ) { isEditingInline ->
+            if (isEditingInline && viewModel != null) {
+                ClipboardInlineEditor(
+                    text = if (editingClipboardItem != null) clipboardEditText else lastInlineText,
+                    cursorOffset = if (editingClipboardItem != null) clipboardEditCursor else lastInlineCursor,
+                    locale = currentLocale,
+                    theme = theme,
+                    cardColor = cardColor,
+                    borderStroke = borderStroke,
+                    cardElevation = cardElevation,
+                    onCursorPositionChange = { offset -> viewModel.setClipboardEditCursor(offset) }
+                )
+            } else {
+                CompositionLocalProvider(LocalAppBackdrop provides combinedBackdrop) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Transparent)
+                ) {
+                    // Capa del Backdrop registrada para capturar y difuminar dinámicamente las tarjetas al hacer scroll
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(top = topPadding, bottom = bottomPadding),
-                        contentAlignment = Alignment.Center
+                            .layerBackdrop(scrollBackdrop)
                     ) {
-                        Text(
-                            text = context.getKeyboardString(R.string.clip_empty, currentLocale),
-                            color = Color(theme.keyTextColor).copy(alpha = 0.7f),
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    }
-                } else {
-                    val sortedHistory = remember(history) {
-                        history.sortedWith(
-                            compareByDescending<ClipboardItem> { it.isPinned }
-                                .thenByDescending { it.timestamp }
-                        )
-                    }
-                    LazyVerticalStaggeredGrid(
-                        columns = StaggeredGridCells.Fixed(2),
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            start = 12.dp,
-                            end = 12.dp,
-                            top = topPadding,
-                            bottom = bottomPadding
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalItemSpacing = 8.dp
-                    ) {
-                        items(sortedHistory, key = { "${it.timestamp}_${it.imageUri.orEmpty()}_${it.text.hashCode()}" }) { item ->
-                            val cardInteractionSource = remember { MutableInteractionSource() }
-                            val cardShape = rememberMorphingShape(
-                                interactionSource = cardInteractionSource,
-                                restCorner = 16.dp,
-                                pressedCorner = 10.dp
+                    if (history.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(top = topPadding, bottom = bottomPadding),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = context.getKeyboardString(R.string.clip_empty, currentLocale),
+                                color = Color(theme.keyTextColor).copy(alpha = 0.7f),
+                                style = MaterialTheme.typography.bodyMedium
                             )
-                            Surface(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .wrapContentHeight()
-                                    .combinedClickable(
-                                        onClick = { 
-                                            FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                            onItemSelected(item) 
-                                        },
-                                        onLongClick = { 
-                                            FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.LONG_PRESS)
-                                            onLongPress(item) 
-                                        },
-                                        interactionSource = cardInteractionSource,
-                                        indication = null
-                                    ),
-                                color = cardColor,
-                                shape = cardShape,
-                                border = borderStroke,
-                                tonalElevation = cardElevation
-                            ) {
-                                Box(
+                        }
+                    } else {
+                        val sortedHistory = remember(history) {
+                            history.sortedWith(
+                                compareByDescending<ClipboardItem> { it.isPinned }
+                                    .thenByDescending { it.timestamp }
+                            )
+                        }
+                        LazyVerticalStaggeredGrid(
+                            columns = StaggeredGridCells.Fixed(2),
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                start = 12.dp,
+                                end = 12.dp,
+                                top = topPadding,
+                                bottom = bottomPadding
+                            ),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalItemSpacing = 8.dp
+                        ) {
+                            items(sortedHistory, key = { "${it.timestamp}_${it.imageUri.orEmpty()}_${it.text.hashCode()}" }) { item ->
+                                val cardInteractionSource = remember { MutableInteractionSource() }
+                                val cardShape = rememberMorphingShape(
+                                    interactionSource = cardInteractionSource,
+                                    restCorner = 16.dp,
+                                    pressedCorner = 10.dp
+                                )
+                                Surface(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(12.dp)
+                                        .wrapContentHeight()
+                                        .combinedClickable(
+                                            onClick = { 
+                                                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                                onItemSelected(item) 
+                                            },
+                                            onLongClick = { 
+                                                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.LONG_PRESS)
+                                                onLongPress(item) 
+                                            },
+                                            interactionSource = cardInteractionSource,
+                                            indication = null
+                                        ),
+                                    color = cardColor,
+                                    shape = cardShape,
+                                    border = borderStroke,
+                                    tonalElevation = cardElevation
                                 ) {
-                                    if (item.isImage && !item.imageUri.isNullOrEmpty()) {
-                                        Column(modifier = Modifier.fillMaxWidth()) {
-                                            ClipboardImageThumbnail(
-                                                imageUriString = item.imageUri,
-                                                modifier = Modifier.clip(RoundedCornerShape(10.dp))
-                                            )
-                                            if (item.text.isNotBlank()) {
-                                                Spacer(Modifier.height(6.dp))
-                                                Text(
-                                                    text = item.text,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    color = Color(theme.keyTextColor),
-                                                    style = MaterialTheme.typography.bodySmall
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(12.dp)
+                                    ) {
+                                        if (item.isImage && !item.imageUri.isNullOrEmpty()) {
+                                            Column(modifier = Modifier.fillMaxWidth()) {
+                                                ClipboardImageThumbnail(
+                                                    imageUriString = item.imageUri,
+                                                    modifier = Modifier.clip(RoundedCornerShape(10.dp))
                                                 )
+                                                if (item.text.isNotBlank()) {
+                                                    Spacer(Modifier.height(6.dp))
+                                                    Text(
+                                                        text = item.text,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        color = Color(theme.keyTextColor),
+                                                        style = MaterialTheme.typography.bodySmall
+                                                    )
+                                                }
                                             }
+                                        } else {
+                                            Text(
+                                                text = item.text,
+                                                maxLines = 6,
+                                                overflow = TextOverflow.Ellipsis,
+                                                color = Color(theme.keyTextColor),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                modifier = Modifier.padding(end = if (item.isPinned) 16.dp else 0.dp)
+                                            )
                                         }
-                                    } else {
-                                        Text(
-                                            text = item.text,
-                                            maxLines = 6,
-                                            overflow = TextOverflow.Ellipsis,
-                                            color = Color(theme.keyTextColor),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            modifier = Modifier.padding(end = if (item.isPinned) 16.dp else 0.dp)
-                                        )
-                                    }
 
-                                    if (item.isPinned) {
-                                        Icon(
-                                            Icons.Default.PushPin,
-                                            contentDescription = null,
-                                            tint = Color(theme.keyboardIconTint),
-                                            modifier = Modifier
-                                                .size(14.dp)
-                                                .align(Alignment.TopEnd)
-                                        )
+                                        if (item.isPinned) {
+                                            Icon(
+                                                Icons.Default.PushPin,
+                                                contentDescription = null,
+                                                tint = Color(theme.keyboardIconTint),
+                                                modifier = Modifier
+                                                    .size(14.dp)
+                                                    .align(Alignment.TopEnd)
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            val totalBottomHazeHeight = (bottomOffset + navBarBottomDp + 16).dp
-            if (totalBottomHazeHeight > 0.dp) {
+                val totalBottomHazeHeight = (bottomOffset + navBarBottomDp + 16).dp
+                if (totalBottomHazeHeight > 0.dp) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(totalBottomHazeHeight)
+                            .background(bottomShadowMaskBrush)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { /* Absorbe toques */ }
+                    )
+                }
+
+                // Máscara de Sombra discreta superior para suavizar el scroll debajo del encabezado flotante
                 Box(
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
+                        .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .height(totalBottomHazeHeight)
-                        .background(bottomShadowMaskBrush)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { /* Absorbe toques */ }
+                        .height(58.dp)
+                        .background(topShadowMaskBrush)
+                )
+
+                // Encabezado flotante con botón Atrás y título "Portapapeles"
+                PanelHeader(
+                    title = context.getKeyboardString(R.string.panel_title_clipboard, currentLocale),
+                    theme = theme,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(start = 8.dp, end = 8.dp, top = 4.dp),
+                    glassConfig = glassConfig,
+                    onBack = onBack
                 )
             }
+        }
+        }
+    }
+}
+}
 
-            // Máscara de Sombra discreta superior para suavizar el scroll debajo del encabezado flotante
+@Composable
+private fun ClipboardInlineEditor(
+    text: String,
+    cursorOffset: Int,
+    locale: String,
+    theme: KeyboardTheme,
+    cardColor: Color,
+    borderStroke: BorderStroke?,
+    cardElevation: Dp,
+    onCursorPositionChange: (Int) -> Unit
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val scrollState = rememberScrollState()
+    var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var cursorVisible by remember { mutableStateOf(true) }
+
+    val textColor = Color(theme.keyTextColor)
+    val cursorColor = Color(theme.keyboardIconTint).let {
+        if (it.alpha < 0.1f) textColor else it
+    }
+    val effectiveBorder = borderStroke ?: BorderStroke(1.dp, textColor.copy(alpha = 0.16f))
+
+    LaunchedEffect(text, cursorOffset) {
+        cursorVisible = true
+        while (true) {
+            delay(530.milliseconds)
+            cursorVisible = !cursorVisible
+        }
+    }
+
+    LaunchedEffect(text, cursorOffset, textLayoutResult) {
+        val layout = textLayoutResult ?: return@LaunchedEffect
+        val safeOffset = cursorOffset.coerceIn(0, text.length)
+        val cursorRect = layout.getCursorRect(safeOffset)
+        val viewportHeight = scrollState.viewportSize
+        if (viewportHeight > 0) {
+            val marginPx = with(density) { 8.dp.toPx() }
+            val topTarget = (cursorRect.top - marginPx).toInt().coerceAtLeast(0)
+            val bottomTarget = (cursorRect.bottom + marginPx - viewportHeight).toInt().coerceAtLeast(0)
+            if (cursorRect.top - marginPx < scrollState.value) {
+                scrollState.animateScrollTo(topTarget)
+            } else if (cursorRect.bottom + marginPx > scrollState.value + viewportHeight) {
+                scrollState.animateScrollTo(bottomTarget)
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = cardColor,
+            shape = RoundedCornerShape(18.dp),
+            border = effectiveBorder,
+            tonalElevation = cardElevation
+        ) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .height(58.dp)
-                    .background(topShadowMaskBrush)
-            )
-
-            // Encabezado flotante con botón Atrás y título "Portapapeles"
-            PanelHeader(
-                title = context.getKeyboardString(R.string.panel_title_clipboard, currentLocale),
-                theme = theme,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(start = 8.dp, end = 8.dp, top = 4.dp),
-                glassConfig = glassConfig,
-                onBack = onBack
-            )
+                    .fillMaxSize()
+                    .verticalScroll(scrollState)
+                    .pointerInput(text) {
+                        detectTapGestures { pos ->
+                            val layout = textLayoutResult ?: return@detectTapGestures
+                            val offset = layout.getOffsetForPosition(pos)
+                            onCursorPositionChange(offset)
+                        }
+                    }
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            ) {
+                if (text.isEmpty()) {
+                    Text(
+                        text = context.getKeyboardString(R.string.menu_edit, locale),
+                        color = textColor.copy(alpha = 0.45f),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontSize = 15.sp,
+                        lineHeight = 21.sp
+                    )
+                }
+                Text(
+                    text = text,
+                    color = textColor,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontSize = 15.sp,
+                    lineHeight = 21.sp,
+                    onTextLayout = { textLayoutResult = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 96.dp)
+                        .drawWithContent {
+                            drawContent()
+                            if (cursorVisible) {
+                                val layout = textLayoutResult
+                                val safeOffset = cursorOffset.coerceIn(0, text.length)
+                                val rect = layout?.getCursorRect(safeOffset)
+                                if (rect != null) {
+                                    val strokeWidth = 2.dp.toPx()
+                                    val maxX = (size.width - strokeWidth / 2f).coerceAtLeast(strokeWidth / 2f)
+                                    val x = rect.left.coerceIn(strokeWidth / 2f, maxX)
+                                    drawLine(
+                                        color = cursorColor,
+                                        start = Offset(x, rect.top),
+                                        end = Offset(x, rect.bottom),
+                                        strokeWidth = strokeWidth
+                                    )
+                                }
+                            }
+                        }
+                )
+            }
         }
     }
 }

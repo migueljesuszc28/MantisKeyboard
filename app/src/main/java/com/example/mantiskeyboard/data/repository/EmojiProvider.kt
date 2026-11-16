@@ -67,8 +67,8 @@ object EmojiProvider {
     sealed class EmojiGridItem {
         data class Header(val name: String, val categoryIndex: Int) : EmojiGridItem()
         data class Emoji(
-            val code: String, 
-            val category: String, 
+            val code: String,
+            val category: String,
             val categoryIndex: Int,
             val canonical: String,
             val family: EmojiFamily
@@ -77,8 +77,11 @@ object EmojiProvider {
 
     private data class EmojiSearchEntry(
         val unicode: String,
-        val normalizedLabel: String,
-        val keywords: Set<String>,
+        val normalizedLabelEs: String,
+        val normalizedLabelEn: String,
+        val keywordsEs: Set<String>,
+        val keywordsEn: Set<String>,
+        val emoticons: Set<String>,
         val order: Int
     )
 
@@ -86,6 +89,10 @@ object EmojiProvider {
     private var skinVariantsMap: Map<String, List<String>> = emptyMap()
     @Volatile
     private var searchEntries: List<EmojiSearchEntry> = emptyList()
+    @Volatile
+    private var keywordExactIndexEs: Map<String, List<String>> = emptyMap()
+    @Volatile
+    private var keywordExactIndexEn: Map<String, List<String>> = emptyMap()
     private val skinToneRegex = "[\uD83C\uDFFB-\uD83C\uDFFF]".toRegex()
     private val diacriticRegex = Regex("\\p{InCombiningDiacriticalMarks}+")
     private val nonAlphaNumRegex = Regex("[^a-z0-9ñ\\s]")
@@ -115,7 +122,7 @@ object EmojiProvider {
     )
 
     private val countryAliases = mapOf(
-        "US" to listOf("eeuu", "usa", "estados unidos", "america"),
+        "US" to listOf("eeuu", "usa", "estados unidos", "united states", "america"),
         "ES" to listOf("espana", "españa", "spain"),
         "MX" to listOf("mexico", "méxico"),
         "AR" to listOf("argentina"),
@@ -133,7 +140,7 @@ object EmojiProvider {
         "PY" to listOf("paraguay"),
         "CR" to listOf("costa rica"),
         "PA" to listOf("panama", "panamá"),
-        "DO" to listOf("dominicana", "republica dominicana", "república dominicana"),
+        "DO" to listOf("dominicana", "republica dominicana", "república dominicana", "dominican republic"),
         "HN" to listOf("honduras"),
         "NI" to listOf("nicaragua"),
         "SV" to listOf("el salvador", "salvador"),
@@ -143,28 +150,76 @@ object EmojiProvider {
         "IT" to listOf("italia", "italy"),
         "JP" to listOf("japon", "japón", "japan"),
         "CN" to listOf("china"),
-        "GB" to listOf("inglaterra", "reino unido", "uk", "gran bretaña"),
+        "GB" to listOf("inglaterra", "england", "reino unido", "united kingdom", "uk", "gran bretaña", "great britain"),
         "RU" to listOf("rusia", "russia"),
-        "KR" to listOf("corea", "corea del sur", "korea"),
-        "KP" to listOf("corea del norte"),
+        "KR" to listOf("corea", "corea del sur", "korea", "south korea"),
+        "KP" to listOf("corea del norte", "north korea"),
         "UA" to listOf("ucrania", "ukraine"),
         "PT" to listOf("portugal"),
-        "NL" to listOf("paises bajos", "países bajos", "holanda"),
-        "BE" to listOf("belgica", "bélgica"),
-        "CH" to listOf("suiza"),
+        "NL" to listOf("paises bajos", "países bajos", "holanda", "netherlands", "holland"),
+        "BE" to listOf("belgica", "bélgica", "belgium"),
+        "CH" to listOf("suiza", "switzerland"),
         "AT" to listOf("austria"),
-        "GR" to listOf("grecia"),
-        "TR" to listOf("turquia", "turquía"),
-        "MA" to listOf("marruecos"),
-        "EG" to listOf("egipto"),
-        "ZA" to listOf("sudafrica", "sudáfrica"),
+        "GR" to listOf("grecia", "greece"),
+        "TR" to listOf("turquia", "turquía", "turkey"),
+        "MA" to listOf("marruecos", "morocco"),
+        "EG" to listOf("egipto", "egypt"),
+        "ZA" to listOf("sudafrica", "sudáfrica", "south africa"),
         "AU" to listOf("australia"),
-        "NZ" to listOf("nueva zelanda")
+        "NZ" to listOf("nueva zelanda", "new zealand"),
+        "PL" to listOf("polonia", "poland"),
+        "SE" to listOf("suecia", "sweden"),
+        "NO" to listOf("noruega", "norway"),
+        "DK" to listOf("dinamarca", "denmark"),
+        "FI" to listOf("finlandia", "finland"),
+        "IE" to listOf("irlanda", "ireland")
     )
 
-    private val stopWords = setOf(
+    private val slangKeywordsEs = mapOf(
+        "😂" to listOf("jaja", "jajaja", "risa", "gracioso", "chiste"),
+        "🤣" to listOf("jaja", "jajaja", "risa", "carcajada", "gracioso"),
+        "❤️" to listOf("amor", "te amo", "te quiero", "corazon"),
+        "😍" to listOf("amor", "enamorado", "encanta"),
+        "🔥" to listOf("fuego", "brutal", "genial", "top"),
+        "👍" to listOf("ok", "bien", "listo", "vale", "acuerdo", "perfecto"),
+        "👌" to listOf("ok", "perfecto", "genial"),
+        "😭" to listOf("llorar", "triste", "pena"),
+        "😢" to listOf("triste", "pena", "llorar"),
+        "🙏" to listOf("gracias", "por favor", "amen", "rezar"),
+        "🎉" to listOf("fiesta", "celebrar", "felicidades", "cumple"),
+        "🥳" to listOf("fiesta", "cumple", "cumpleaños", "celebrar"),
+        "💰" to listOf("dinero", "plata", "efectivo"),
+        "😴" to listOf("sueño", "dormir", "cansado"),
+        "🤔" to listOf("pensar", "duda", "hmm")
+    )
+
+    private val slangKeywordsEn = mapOf(
+        "😂" to listOf("lol", "lmao", "haha", "funny", "laugh"),
+        "🤣" to listOf("lol", "lmao", "rofl", "haha", "funny", "laugh"),
+        "❤️" to listOf("love", "heart", "ily"),
+        "😍" to listOf("love", "crush", "heart"),
+        "🔥" to listOf("fire", "lit", "hot", "awesome"),
+        "👍" to listOf("ok", "yes", "good", "nice", "thumbs", "agree"),
+        "👌" to listOf("ok", "okay", "perfect", "nice"),
+        "😭" to listOf("cry", "crying", "sad", "sob"),
+        "😢" to listOf("sad", "cry", "tear"),
+        "🙏" to listOf("thanks", "thank", "please", "pray"),
+        "🎉" to listOf("party", "congrats", "celebrate", "birthday"),
+        "🥳" to listOf("party", "birthday", "celebrate"),
+        "💰" to listOf("money", "cash", "rich"),
+        "😴" to listOf("sleep", "sleepy", "tired"),
+        "🤔" to listOf("think", "hmm", "wonder")
+    )
+
+    private val stopWordsEs = setOf(
         "de", "del", "la", "el", "los", "las", "un", "una", "unos", "unas", "con", "en", "y", "o", "para", "por", "mi", "su"
     )
+
+    private val stopWordsEn = setOf(
+        "the", "of", "and", "with", "a", "an", "in", "on", "for", "to", "at", "by", "or"
+    )
+
+    private val allStopWords = stopWordsEs + stopWordsEn
 
     fun normalizeText(text: String): String {
         if (text.isEmpty()) return ""
@@ -176,28 +231,74 @@ object EmojiProvider {
             .trim()
     }
 
+    private fun extractEmoticons(item: EmojibaseItem?): List<String> {
+        return when (val emo = item?.emoticon) {
+            is JsonEmoticon.Single -> listOf(emo.value.trim().lowercase()).filter { it.isNotEmpty() }
+            is JsonEmoticon.Multiple -> emo.values.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+            null -> emptyList()
+        }
+    }
+
+    private fun singularizeToken(token: String): List<String> {
+        if (token.length <= 3) return listOf(token)
+        val variants = mutableListOf(token)
+        if (token.endsWith("ces") && token.length > 4) {
+            variants.add(token.dropLast(3) + "z")
+        }
+        if (token.endsWith("ies") && token.length > 4) {
+            variants.add(token.dropLast(3) + "y")
+        }
+        if (token.endsWith("es") && token.length > 4) {
+            variants.add(token.dropLast(2))
+        }
+        if (token.endsWith("s") && !token.endsWith("ss")) {
+            variants.add(token.dropLast(1))
+        }
+        return variants.distinct()
+    }
+
+    private fun readAssetOrFile(context: Context, assetName: String): String? {
+        return try {
+            context.assets.open(assetName).bufferedReader().use { it.readText() }
+        } catch (_: Exception) {
+            val file = File("src/main/assets/$assetName").takeIf { it.exists() }
+                ?: File("app/src/main/assets/$assetName").takeIf { it.exists() }
+            file?.readText()
+        }
+    }
+
     @Volatile
     private var isInitializing = false
 
     fun initialize(context: Context) {
         if (categories.isNotEmpty() || isInitializing) return
-        
+
         synchronized(this) {
             if (categories.isNotEmpty() || isInitializing) return
             isInitializing = true
         }
 
         try {
-            val jsonString = try {
-                context.assets.open("emojis.json").bufferedReader().use { it.readText() }
-            } catch (_: Exception) {
-                val file = File("src/main/assets/emojis.json").takeIf { it.exists() }
-                    ?: File("app/src/main/assets/emojis.json")
-                file.readText()
-            }
             val json = Json { ignoreUnknownKeys = true }
-            val loadedEmojis = json.decodeFromString<List<EmojibaseItem>>(jsonString)
-            val tempEmojiMap = loadedEmojis.associateBy { it.unicode }
+            val jsonStringEs = readAssetOrFile(context, "emojis.json")
+                ?: throw IllegalStateException("emojis.json not found")
+            val loadedEmojis = json.decodeFromString<List<EmojibaseItem>>(jsonStringEs)
+
+            val loadedEmojisEn = readAssetOrFile(context, "emojis_en.json")?.let { enStr ->
+                try {
+                    json.decodeFromString<List<EmojibaseItem>>(enStr)
+                } catch (e: Exception) {
+                    Log.w("EmojiProvider", "Error parsing emojis_en.json: ${e.message}")
+                    emptyList()
+                }
+            } ?: emptyList()
+
+            val enEmojiMap = HashMap<String, EmojibaseItem>(loadedEmojisEn.size)
+            for (enItem in loadedEmojisEn) {
+                enEmojiMap[enItem.unicode] = enItem
+                enItem.skins?.forEach { skin -> enEmojiMap[skin.unicode] = skin }
+            }
+
             skinVariantsMap = loadedEmojis.mapNotNull { item ->
                 val skins = item.skins?.map { it.unicode }?.takeIf { it.isNotEmpty() }
                 if (skins != null) item.unicode to skins else null
@@ -206,14 +307,14 @@ object EmojiProvider {
             // FASE 1: Identificación estricta de variaciones (Skins)
             val variationUnicodes = mutableSetOf<String>()
             loadedEmojis.forEach { item ->
-                item.skins?.forEach { skin -> 
+                item.skins?.forEach { skin ->
                     variationUnicodes.add(skin.unicode)
                 }
             }
 
             // FASE 2: Agrupación por Concepto (Familias)
             val baseEmojis = loadedEmojis.filter { !variationUnicodes.contains(it.unicode) }
-            
+
             val familiesMap = baseEmojis.groupBy { item ->
                 val hex = item.hexcode ?: ""
                 val isSocialGroup = item.subgroup in listOf(15, 16, 17)
@@ -224,15 +325,16 @@ object EmojiProvider {
                 } else {
                     val isProfession = hex.contains("200D") && (hex.startsWith("1F468") || hex.startsWith("1F469") || hex.startsWith("1F9D1"))
                     val conceptHex = hex.replace("-FE0F", "")
-                                       .replace(genderSuffixRegex, "")
-                                       .replace(personPrefixRegex, "")
-                    
+                        .replace(genderSuffixRegex, "")
+                        .replace(personPrefixRegex, "")
+
                     if (isProfession) "profession_$conceptHex" else "family_$conceptHex"
                 }
             }
 
             emojiToFamily.clear()
             val rootsToInclude = mutableSetOf<String>()
+            val rootToMembers = HashMap<String, List<EmojibaseItem>>(familiesMap.size)
 
             familiesMap.forEach { (_, members) ->
                 var neutral: String? = null
@@ -250,24 +352,23 @@ object EmojiProvider {
 
                 val root = neutral ?: male ?: female ?: members.first().unicode
                 rootsToInclude.add(root)
+                rootToMembers[root] = members
 
                 val allVars = members.flatMap { m ->
                     listOf(m.unicode) + (m.skins?.map { it.unicode } ?: emptyList())
                 }.distinct()
 
                 val family = EmojiFamily(neutral, male, female, allVars)
-                
+
                 members.forEach { m ->
                     emojiToFamily[m.unicode] = family
                     m.skins?.forEach { skin -> emojiToFamily[skin.unicode] = family }
                 }
             }
 
-            // FASE 3: Construcción de Categorías e Índice de Búsqueda
+            // FASE 3: Construcción de Categorías
             val categoryList = mutableListOf<EmojiCategory>()
             categoryList.add(EmojiCategory("Recientes", "🕒", emptyList()))
-
-            val newSearchEntries = mutableListOf<EmojiSearchEntry>()
 
             groupNames.forEach { (groupId, name) ->
                 val emojisInGroup = loadedEmojis.filter { it.group == groupId }
@@ -280,52 +381,141 @@ object EmojiProvider {
                     categoryList.add(EmojiCategory(name, categoryIcons[name] ?: "❓", filteredUnicodes))
                 }
             }
-            
-            // FASE 4: Índice de Búsqueda Avanzado
-            val targetUnicodes = (rootsToInclude + loadedEmojis.map { it.unicode }).distinct()
-            
-            targetUnicodes.forEach { unicode ->
-                val item = tempEmojiMap[unicode] ?: return@forEach
-                val normLabel = normalizeText(item.label)
-                val keywords = mutableSetOf<String>()
 
-                normLabel.split(" ").filter { it.isNotEmpty() }.forEach { keywords.add(it) }
+            // FASE 4: Índice de Búsqueda Bilingüe (ES + EN + Emoticonos) por concepto/raíz
+            val newSearchEntries = ArrayList<EmojiSearchEntry>(rootsToInclude.size)
 
-                item.tags?.forEach { tag ->
-                    val normTag = normalizeText(tag)
-                    normTag.split(" ").filter { it.isNotEmpty() }.forEach { keywords.add(it) }
+            rootToMembers.forEach { (rootUnicode, members) ->
+                val primaryEs = members.firstOrNull { it.unicode == rootUnicode } ?: members.first()
+                val primaryEn = enEmojiMap[rootUnicode] ?: members.firstNotNullOfOrNull { enEmojiMap[it.unicode] }
 
-                    val upperTag = tag.uppercase()
-                    countryAliases[upperTag]?.forEach { alias ->
-                        val normAlias = normalizeText(alias)
-                        normAlias.split(" ").filter { it.isNotEmpty() }.forEach { keywords.add(it) }
+                val normLabelEs = normalizeText(primaryEs.label)
+                val normLabelEn = normalizeText(primaryEn?.label ?: "")
+
+                val keywordsEs = mutableSetOf<String>()
+                val keywordsEn = mutableSetOf<String>()
+                val emoticons = mutableSetOf<String>()
+
+                for (member in members) {
+                    val mLabelEs = normalizeText(member.label)
+                    mLabelEs.split(" ").filter { it.isNotEmpty() }.forEach { keywordsEs.add(it) }
+
+                    member.tags?.forEach { tag ->
+                        val normTag = normalizeText(tag)
+                        normTag.split(" ").filter { it.isNotEmpty() }.forEach { keywordsEs.add(it) }
+
+                        val upperTag = tag.uppercase()
+                        countryAliases[upperTag]?.forEach { alias ->
+                            val normAlias = normalizeText(alias)
+                            normAlias.split(" ").filter { it.isNotEmpty() }.forEach {
+                                keywordsEs.add(it)
+                                keywordsEn.add(it)
+                            }
+                        }
+                    }
+
+                    if (mLabelEs.startsWith("bandera")) {
+                        keywordsEs.add("bandera")
+                        keywordsEs.add("banderas")
+                        keywordsEs.add("pais")
+                        keywordsEs.add("paises")
+                        val countryPart = mLabelEs.removePrefix("bandera").trim()
+                        if (countryPart.isNotEmpty()) {
+                            countryPart.split(" ").filter { it.isNotEmpty() }.forEach { keywordsEs.add(it) }
+                        }
+                    }
+
+                    emoticons.addAll(extractEmoticons(member))
+
+                    val enMember = enEmojiMap[member.unicode]
+                    if (enMember != null) {
+                        val mLabelEn = normalizeText(enMember.label)
+                        mLabelEn.split(" ").filter { it.isNotEmpty() }.forEach { keywordsEn.add(it) }
+
+                        enMember.tags?.forEach { tag ->
+                            val normTag = normalizeText(tag)
+                            normTag.split(" ").filter { it.isNotEmpty() }.forEach { keywordsEn.add(it) }
+                        }
+
+                        if (mLabelEn.startsWith("flag")) {
+                            keywordsEn.add("flag")
+                            keywordsEn.add("flags")
+                            keywordsEn.add("country")
+                            keywordsEn.add("countries")
+                            val countryPart = mLabelEn.removePrefix("flag").trim()
+                            if (countryPart.isNotEmpty()) {
+                                countryPart.split(" ").filter { it.isNotEmpty() }.forEach { keywordsEn.add(it) }
+                            }
+                        }
+
+                        emoticons.addAll(extractEmoticons(enMember))
                     }
                 }
 
-                if (normLabel.startsWith("bandera")) {
-                    keywords.add("bandera")
-                    keywords.add("banderas")
-                    keywords.add("pais")
-                    keywords.add("paises")
-                    val countryPart = normLabel.removePrefix("bandera").trim()
-                    if (countryPart.isNotEmpty()) {
-                        countryPart.split(" ").filter { it.isNotEmpty() }.forEach { keywords.add(it) }
-                    }
+                slangKeywordsEs[rootUnicode]?.forEach { slang ->
+                    val words = normalizeText(slang).split(" ").filter { it.isNotEmpty() }
+                    if (words.size == 1) keywordsEs.add(words[0])
+                    else words.filter { !stopWordsEs.contains(it) }.forEach { keywordsEs.add(it) }
+                }
+                slangKeywordsEn[rootUnicode]?.forEach { slang ->
+                    val words = normalizeText(slang).split(" ").filter { it.isNotEmpty() }
+                    if (words.size == 1) keywordsEn.add(words[0])
+                    else words.filter { !stopWordsEn.contains(it) }.forEach { keywordsEn.add(it) }
                 }
 
                 newSearchEntries.add(
                     EmojiSearchEntry(
-                        unicode = unicode,
-                        normalizedLabel = normLabel,
-                        keywords = keywords,
-                        order = item.order ?: 9999
+                        unicode = rootUnicode,
+                        normalizedLabelEs = normLabelEs,
+                        normalizedLabelEn = normLabelEn,
+                        keywordsEs = keywordsEs,
+                        keywordsEn = keywordsEn,
+                        emoticons = emoticons,
+                        order = primaryEs.order ?: 9999
                     )
                 )
             }
 
+            val rawIndexEs = mutableMapOf<String, MutableList<EmojiSearchEntry>>()
+            val rawIndexEn = mutableMapOf<String, MutableList<EmojiSearchEntry>>()
+            for (entry in newSearchEntries) {
+                for (kw in entry.keywordsEs) {
+                    if (kw.length >= 2) {
+                        rawIndexEs.getOrPut(kw) { mutableListOf() }.add(entry)
+                    }
+                }
+                for (kw in entry.keywordsEn) {
+                    if (kw.length >= 2) {
+                        rawIndexEn.getOrPut(kw) { mutableListOf() }.add(entry)
+                    }
+                }
+            }
+            keywordExactIndexEs = rawIndexEs.mapValues { (kw, list) ->
+                list.sortedWith(
+                    compareBy<EmojiSearchEntry> {
+                        when {
+                            it.normalizedLabelEs == kw -> 0
+                            it.normalizedLabelEs.split(" ").contains(kw) -> 1
+                            else -> 2
+                        }
+                    }.thenBy { it.order }
+                ).map { it.unicode }.distinct()
+            }
+            keywordExactIndexEn = rawIndexEn.mapValues { (kw, list) ->
+                list.sortedWith(
+                    compareBy<EmojiSearchEntry> {
+                        when {
+                            it.normalizedLabelEn == kw -> 0
+                            it.normalizedLabelEn.split(" ").contains(kw) -> 1
+                            else -> 2
+                        }
+                    }.thenBy { it.order }
+                ).map { it.unicode }.distinct()
+            }
+
             searchEntries = newSearchEntries
             categories = categoryList
-            
+
             // Pre-calcular lista plana para el grid
             val flatItems = mutableListOf<EmojiGridItem>()
             categoryList.forEachIndexed { index, category ->
@@ -334,12 +524,11 @@ object EmojiProvider {
                     category.emojis.forEach { code ->
                         val canonical = getCanonicalEmoji(code)
                         val family = getEmojiFamily(canonical)
-                        flatItems.add(EmojiGridItem.Emoji(code, category.name, index, canonical, family)) 
+                        flatItems.add(EmojiGridItem.Emoji(code, category.name, index, canonical, family))
                     }
                 }
             }
             flatGridItems = flatItems
-            
         } catch (e: Exception) {
             Log.e("EmojiProvider", "Error cargando emojis: ${e.message}", e)
             categories = listOf(EmojiCategory("Recientes", "🕒", emptyList()))
@@ -368,7 +557,7 @@ object EmojiProvider {
     fun getEmojiVariationGrid(emoji: String): List<List<String>> {
         val family = getEmojiFamily(emoji)
         val roots = listOfNotNull(family.neutral, family.male, family.female).distinct()
-        
+
         val grid = roots.map { root ->
             skinToneModifiers.map { modifier ->
                 applySkinTone(root, modifier)
@@ -376,7 +565,7 @@ object EmojiProvider {
         }.filter { it.isNotEmpty() }
 
         if (grid.size == 1 && grid[0].size == 1) return emptyList()
-        
+
         return grid
     }
 
@@ -416,63 +605,135 @@ object EmojiProvider {
         return emoji
     }
 
-    fun searchEmojis(query: String): List<String> {
+    fun searchContextualEmojis(
+        query: String,
+        locale: String = "es",
+        limit: Int = 2
+    ): List<String> {
         val normQuery = normalizeText(query)
-        if (normQuery.isEmpty()) return emptyList()
+        if (normQuery.length < 2) return emptyList()
+        val index = if (locale.startsWith("en", ignoreCase = true)) keywordExactIndexEn else keywordExactIndexEs
+        for (variant in singularizeToken(normQuery)) {
+            if (variant.length < 2) continue
+            val exactHits = index[variant]
+            if (!exactHits.isNullOrEmpty()) {
+                return if (exactHits.size <= limit) exactHits else exactHits.take(limit)
+            }
+        }
+        return emptyList()
+    }
 
+    private fun bestKeywordScore(
+        keywords: Set<String>,
+        tokenVariants: List<String>,
+        exactScore: Int,
+        prefixScore: Int,
+        containsScore: Int
+    ): Int {
+        var best = 0
+        for (kw in keywords) {
+            for (variant in tokenVariants) {
+                val candidate = when {
+                    kw == variant -> exactScore
+                    kw.startsWith(variant) -> prefixScore
+                    kw.contains(variant) -> containsScore
+                    else -> 0
+                }
+                if (candidate > best) {
+                    best = candidate
+                    if (best == exactScore) return best
+                }
+            }
+        }
+        return best
+    }
+
+    fun searchEmojis(query: String, locale: String = "es"): List<String> {
+        val trimmedRaw = query.trim().lowercase()
+        if (trimmedRaw.isEmpty()) return emptyList()
+
+        val normQuery = normalizeText(query)
         val allTokens = normQuery.split(" ").filter { it.isNotEmpty() }
-        if (allTokens.isEmpty()) return emptyList()
-
         val tokens = if (allTokens.size > 1) {
-            val filtered = allTokens.filter { !stopWords.contains(it) }
+            val filtered = allTokens.filter { !allStopWords.contains(it) }
             if (filtered.isNotEmpty()) filtered else allTokens
         } else {
             allTokens
         }
 
-        data class ScoredEmoji(val unicode: String, val score: Int, val order: Int)
+        val preferEnglish = locale.startsWith("en", ignoreCase = true)
+        val tokenVariantsList = tokens.map { singularizeToken(it) }
 
+        data class ScoredEmoji(val unicode: String, val score: Int, val order: Int)
         val scoredResults = mutableListOf<ScoredEmoji>()
 
         for (entry in searchEntries) {
             var score = 0
 
-            if (entry.normalizedLabel == normQuery) {
-                score += 300
-            } else if (entry.normalizedLabel.startsWith(normQuery)) {
-                score += 200
-            } else if (entry.normalizedLabel.contains(normQuery)) {
-                score += 120
+            // 1. Coincidencia directa con emoticonos ASCII (p. ej. ":)", "<3", ":D")
+            if (entry.emoticons.isNotEmpty() && trimmedRaw.length >= 2) {
+                var bestEmoScore = 0
+                for (emo in entry.emoticons) {
+                    val s = when {
+                        emo == trimmedRaw -> 320
+                        emo.startsWith(trimmedRaw) -> 180
+                        else -> 0
+                    }
+                    if (s > bestEmoScore) bestEmoScore = s
+                }
+                score += bestEmoScore
             }
 
-            var matchedTokenCount = 0
+            if (normQuery.isNotEmpty()) {
+                val primaryLabel = if (preferEnglish) entry.normalizedLabelEn else entry.normalizedLabelEs
+                val secondaryLabel = if (preferEnglish) entry.normalizedLabelEs else entry.normalizedLabelEn
 
-            for (token in tokens) {
-                var tokenMatched = false
-
-                for (kw in entry.keywords) {
-                    if (kw == token) {
-                        score += 80
-                        tokenMatched = true
-                        break
-                    } else if (kw.startsWith(token)) {
-                        score += 50
-                        tokenMatched = true
-                        break
-                    } else if (kw.contains(token)) {
-                        score += 25
-                        tokenMatched = true
-                        break
+                if (primaryLabel.isNotEmpty()) {
+                    score += when {
+                        primaryLabel == normQuery -> 320
+                        primaryLabel.startsWith(normQuery) -> 210
+                        primaryLabel.contains(normQuery) -> 130
+                        else -> 0
+                    }
+                }
+                if (secondaryLabel.isNotEmpty()) {
+                    score += when {
+                        secondaryLabel == normQuery -> 260
+                        secondaryLabel.startsWith(normQuery) -> 170
+                        secondaryLabel.contains(normQuery) -> 100
+                        else -> 0
                     }
                 }
 
-                if (tokenMatched) {
-                    matchedTokenCount++
-                }
-            }
+                val primaryKeywords = if (preferEnglish) entry.keywordsEn else entry.keywordsEs
+                val secondaryKeywords = if (preferEnglish) entry.keywordsEs else entry.keywordsEn
 
-            if (matchedTokenCount == tokens.size) {
-                score += 100
+                var matchedTokenCount = 0
+                for (variants in tokenVariantsList) {
+                    val primaryScore = bestKeywordScore(
+                        keywords = primaryKeywords,
+                        tokenVariants = variants,
+                        exactScore = 90,
+                        prefixScore = 55,
+                        containsScore = 25
+                    )
+                    val secondaryScore = bestKeywordScore(
+                        keywords = secondaryKeywords,
+                        tokenVariants = variants,
+                        exactScore = 70,
+                        prefixScore = 42,
+                        containsScore = 18
+                    )
+                    val tokenScore = maxOf(primaryScore, secondaryScore)
+                    if (tokenScore > 0) {
+                        score += tokenScore
+                        matchedTokenCount++
+                    }
+                }
+
+                if (tokenVariantsList.isNotEmpty() && matchedTokenCount == tokenVariantsList.size) {
+                    score += 100
+                }
             }
 
             if (score > 0) {

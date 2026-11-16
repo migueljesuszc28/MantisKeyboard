@@ -46,12 +46,16 @@ class KeyboardLayoutEngine {
         val gapRight: Boolean = true,
         val isHalfLeft: Boolean = false,
         val isHalfRight: Boolean = false,
-        var keyScale: Float = 0.92f,
-        val isRectangular: Boolean = false
+        var keyScale: Float = 0.90f,
+        val isRectangular: Boolean = false,
+        val cornerRounding: Float = 0.28f,
+        val cornerFactor: Float = 1.0f
     ) {
         val path: Path = Path()
         val strokePath: Path = Path()
         var currentScale = 1.0f
+        var scaleVelocity = 0.0f
+        var targetScale = 1.0f
         var isPressed = false
 
         init {
@@ -66,9 +70,10 @@ class KeyboardLayoutEngine {
             path.reset()
             strokePath.reset()
             if (isRectangular) {
+                val factor = cornerFactor.coerceIn(0f, 1f)
                 val rxCorner = when (type) {
-                    KeyType.SHIFT, KeyType.DELETE -> min(rx, ry) * 0.90f
-                    else -> min(rx, ry) * 0.55f
+                    KeyType.TOGGLE, KeyType.ENTER -> min(rx, ry) * (0.60f * factor)
+                    else -> min(rx, ry) * factor
                 }
 
                 tempRectF.set(cx - rx, cy - ry, cx + rx, cy + ry)
@@ -81,7 +86,7 @@ class KeyboardLayoutEngine {
             val r = rx * s32
             val rFull = if (keyScale > 0) (rx / keyScale) * s32 else r
 
-            val rounding = 0.28f
+            val rounding = cornerRounding.coerceIn(0f, 0.50f)
             val overlap = 0.4f // Solapamiento para evitar líneas de anti-aliasing
             fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
 
@@ -93,43 +98,56 @@ class KeyboardLayoutEngine {
                 val p2x = if (gapRight) cx + r else cx + rFull + overlap; val p2y = cy + h / 2f
                 val p3x = cx; val p3y = cy + h
 
-                val startX = edgeX; val startY = cy - h + (h * rounding)
-                path.moveTo(startX, startY)
-                strokePath.moveTo(startX, startY)
-
-                path.quadTo(edgeX, cy - h, lerp(edgeX, p1x, rounding), lerp(cy - h, p1y, rounding))
-                strokePath.quadTo(edgeX, cy - h, lerp(edgeX, p1x, rounding), lerp(cy - h, p1y, rounding))
-
-                path.lineTo(lerp(p1x, p0x, rounding), lerp(p1y, p0y, rounding))
-                strokePath.lineTo(lerp(p1x, p0x, rounding), lerp(p1y, p0y, rounding))
-
-                if (gapRight) {
-                    path.quadTo(p1x, p1y, lerp(p1x, p2x, rounding), lerp(p1y, p2y, rounding))
-                    strokePath.quadTo(p1x, p1y, lerp(p1x, p2x, rounding), lerp(p1y, p2y, rounding))
+                if (rounding <= 0.001f) {
+                    path.moveTo(edgeX, cy - h)
+                    strokePath.moveTo(edgeX, cy - h)
+                    path.lineTo(p1x, p1y)
+                    strokePath.lineTo(p1x, p1y)
+                    path.lineTo(p2x, p2y)
+                    if (gapRight) strokePath.lineTo(p2x, p2y) else strokePath.moveTo(p2x, p2y)
+                    path.lineTo(edgeX, cy + h)
+                    strokePath.lineTo(edgeX, cy + h)
+                    path.lineTo(edgeX, cy - h)
+                    strokePath.lineTo(edgeX, cy - h)
                 } else {
-                    path.lineTo(p1x, p1y); path.lineTo(lerp(p1x, p2x, rounding), lerp(p1y, p2y, rounding))
-                    strokePath.lineTo(p1x, p1y); strokePath.moveTo(p2x, p2y)
+                    val startX = edgeX; val startY = cy - h + (h * rounding)
+                    path.moveTo(startX, startY)
+                    strokePath.moveTo(startX, startY)
+
+                    path.quadTo(edgeX, cy - h, lerp(edgeX, p1x, rounding), lerp(cy - h, p1y, rounding))
+                    strokePath.quadTo(edgeX, cy - h, lerp(edgeX, p1x, rounding), lerp(cy - h, p1y, rounding))
+
+                    path.lineTo(lerp(p1x, p0x, rounding), lerp(p1y, p0y, rounding))
+                    strokePath.lineTo(lerp(p1x, p0x, rounding), lerp(p1y, p0y, rounding))
+
+                    if (gapRight) {
+                        path.quadTo(p1x, p1y, lerp(p1x, p2x, rounding), lerp(p1y, p2y, rounding))
+                        strokePath.quadTo(p1x, p1y, lerp(p1x, p2x, rounding), lerp(p1y, p2y, rounding))
+                    } else {
+                        path.lineTo(p1x, p1y); path.lineTo(lerp(p1x, p2x, rounding), lerp(p1y, p2y, rounding))
+                        strokePath.lineTo(p1x, p1y); strokePath.moveTo(p2x, p2y)
+                    }
+
+                    path.lineTo(lerp(p2x, p1x, rounding), lerp(p2y, p1y, rounding))
+                    if (gapRight) strokePath.lineTo(lerp(p2x, p1x, rounding), lerp(p2y, p1y, rounding))
+
+                    if (gapRight) {
+                        path.quadTo(p2x, p2y, lerp(p2x, p3x, rounding), lerp(p2y, p3y, rounding))
+                        strokePath.quadTo(p2x, p2y, lerp(p2x, p3x, rounding), lerp(p2y, p3y, rounding))
+                    } else {
+                        path.lineTo(p2x, p2y); path.lineTo(lerp(p2x, p3x, rounding), lerp(p2y, p3y, rounding))
+                        strokePath.lineTo(p2x, p2y)
+                    }
+
+                    path.lineTo(lerp(p3x, p2x, rounding), lerp(p3y, p2y, rounding))
+                    strokePath.lineTo(lerp(p3x, p2x, rounding), lerp(p3y, p2y, rounding))
+
+                    path.quadTo(edgeX, cy + h, edgeX, cy + h - (h * rounding))
+                    strokePath.quadTo(edgeX, cy + h, edgeX, cy + h - (h * rounding))
+
+                    path.lineTo(edgeX, cy - h + (h * rounding))
+                    strokePath.lineTo(edgeX, cy - h + (h * rounding))
                 }
-
-                path.lineTo(lerp(p2x, p1x, rounding), lerp(p2y, p1y, rounding))
-                if (gapRight) strokePath.lineTo(lerp(p2x, p1x, rounding), lerp(p2y, p1y, rounding))
-
-                if (gapRight) {
-                    path.quadTo(p2x, p2y, lerp(p2x, p3x, rounding), lerp(p2y, p3y, rounding))
-                    strokePath.quadTo(p2x, p2y, lerp(p2x, p3x, rounding), lerp(p2y, p3y, rounding))
-                } else {
-                    path.lineTo(p2x, p2y); path.lineTo(lerp(p2x, p3x, rounding), lerp(p2y, p3y, rounding))
-                    strokePath.lineTo(p2x, p2y)
-                }
-
-                path.lineTo(lerp(p3x, p2x, rounding), lerp(p3y, p2y, rounding))
-                strokePath.lineTo(lerp(p3x, p2x, rounding), lerp(p3y, p2y, rounding))
-
-                path.quadTo(edgeX, cy + h, edgeX, cy + h - (h * rounding))
-                strokePath.quadTo(edgeX, cy + h, edgeX, cy + h - (h * rounding))
-
-                path.lineTo(edgeX, cy - h + (h * rounding))
-                strokePath.lineTo(edgeX, cy - h + (h * rounding))
 
             } else if (isHalfRight) {
                 val margin = rFull - r
@@ -139,43 +157,56 @@ class KeyboardLayoutEngine {
                 val p5x = if (gapLeft) cx - r else cx - rFull - overlap; val p5y = cy - h / 2f
                 val p0x = cx; val p0y = cy - h
 
-                val startX = edgeX; val startY = cy + h - (h * rounding)
-                path.moveTo(startX, startY)
-                strokePath.moveTo(startX, startY)
-
-                path.quadTo(edgeX, cy + h, lerp(edgeX, p4x, rounding), lerp(cy + h, p4y, rounding))
-                strokePath.quadTo(edgeX, cy + h, lerp(edgeX, p4x, rounding), lerp(cy + h, p4y, rounding))
-
-                path.lineTo(lerp(p4x, p3x, rounding), lerp(p4y, p3y, rounding))
-                strokePath.lineTo(lerp(p4x, p3x, rounding), lerp(p4y, p3y, rounding))
-
-                if (gapLeft) {
-                    path.quadTo(p4x, p4y, lerp(p4x, p5x, rounding), lerp(p4y, p5y, rounding))
-                    strokePath.quadTo(p4x, p4y, lerp(p4x, p5x, rounding), lerp(p4y, p5y, rounding))
+                if (rounding <= 0.001f) {
+                    path.moveTo(edgeX, cy + h)
+                    strokePath.moveTo(edgeX, cy + h)
+                    path.lineTo(p4x, p4y)
+                    strokePath.lineTo(p4x, p4y)
+                    path.lineTo(p5x, p5y)
+                    if (gapLeft) strokePath.lineTo(p5x, p5y) else strokePath.moveTo(p5x, p5y)
+                    path.lineTo(edgeX, cy - h)
+                    strokePath.lineTo(edgeX, cy - h)
+                    path.lineTo(edgeX, cy + h)
+                    strokePath.lineTo(edgeX, cy + h)
                 } else {
-                    path.lineTo(p4x, p4y); path.lineTo(lerp(p4x, p5x, rounding), lerp(p4y, p5y, rounding))
-                    strokePath.lineTo(p4x, p4y); strokePath.moveTo(p5x, p5y)
+                    val startX = edgeX; val startY = cy + h - (h * rounding)
+                    path.moveTo(startX, startY)
+                    strokePath.moveTo(startX, startY)
+
+                    path.quadTo(edgeX, cy + h, lerp(edgeX, p4x, rounding), lerp(cy + h, p4y, rounding))
+                    strokePath.quadTo(edgeX, cy + h, lerp(edgeX, p4x, rounding), lerp(cy + h, p4y, rounding))
+
+                    path.lineTo(lerp(p4x, p3x, rounding), lerp(p4y, p3y, rounding))
+                    strokePath.lineTo(lerp(p4x, p3x, rounding), lerp(p4y, p3y, rounding))
+
+                    if (gapLeft) {
+                        path.quadTo(p4x, p4y, lerp(p4x, p5x, rounding), lerp(p4y, p5y, rounding))
+                        strokePath.quadTo(p4x, p4y, lerp(p4x, p5x, rounding), lerp(p4y, p5y, rounding))
+                    } else {
+                        path.lineTo(p4x, p4y); path.lineTo(lerp(p4x, p5x, rounding), lerp(p4y, p5y, rounding))
+                        strokePath.lineTo(p4x, p4y); strokePath.moveTo(p5x, p5y)
+                    }
+
+                    path.lineTo(lerp(p5x, p4x, rounding), lerp(p5y, p4y, rounding))
+                    if (gapLeft) strokePath.lineTo(lerp(p5x, p4x, rounding), lerp(p5y, p4y, rounding))
+
+                    if (gapLeft) {
+                        path.quadTo(p5x, p5y, lerp(p5x, p0x, rounding), lerp(p5y, p0y, rounding))
+                        strokePath.quadTo(p5x, p5y, lerp(p5x, p0x, rounding), lerp(p5y, p0y, rounding))
+                    } else {
+                        path.lineTo(p5x, p5y); path.lineTo(lerp(p5x, p0x, rounding), lerp(p5y, p0y, rounding))
+                        strokePath.lineTo(p5x, p5y)
+                    }
+
+                    path.lineTo(lerp(p0x, p5x, rounding), lerp(p0y, p5y, rounding))
+                    strokePath.lineTo(lerp(p0x, p5x, rounding), lerp(p0y, p5y, rounding))
+
+                    path.quadTo(edgeX, cy - h, edgeX, cy - h + (h * rounding))
+                    strokePath.quadTo(edgeX, cy - h, edgeX, cy - h + (h * rounding))
+
+                    path.lineTo(edgeX, cy + h - (h * rounding))
+                    strokePath.lineTo(edgeX, cy + h - (h * rounding))
                 }
-
-                path.lineTo(lerp(p5x, p4x, rounding), lerp(p5y, p4y, rounding))
-                if (gapLeft) strokePath.lineTo(lerp(p5x, p4x, rounding), lerp(p5y, p4y, rounding))
-
-                if (gapLeft) {
-                    path.quadTo(p5x, p5y, lerp(p5x, p0x, rounding), lerp(p5y, p0y, rounding))
-                    strokePath.quadTo(p5x, p5y, lerp(p5x, p0x, rounding), lerp(p5y, p0y, rounding))
-                } else {
-                    path.lineTo(p5x, p5y); path.lineTo(lerp(p5x, p0x, rounding), lerp(p5y, p0y, rounding))
-                    strokePath.lineTo(p5x, p5y)
-                }
-
-                path.lineTo(lerp(p0x, p5x, rounding), lerp(p0y, p5y, rounding))
-                strokePath.lineTo(lerp(p0x, p5x, rounding), lerp(p0y, p5y, rounding))
-
-                path.quadTo(edgeX, cy - h, edgeX, cy - h + (h * rounding))
-                strokePath.quadTo(edgeX, cy - h, edgeX, cy - h + (h * rounding))
-
-                path.lineTo(edgeX, cy + h - (h * rounding))
-                strokePath.lineTo(edgeX, cy + h - (h * rounding))
 
             } else {
                 val px = FloatArray(6)
@@ -187,44 +218,63 @@ class KeyboardLayoutEngine {
                 px[4] = if (gapLeft) cx - r else cx - rFull - overlap; py[4] = cy + h / 2f
                 px[5] = if (gapLeft) cx - r else cx - rFull - overlap; py[5] = cy - h / 2f
 
-                val startX = lerp(px[0], px[5], rounding)
-                val startY = lerp(py[0], py[5], rounding)
-                path.moveTo(startX, startY)
-                strokePath.moveTo(startX, startY)
-
-                for (i in 0..5) {
-                    val next = (i + 1) % 6
-                    val useRound = when (i) {
-                        1, 2 -> gapRight
-                        4, 5 -> gapLeft
-                        else -> true
-                    }
-
-                    if (useRound) {
-                        path.quadTo(px[i], py[i], lerp(px[i], px[next], rounding), lerp(py[i], py[next], rounding))
-                        strokePath.quadTo(px[i], py[i], lerp(px[i], px[next], rounding), lerp(py[i], py[next], rounding))
-                    } else {
-                        path.lineTo(px[i], py[i])
-                        path.lineTo(lerp(px[i], px[next], rounding), lerp(py[i], py[next], rounding))
-                        strokePath.lineTo(px[i], py[i])
-                    }
-
-                    val isSharedEdge = when (i) {
-                        1 -> !gapRight
-                        4 -> !gapLeft
-                        else -> false
-                    }
-
-                    if (isSharedEdge) {
-                        path.lineTo(lerp(px[next], px[i], rounding), lerp(py[next], py[i], rounding))
-                        strokePath.moveTo(px[next], py[next])
-                    } else {
-                        if (i < 5) {
-                            path.lineTo(lerp(px[next], px[i], rounding), lerp(py[next], py[i], rounding))
-                            strokePath.lineTo(lerp(px[next], px[i], rounding), lerp(py[next], py[i], rounding))
+                if (rounding <= 0.001f) {
+                    path.moveTo(px[0], py[0])
+                    strokePath.moveTo(px[0], py[0])
+                    for (i in 0..5) {
+                        val next = (i + 1) % 6
+                        path.lineTo(px[next], py[next])
+                        val isSharedEdge = when (i) {
+                            1 -> !gapRight
+                            4 -> !gapLeft
+                            else -> false
+                        }
+                        if (isSharedEdge) {
+                            strokePath.moveTo(px[next], py[next])
                         } else {
-                            path.lineTo(startX, startY)
-                            strokePath.lineTo(startX, startY)
+                            strokePath.lineTo(px[next], py[next])
+                        }
+                    }
+                } else {
+                    val startX = lerp(px[0], px[5], rounding)
+                    val startY = lerp(py[0], py[5], rounding)
+                    path.moveTo(startX, startY)
+                    strokePath.moveTo(startX, startY)
+
+                    for (i in 0..5) {
+                        val next = (i + 1) % 6
+                        val useRound = when (i) {
+                            1, 2 -> gapRight
+                            4, 5 -> gapLeft
+                            else -> true
+                        }
+
+                        if (useRound) {
+                            path.quadTo(px[i], py[i], lerp(px[i], px[next], rounding), lerp(py[i], py[next], rounding))
+                            strokePath.quadTo(px[i], py[i], lerp(px[i], px[next], rounding), lerp(py[i], py[next], rounding))
+                        } else {
+                            path.lineTo(px[i], py[i])
+                            path.lineTo(lerp(px[i], px[next], rounding), lerp(py[i], py[next], rounding))
+                            strokePath.lineTo(px[i], py[i])
+                        }
+
+                        val isSharedEdge = when (i) {
+                            1 -> !gapRight
+                            4 -> !gapLeft
+                            else -> false
+                        }
+
+                        if (isSharedEdge) {
+                            path.lineTo(lerp(px[next], px[i], rounding), lerp(py[next], py[i], rounding))
+                            strokePath.moveTo(px[next], py[next])
+                        } else {
+                            if (i < 5) {
+                                path.lineTo(lerp(px[next], px[i], rounding), lerp(py[next], py[i], rounding))
+                                strokePath.lineTo(lerp(px[next], px[i], rounding), lerp(py[next], py[i], rounding))
+                            } else {
+                                path.lineTo(startX, startY)
+                                strokePath.lineTo(startX, startY)
+                            }
                         }
                     }
                 }
@@ -257,7 +307,18 @@ class KeyboardLayoutEngine {
         private fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
     }
 
-    var keyScale: Float = 0.92f
+    var hexKeyScale: Float = 0.90f
+    var qwertyKeyScale: Float = 0.90f
+    var hexCornerRounding: Float = 0.28f
+    var qwertyCornerFactor: Float = 1.0f
+
+    var keyScale: Float
+        get() = if (layoutType == "qwerty") qwertyKeyScale else hexKeyScale
+        set(value) {
+            hexKeyScale = value
+            qwertyKeyScale = value
+        }
+
     var heightFactor: Float = 1.0f
     var language: String = "es"
     var layoutType: String = "default"
@@ -291,13 +352,13 @@ class KeyboardLayoutEngine {
     /** Altura total del teclado hexagonal (4 filas completas). */
     fun getHexTotalHeight(vw: Float): Float {
         if (vw <= 0) return 0f
-        return hexGridHeight(getHexR(vw), 4f, keyScale)
+        return hexGridHeight(getHexR(vw), 4f, hexKeyScale)
     }
 
     /** Altura total del teclado hexagonal en modo numérico puro (3 filas completas). */
     fun getNumericTotalHeight(vw: Float): Float {
         if (vw <= 0) return 0f
-        return hexGridHeight(getNumericR(vw), 3f, keyScale)
+        return hexGridHeight(getNumericR(vw), 3f, hexKeyScale)
     }
 
     /** Altura base del teclado QWERTY estándar de 4 filas. */
@@ -336,7 +397,7 @@ class KeyboardLayoutEngine {
 
     private fun qwertyRowMetrics(vw: Float): QwertyRowMetrics {
         val rowHeight = getQwertyBaseHeight(vw) / 4.0f
-        return QwertyRowMetrics(rowHeight, (rowHeight / 2.0f) * QWERTY_KEY_FILL * keyScale)
+        return QwertyRowMetrics(rowHeight, (rowHeight / 2.0f) * QWERTY_KEY_FILL * qwertyKeyScale)
     }
 
     fun getNumericR(vw: Float, scale: Float = 0.85f): Float {
@@ -409,7 +470,7 @@ class KeyboardLayoutEngine {
         val gapWidth = if (isSplitMode) u * splitGapRatio else 0f
         val availW = u - gapWidth
         val keyW = availW / 10.0f
-        val dr = (keyW / 2.0f) * 0.95f * keyScale
+        val dr = (keyW / 2.0f) * 0.95f * qwertyKeyScale
 
         val dry = rowMetrics.keyHalfHeight
 
@@ -439,8 +500,9 @@ class KeyboardLayoutEngine {
                     cy = ry(0),
                     rx = dr,
                     ry = dry,
-                    keyScale = keyScale,
-                    isRectangular = true
+                    keyScale = qwertyKeyScale,
+                    isRectangular = true,
+                    cornerFactor = qwertyCornerFactor
                 )
             }
         }
@@ -465,8 +527,9 @@ class KeyboardLayoutEngine {
                 cy = ry(0 + rowOffset),
                 rx = dr,
                 ry = dry,
-                keyScale = keyScale,
-                isRectangular = true
+                keyScale = qwertyKeyScale,
+                isRectangular = true,
+                cornerFactor = qwertyCornerFactor
             )
         }
 
@@ -489,8 +552,9 @@ class KeyboardLayoutEngine {
                     cy = ry(1 + rowOffset),
                     rx = dr,
                     ry = dry,
-                    keyScale = keyScale,
-                    isRectangular = true
+                    keyScale = qwertyKeyScale,
+                    isRectangular = true,
+                    cornerFactor = qwertyCornerFactor
                 )
             }
         } else {
@@ -510,15 +574,16 @@ class KeyboardLayoutEngine {
                     cy = ry(1 + rowOffset),
                     rx = dr,
                     ry = dry,
-                    keyScale = keyScale,
-                    isRectangular = true
+                    keyScale = qwertyKeyScale,
+                    isRectangular = true,
+                    cornerFactor = qwertyCornerFactor
                 )
             }
         }
 
         // --- ROW 2 (+ rowOffset): SHIFT + Z X C V B N M + DELETE ---
         val shiftW = keyW * 1.50f
-        val drShift = (shiftW / 2.0f) * 0.95f * keyScale
+        val drShift = (shiftW / 2.0f) * 0.95f * qwertyKeyScale
         val shiftCxLeft = shiftW / 2.0f
         val deleteCxRight = u - shiftW / 2.0f
 
@@ -531,14 +596,15 @@ class KeyboardLayoutEngine {
             cy = ry(2 + rowOffset),
             rx = drShift,
             ry = dry,
-            keyScale = keyScale,
-            isRectangular = true
+            keyScale = qwertyKeyScale,
+            isRectangular = true,
+            cornerFactor = qwertyCornerFactor
         )
 
         val row2Chars = listOf("z", "x", "c", "v", "b", "n", "m")
         val middleAvailW = availW - (shiftW * 2.0f)
         val middleKeyW = middleAvailW / 7.0f
-        val drMiddle = (middleKeyW / 2.0f) * 0.95f * keyScale
+        val drMiddle = (middleKeyW / 2.0f) * 0.95f * qwertyKeyScale
 
         row2Chars.forEachIndexed { i, l ->
             val colX = if (gapWidth <= 0f) {
@@ -556,8 +622,9 @@ class KeyboardLayoutEngine {
                 cy = ry(2 + rowOffset),
                 rx = drMiddle,
                 ry = dry,
-                keyScale = keyScale,
-                isRectangular = true
+                keyScale = qwertyKeyScale,
+                isRectangular = true,
+                cornerFactor = qwertyCornerFactor
             )
         }
 
@@ -570,27 +637,28 @@ class KeyboardLayoutEngine {
             cy = ry(2 + rowOffset),
             rx = drShift,
             ry = dry,
-            keyScale = keyScale,
-            isRectangular = true
+            keyScale = qwertyKeyScale,
+            isRectangular = true,
+            cornerFactor = qwertyCornerFactor
         )
 
         // --- ROW 3 (+ rowOffset): ?123 + , + 😀 + Space + . + ↩ ---
-        val marginX = (keyW * (1.0f - keyScale)) / 2.0f
+        val marginX = (keyW * (1.0f - qwertyKeyScale)) / 2.0f
 
         val toggleW = keyW * 1.50f
-        val drToggle = (toggleW / 2.0f) * 0.95f * keyScale
+        val drToggle = (toggleW / 2.0f) * 0.95f * qwertyKeyScale
 
         val commaW = keyW * 1.0f
-        val drComma = (commaW / 2.0f) * 0.95f * keyScale
+        val drComma = (commaW / 2.0f) * 0.95f * qwertyKeyScale
 
         val emojiW = keyW * 1.0f
-        val drEmoji = (emojiW / 2.0f) * 0.95f * keyScale
+        val drEmoji = (emojiW / 2.0f) * 0.95f * qwertyKeyScale
 
         val periodW = keyW * 1.0f
-        val drPeriod = (periodW / 2.0f) * 0.95f * keyScale
+        val drPeriod = (periodW / 2.0f) * 0.95f * qwertyKeyScale
 
         val enterW = keyW * 1.50f
-        val drEnter = (enterW / 2.0f) * 0.95f * keyScale
+        val drEnter = (enterW / 2.0f) * 0.95f * qwertyKeyScale
 
         val bottomRowY = ry(3 + rowOffset)
 
@@ -603,10 +671,10 @@ class KeyboardLayoutEngine {
             val xEmoji = toggleW + commaW + emojiW / 2.0f
             val xSpaceL = toggleW + commaW + emojiW + leftSpaceW / 2.0f
 
-            keys += Key("?123", KeyType.TOGGLE, "?123", listOf("123", "#+=", "𝔉"), cx = xToggle, cy = bottomRowY, rx = drToggle, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key(",", KeyType.CHAR, ",", longPressAlternatives[','] ?: emptyList(), cx = xComma, cy = bottomRowY, rx = drComma, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = xEmoji, cy = bottomRowY, rx = drEmoji, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpaceL, cy = bottomRowY, rx = drSpaceL, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key("?123", KeyType.TOGGLE, "?123", listOf("123", "#+=", "𝔉"), cx = xToggle, cy = bottomRowY, rx = drToggle, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key(",", KeyType.CHAR, ",", longPressAlternatives[','] ?: emptyList(), cx = xComma, cy = bottomRowY, rx = drComma, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = xEmoji, cy = bottomRowY, rx = drEmoji, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpaceL, cy = bottomRowY, rx = drSpaceL, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
 
             val rightSpaceW = keyW * 1.8f
             val drSpaceR = rightSpaceW / 2.0f - marginX
@@ -615,9 +683,9 @@ class KeyboardLayoutEngine {
             val xPeriod = u - enterW - periodW / 2.0f
             val xSpaceR = u - enterW - periodW - rightSpaceW / 2.0f
 
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpaceR, cy = bottomRowY, rx = drSpaceR, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key(".", KeyType.CHAR, ".", longPressAlternatives['.'] ?: emptyList(), cx = xPeriod, cy = bottomRowY, rx = drPeriod, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = xEnter, cy = bottomRowY, rx = drEnter, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpaceR, cy = bottomRowY, rx = drSpaceR, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key(".", KeyType.CHAR, ".", longPressAlternatives['.'] ?: emptyList(), cx = xPeriod, cy = bottomRowY, rx = drPeriod, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = xEnter, cy = bottomRowY, rx = drEnter, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
         } else {
             val spaceW = u - (toggleW + commaW + emojiW + periodW + enterW)
             val drSpace = spaceW / 2.0f - marginX
@@ -629,12 +697,12 @@ class KeyboardLayoutEngine {
             val xPeriod = toggleW + commaW + emojiW + spaceW + periodW / 2.0f
             val xEnter = u - enterW / 2.0f
 
-            keys += Key("?123", KeyType.TOGGLE, "?123", listOf("123", "#+=", "𝔉"), cx = xToggle, cy = bottomRowY, rx = drToggle, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key(",", KeyType.CHAR, ",", longPressAlternatives[','] ?: emptyList(), cx = xComma, cy = bottomRowY, rx = drComma, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = xEmoji, cy = bottomRowY, rx = drEmoji, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpace, cy = bottomRowY, rx = drSpace, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key(".", KeyType.CHAR, ".", longPressAlternatives['.'] ?: emptyList(), cx = xPeriod, cy = bottomRowY, rx = drPeriod, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = xEnter, cy = bottomRowY, rx = drEnter, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key("?123", KeyType.TOGGLE, "?123", listOf("123", "#+=", "𝔉"), cx = xToggle, cy = bottomRowY, rx = drToggle, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key(",", KeyType.CHAR, ",", longPressAlternatives[','] ?: emptyList(), cx = xComma, cy = bottomRowY, rx = drComma, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = xEmoji, cy = bottomRowY, rx = drEmoji, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpace, cy = bottomRowY, rx = drSpace, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key(".", KeyType.CHAR, ".", longPressAlternatives['.'] ?: emptyList(), cx = xPeriod, cy = bottomRowY, rx = drPeriod, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = xEnter, cy = bottomRowY, rx = drEnter, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
         }
     }
 
@@ -647,7 +715,7 @@ class KeyboardLayoutEngine {
         val gapWidth = if (isSplitMode) u * splitGapRatio else 0f
         val availW = u - gapWidth
         val keyW = availW / 10.0f
-        val dr = (keyW / 2.0f) * 0.95f * keyScale
+        val dr = (keyW / 2.0f) * 0.95f * qwertyKeyScale
 
         val dry = rowMetrics.keyHalfHeight
 
@@ -667,45 +735,45 @@ class KeyboardLayoutEngine {
         // --- ROW 0: 1 2 3 4 5 6 7 8 9 0 ---
         val row0 = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
         row0.forEachIndexed { i, l ->
-            keys += Key(l, KeyType.CHAR, l, longPressAlternatives[l[0]] ?: emptyList(), cx = getRectX(i.toFloat()), cy = ry(0), rx = dr, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key(l, KeyType.CHAR, l, longPressAlternatives[l[0]] ?: emptyList(), cx = getRectX(i.toFloat()), cy = ry(0), rx = dr, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
         }
 
         // --- ROW 1: @ # $ _ & - + ( ) / ---
         val row1 = listOf("@", "#", "$", "_", "&", "-", "+", "(", ")", "/")
         row1.forEachIndexed { i, l ->
-            keys += Key(l, KeyType.CHAR, l, if (l.length == 1) longPressAlternatives[l[0]] ?: emptyList() else emptyList(), cx = getRectX(i.toFloat()), cy = ry(1), rx = dr, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key(l, KeyType.CHAR, l, if (l.length == 1) longPressAlternatives[l[0]] ?: emptyList() else emptyList(), cx = getRectX(i.toFloat()), cy = ry(1), rx = dr, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
         }
 
         // --- ROW 2: 8 symbol keys + ⌫ (Delete) ---
         val deleteW = keyW * 1.50f
-        val drDelete = (deleteW / 2.0f) * 0.95f * keyScale
+        val drDelete = (deleteW / 2.0f) * 0.95f * qwertyKeyScale
         val xDeleteRight = u - deleteW / 2.0f
 
         val symAvailW = u - deleteW
         val symW = symAvailW / 8.0f
-        val drSym = (symW / 2.0f) * 0.95f * keyScale
+        val drSym = (symW / 2.0f) * 0.95f * qwertyKeyScale
 
         val row2Syms = listOf("%", "*", "\"", "'", ":", ";", "!", "?")
         row2Syms.forEachIndexed { i, l ->
             val colX = (i + 0.5f) * symW
-            keys += Key(l, KeyType.CHAR, l, if (l.length == 1) longPressAlternatives[l[0]] ?: emptyList() else emptyList(), cx = colX, cy = ry(2), rx = drSym, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key(l, KeyType.CHAR, l, if (l.length == 1) longPressAlternatives[l[0]] ?: emptyList() else emptyList(), cx = colX, cy = ry(2), rx = drSym, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
         }
 
-        keys += Key("⌫", KeyType.DELETE, "DELETE", emptyList(), cx = xDeleteRight, cy = ry(2), rx = drDelete, ry = dry, keyScale = keyScale, isRectangular = true)
+        keys += Key("⌫", KeyType.DELETE, "DELETE", emptyList(), cx = xDeleteRight, cy = ry(2), rx = drDelete, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
 
         // --- ROW 3: ABC + , + 😀 + Space + . + ↩ ---
-        val marginX = (keyW * (1.0f - keyScale)) / 2.0f
+        val marginX = (keyW * (1.0f - qwertyKeyScale)) / 2.0f
 
         val abcW = keyW * 1.50f
-        val drAbc = (abcW / 2.0f) * 0.95f * keyScale
+        val drAbc = (abcW / 2.0f) * 0.95f * qwertyKeyScale
         val commaW = keyW * 1.0f
-        val drComma = (commaW / 2.0f) * 0.95f * keyScale
+        val drComma = (commaW / 2.0f) * 0.95f * qwertyKeyScale
         val emojiW = keyW * 1.0f
-        val drEmoji = (emojiW / 2.0f) * 0.95f * keyScale
+        val drEmoji = (emojiW / 2.0f) * 0.95f * qwertyKeyScale
         val periodW = keyW * 1.0f
-        val drPeriod = (periodW / 2.0f) * 0.95f * keyScale
+        val drPeriod = (periodW / 2.0f) * 0.95f * qwertyKeyScale
         val enterW = keyW * 1.50f
-        val drEnter = (enterW / 2.0f) * 0.95f * keyScale
+        val drEnter = (enterW / 2.0f) * 0.95f * qwertyKeyScale
 
         if (isSplitMode) {
             val leftSpaceW = keyW * 1.8f
@@ -716,10 +784,10 @@ class KeyboardLayoutEngine {
             val xEmoji = abcW + commaW + emojiW / 2.0f
             val xSpaceL = abcW + commaW + emojiW + leftSpaceW / 2.0f
 
-            keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("123", "#+=", "𝔉"), cx = xAbc, cy = ry(3), rx = drAbc, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key(",", KeyType.CHAR, ",", longPressAlternatives[','] ?: emptyList(), cx = xComma, cy = ry(3), rx = drComma, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = xEmoji, cy = ry(3), rx = drEmoji, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpaceL, cy = ry(3), rx = drSpaceL, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("123", "#+=", "𝔉"), cx = xAbc, cy = ry(3), rx = drAbc, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key(",", KeyType.CHAR, ",", longPressAlternatives[','] ?: emptyList(), cx = xComma, cy = ry(3), rx = drComma, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = xEmoji, cy = ry(3), rx = drEmoji, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpaceL, cy = ry(3), rx = drSpaceL, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
 
             val rightSpaceW = keyW * 1.8f
             val drSpaceR = rightSpaceW / 2.0f - marginX
@@ -728,9 +796,9 @@ class KeyboardLayoutEngine {
             val xPeriod = u - enterW - periodW / 2.0f
             val xSpaceR = u - enterW - periodW - rightSpaceW / 2.0f
 
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpaceR, cy = ry(3), rx = drSpaceR, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key(".", KeyType.CHAR, ".", longPressAlternatives['.'] ?: emptyList(), cx = xPeriod, cy = ry(3), rx = drPeriod, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = xEnter, cy = ry(3), rx = drEnter, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpaceR, cy = ry(3), rx = drSpaceR, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key(".", KeyType.CHAR, ".", longPressAlternatives['.'] ?: emptyList(), cx = xPeriod, cy = ry(3), rx = drPeriod, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = xEnter, cy = ry(3), rx = drEnter, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
         } else {
             val spaceW = u - (abcW + commaW + emojiW + periodW + enterW)
             val drSpace = spaceW / 2.0f - marginX
@@ -742,12 +810,12 @@ class KeyboardLayoutEngine {
             val xPeriod = abcW + commaW + emojiW + spaceW + periodW / 2.0f
             val xEnter = u - enterW / 2.0f
 
-            keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("123", "#+=", "𝔉"), cx = xAbc, cy = ry(3), rx = drAbc, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key(",", KeyType.CHAR, ",", longPressAlternatives[','] ?: emptyList(), cx = xComma, cy = ry(3), rx = drComma, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = xEmoji, cy = ry(3), rx = drEmoji, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpace, cy = ry(3), rx = drSpace, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key(".", KeyType.CHAR, ".", longPressAlternatives['.'] ?: emptyList(), cx = xPeriod, cy = ry(3), rx = drPeriod, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = xEnter, cy = ry(3), rx = drEnter, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("123", "#+=", "𝔉"), cx = xAbc, cy = ry(3), rx = drAbc, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key(",", KeyType.CHAR, ",", longPressAlternatives[','] ?: emptyList(), cx = xComma, cy = ry(3), rx = drComma, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = xEmoji, cy = ry(3), rx = drEmoji, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpace, cy = ry(3), rx = drSpace, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key(".", KeyType.CHAR, ".", longPressAlternatives['.'] ?: emptyList(), cx = xPeriod, cy = ry(3), rx = drPeriod, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = xEnter, cy = ry(3), rx = drEnter, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
         }
     }
 
@@ -758,7 +826,7 @@ class KeyboardLayoutEngine {
         val gapWidth = if (isSplitMode) u * splitGapRatio else 0f
         val availW = u - gapWidth
         val keyW = availW / 10.0f
-        val dr = (keyW / 2.0f) * 0.95f * keyScale
+        val dr = (keyW / 2.0f) * 0.95f * qwertyKeyScale
 
         val dry = rowMetrics.keyHalfHeight
 
@@ -785,44 +853,44 @@ class KeyboardLayoutEngine {
 
         for (i in 0 until 10) {
             val s = nextSym()
-            keys += Key(s, KeyType.CHAR, s, if (s.length == 1) longPressAlternatives[s[0]] ?: emptyList() else emptyList(), cx = getRectX(i.toFloat()), cy = ry(0), rx = dr, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key(s, KeyType.CHAR, s, if (s.length == 1) longPressAlternatives[s[0]] ?: emptyList() else emptyList(), cx = getRectX(i.toFloat()), cy = ry(0), rx = dr, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
         }
 
         for (i in 0 until 10) {
             val s = nextSym()
-            keys += Key(s, KeyType.CHAR, s, if (s.length == 1) longPressAlternatives[s[0]] ?: emptyList() else emptyList(), cx = getRectX(i.toFloat()), cy = ry(1), rx = dr, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key(s, KeyType.CHAR, s, if (s.length == 1) longPressAlternatives[s[0]] ?: emptyList() else emptyList(), cx = getRectX(i.toFloat()), cy = ry(1), rx = dr, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
         }
 
         // --- ROW 2: 8 symbol keys + ⌫ (Delete) ---
         val deleteW = keyW * 1.50f
-        val drDelete = (deleteW / 2.0f) * 0.95f * keyScale
+        val drDelete = (deleteW / 2.0f) * 0.95f * qwertyKeyScale
         val xDeleteRight = u - deleteW / 2.0f
 
         val symAvailW = u - deleteW
         val symW = symAvailW / 8.0f
-        val drSym = (symW / 2.0f) * 0.95f * keyScale
+        val drSym = (symW / 2.0f) * 0.95f * qwertyKeyScale
 
         for (i in 0 until 8) {
             val s = nextSym()
             val colX = (i + 0.5f) * symW
-            keys += Key(s, KeyType.CHAR, s, if (s.length == 1) longPressAlternatives[s[0]] ?: emptyList() else emptyList(), cx = colX, cy = ry(2), rx = drSym, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key(s, KeyType.CHAR, s, if (s.length == 1) longPressAlternatives[s[0]] ?: emptyList() else emptyList(), cx = colX, cy = ry(2), rx = drSym, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
         }
 
-        keys += Key("⌫", KeyType.DELETE, "DELETE", emptyList(), cx = xDeleteRight, cy = ry(2), rx = drDelete, ry = dry, keyScale = keyScale, isRectangular = true)
+        keys += Key("⌫", KeyType.DELETE, "DELETE", emptyList(), cx = xDeleteRight, cy = ry(2), rx = drDelete, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
 
         // --- ROW 3: ABC + SymbolPage + 😀 + Space + . + ↩ ---
-        val marginX = (keyW * (1.0f - keyScale)) / 2.0f
+        val marginX = (keyW * (1.0f - qwertyKeyScale)) / 2.0f
 
         val abcW = keyW * 1.50f
-        val drAbc = (abcW / 2.0f) * 0.95f * keyScale
+        val drAbc = (abcW / 2.0f) * 0.95f * qwertyKeyScale
         val symPageW = keyW * 1.0f
-        val drSymPage = (symPageW / 2.0f) * 0.95f * keyScale
+        val drSymPage = (symPageW / 2.0f) * 0.95f * qwertyKeyScale
         val emojiW = keyW * 1.0f
-        val drEmoji = (emojiW / 2.0f) * 0.95f * keyScale
+        val drEmoji = (emojiW / 2.0f) * 0.95f * qwertyKeyScale
         val periodW = keyW * 1.0f
-        val drPeriod = (periodW / 2.0f) * 0.95f * keyScale
+        val drPeriod = (periodW / 2.0f) * 0.95f * qwertyKeyScale
         val enterW = keyW * 1.50f
-        val drEnter = (enterW / 2.0f) * 0.95f * keyScale
+        val drEnter = (enterW / 2.0f) * 0.95f * qwertyKeyScale
 
         if (isSplitMode) {
             val leftSpaceW = keyW * 1.8f
@@ -833,10 +901,10 @@ class KeyboardLayoutEngine {
             val xEmoji = abcW + symPageW + emojiW / 2.0f
             val xSpaceL = abcW + symPageW + emojiW + leftSpaceW / 2.0f
 
-            keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("?123", "123", "𝔉"), cx = xAbc, cy = ry(3), rx = drAbc, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key(displaySymbolPageStr, KeyType.SYMBOL_PAGE, "SYMBOL_PAGE", symbolPageAlternatives, cx = xSymPage, cy = ry(3), rx = drSymPage, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = xEmoji, cy = ry(3), rx = drEmoji, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpaceL, cy = ry(3), rx = drSpaceL, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("?123", "123", "𝔉"), cx = xAbc, cy = ry(3), rx = drAbc, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key(displaySymbolPageStr, KeyType.SYMBOL_PAGE, "SYMBOL_PAGE", symbolPageAlternatives, cx = xSymPage, cy = ry(3), rx = drSymPage, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = xEmoji, cy = ry(3), rx = drEmoji, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpaceL, cy = ry(3), rx = drSpaceL, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
 
             val rightSpaceW = keyW * 1.8f
             val drSpaceR = rightSpaceW / 2.0f - marginX
@@ -845,9 +913,9 @@ class KeyboardLayoutEngine {
             val xPeriod = u - enterW - periodW / 2.0f
             val xSpaceR = u - enterW - periodW - rightSpaceW / 2.0f
 
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpaceR, cy = ry(3), rx = drSpaceR, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key(".", KeyType.CHAR, ".", longPressAlternatives['.'] ?: emptyList(), cx = xPeriod, cy = ry(3), rx = drPeriod, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = xEnter, cy = ry(3), rx = drEnter, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpaceR, cy = ry(3), rx = drSpaceR, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key(".", KeyType.CHAR, ".", longPressAlternatives['.'] ?: emptyList(), cx = xPeriod, cy = ry(3), rx = drPeriod, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = xEnter, cy = ry(3), rx = drEnter, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
         } else {
             val spaceW = u - (abcW + symPageW + emojiW + periodW + enterW)
             val drSpace = spaceW / 2.0f - marginX
@@ -859,12 +927,12 @@ class KeyboardLayoutEngine {
             val xPeriod = abcW + symPageW + emojiW + spaceW + periodW / 2.0f
             val xEnter = u - enterW / 2.0f
 
-            keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("?123", "123", "𝔉"), cx = xAbc, cy = ry(3), rx = drAbc, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key(displaySymbolPageStr, KeyType.SYMBOL_PAGE, "SYMBOL_PAGE", symbolPageAlternatives, cx = xSymPage, cy = ry(3), rx = drSymPage, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = xEmoji, cy = ry(3), rx = drEmoji, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpace, cy = ry(3), rx = drSpace, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key(".", KeyType.CHAR, ".", longPressAlternatives['.'] ?: emptyList(), cx = xPeriod, cy = ry(3), rx = drPeriod, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = xEnter, cy = ry(3), rx = drEnter, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("?123", "123", "𝔉"), cx = xAbc, cy = ry(3), rx = drAbc, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key(displaySymbolPageStr, KeyType.SYMBOL_PAGE, "SYMBOL_PAGE", symbolPageAlternatives, cx = xSymPage, cy = ry(3), rx = drSymPage, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = xEmoji, cy = ry(3), rx = drEmoji, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpace, cy = ry(3), rx = drSpace, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key(".", KeyType.CHAR, ".", longPressAlternatives['.'] ?: emptyList(), cx = xPeriod, cy = ry(3), rx = drPeriod, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = xEnter, cy = ry(3), rx = drEnter, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
         }
     }
 
@@ -875,8 +943,8 @@ class KeyboardLayoutEngine {
         val gapWidth = if (isSplitMode) u * splitGapRatio else 0f
         val availW = u - gapWidth
         val colW = availW / 5.0f
-        val dr = (colW / 2.0f) * keyScale
-        val drHalf = (colW / 4.0f) * keyScale
+        val dr = (colW / 2.0f) * qwertyKeyScale
+        val drHalf = (colW / 4.0f) * qwertyKeyScale
 
         val dry = rowMetrics.keyHalfHeight
 
@@ -894,37 +962,37 @@ class KeyboardLayoutEngine {
         }
 
         // --- Column 0: + (row 0), - (row 1), * / (row 2), ABC (row 3) ---
-        keys += Key("+", KeyType.CHAR, "+", emptyList(), cx = getColX(0f), cy = ry(0), rx = dr, ry = dry, keyScale = keyScale, isRectangular = true)
-        keys += Key("-", KeyType.CHAR, "-", emptyList(), cx = getColX(0f), cy = ry(1), rx = dr, ry = dry, keyScale = keyScale, isRectangular = true)
-        keys += Key("*", KeyType.CHAR, "*", emptyList(), cx = getColX(-0.25f), cy = ry(2), rx = drHalf, ry = dry, keyScale = keyScale, isRectangular = true)
-        keys += Key("/", KeyType.CHAR, "/", emptyList(), cx = getColX(0.25f), cy = ry(2), rx = drHalf, ry = dry, keyScale = keyScale, isRectangular = true)
+        keys += Key("+", KeyType.CHAR, "+", emptyList(), cx = getColX(0f), cy = ry(0), rx = dr, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+        keys += Key("-", KeyType.CHAR, "-", emptyList(), cx = getColX(0f), cy = ry(1), rx = dr, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+        keys += Key("*", KeyType.CHAR, "*", emptyList(), cx = getColX(-0.25f), cy = ry(2), rx = drHalf, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+        keys += Key("/", KeyType.CHAR, "/", emptyList(), cx = getColX(0.25f), cy = ry(2), rx = drHalf, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
 
         // --- Row 0: 1 2 3 % ---
-        keys += Key("1", KeyType.CHAR, "1", longPressAlternatives['1'] ?: emptyList(), cx = getColX(1f), cy = ry(0), rx = dr, ry = dry, keyScale = keyScale, isRectangular = true)
-        keys += Key("2", KeyType.CHAR, "2", longPressAlternatives['2'] ?: emptyList(), cx = getColX(2f), cy = ry(0), rx = dr, ry = dry, keyScale = keyScale, isRectangular = true)
-        keys += Key("3", KeyType.CHAR, "3", longPressAlternatives['3'] ?: emptyList(), cx = getColX(3f), cy = ry(0), rx = dr, ry = dry, keyScale = keyScale, isRectangular = true)
-        keys += Key("%", KeyType.CHAR, "%", emptyList(), cx = getColX(4f), cy = ry(0), rx = dr, ry = dry, keyScale = keyScale, isRectangular = true)
+        keys += Key("1", KeyType.CHAR, "1", longPressAlternatives['1'] ?: emptyList(), cx = getColX(1f), cy = ry(0), rx = dr, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+        keys += Key("2", KeyType.CHAR, "2", longPressAlternatives['2'] ?: emptyList(), cx = getColX(2f), cy = ry(0), rx = dr, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+        keys += Key("3", KeyType.CHAR, "3", longPressAlternatives['3'] ?: emptyList(), cx = getColX(3f), cy = ry(0), rx = dr, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+        keys += Key("%", KeyType.CHAR, "%", emptyList(), cx = getColX(4f), cy = ry(0), rx = dr, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
 
         // --- Row 1: 4 5 6 [Space] ---
-        keys += Key("4", KeyType.CHAR, "4", longPressAlternatives['4'] ?: emptyList(), cx = getColX(1f), cy = ry(1), rx = dr, ry = dry, keyScale = keyScale, isRectangular = true)
-        keys += Key("5", KeyType.CHAR, "5", longPressAlternatives['5'] ?: emptyList(), cx = getColX(2f), cy = ry(1), rx = dr, ry = dry, keyScale = keyScale, isRectangular = true)
-        keys += Key("6", KeyType.CHAR, "6", longPressAlternatives['6'] ?: emptyList(), cx = getColX(3f), cy = ry(1), rx = dr, ry = dry, keyScale = keyScale, isRectangular = true)
-        keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = getColX(4f), cy = ry(1), rx = dr, ry = dry, keyScale = keyScale, isRectangular = true)
+        keys += Key("4", KeyType.CHAR, "4", longPressAlternatives['4'] ?: emptyList(), cx = getColX(1f), cy = ry(1), rx = dr, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+        keys += Key("5", KeyType.CHAR, "5", longPressAlternatives['5'] ?: emptyList(), cx = getColX(2f), cy = ry(1), rx = dr, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+        keys += Key("6", KeyType.CHAR, "6", longPressAlternatives['6'] ?: emptyList(), cx = getColX(3f), cy = ry(1), rx = dr, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+        keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = getColX(4f), cy = ry(1), rx = dr, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
 
         // --- Row 2: 7 8 9 ⌫ ---
-        keys += Key("7", KeyType.CHAR, "7", longPressAlternatives['7'] ?: emptyList(), cx = getColX(1f), cy = ry(2), rx = dr, ry = dry, keyScale = keyScale, isRectangular = true)
-        keys += Key("8", KeyType.CHAR, "8", longPressAlternatives['8'] ?: emptyList(), cx = getColX(2f), cy = ry(2), rx = dr, ry = dry, keyScale = keyScale, isRectangular = true)
-        keys += Key("9", KeyType.CHAR, "9", longPressAlternatives['9'] ?: emptyList(), cx = getColX(3f), cy = ry(2), rx = dr, ry = dry, keyScale = keyScale, isRectangular = true)
-        keys += Key("⌫", KeyType.DELETE, "DELETE", emptyList(), cx = getColX(4f), cy = ry(2), rx = dr, ry = dry, keyScale = keyScale, isRectangular = true)
+        keys += Key("7", KeyType.CHAR, "7", longPressAlternatives['7'] ?: emptyList(), cx = getColX(1f), cy = ry(2), rx = dr, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+        keys += Key("8", KeyType.CHAR, "8", longPressAlternatives['8'] ?: emptyList(), cx = getColX(2f), cy = ry(2), rx = dr, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+        keys += Key("9", KeyType.CHAR, "9", longPressAlternatives['9'] ?: emptyList(), cx = getColX(3f), cy = ry(2), rx = dr, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+        keys += Key("⌫", KeyType.DELETE, "DELETE", emptyList(), cx = getColX(4f), cy = ry(2), rx = dr, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
 
         // --- Row 3: ABC , # 0 = . ↩ ---
-        keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("?123", "#+=", "𝔉"), cx = getColX(0f), cy = ry(3), rx = dr, ry = dry, keyScale = keyScale, isRectangular = true)
-        keys += Key(",", KeyType.CHAR, ",", emptyList(), cx = getColX(0.75f), cy = ry(3), rx = drHalf, ry = dry, keyScale = keyScale, isRectangular = true)
-        keys += Key("#", KeyType.CHAR, "#", emptyList(), cx = getColX(1.25f), cy = ry(3), rx = drHalf, ry = dry, keyScale = keyScale, isRectangular = true)
-        keys += Key("0", KeyType.CHAR, "0", longPressAlternatives['0'] ?: emptyList(), cx = getColX(2f), cy = ry(3), rx = dr, ry = dry, keyScale = keyScale, isRectangular = true)
-        keys += Key("=", KeyType.CHAR, "=", emptyList(), cx = getColX(2.75f), cy = ry(3), rx = drHalf, ry = dry, keyScale = keyScale, isRectangular = true)
-        keys += Key(".", KeyType.CHAR, ".", longPressAlternatives['.'] ?: emptyList(), cx = getColX(3.25f), cy = ry(3), rx = drHalf, ry = dry, keyScale = keyScale, isRectangular = true)
-        keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = getColX(4f), cy = ry(3), rx = dr, ry = dry, keyScale = keyScale, isRectangular = true)
+        keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("?123", "#+=", "𝔉"), cx = getColX(0f), cy = ry(3), rx = dr, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+        keys += Key(",", KeyType.CHAR, ",", emptyList(), cx = getColX(0.75f), cy = ry(3), rx = drHalf, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+        keys += Key("#", KeyType.CHAR, "#", emptyList(), cx = getColX(1.25f), cy = ry(3), rx = drHalf, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+        keys += Key("0", KeyType.CHAR, "0", longPressAlternatives['0'] ?: emptyList(), cx = getColX(2f), cy = ry(3), rx = dr, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+        keys += Key("=", KeyType.CHAR, "=", emptyList(), cx = getColX(2.75f), cy = ry(3), rx = drHalf, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+        keys += Key(".", KeyType.CHAR, ".", longPressAlternatives['.'] ?: emptyList(), cx = getColX(3.25f), cy = ry(3), rx = drHalf, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+        keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = getColX(4f), cy = ry(3), rx = dr, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
     }
 
     private fun buildStandardQwertyFontsLayout(vw: Float, keys: MutableList<Key>, fontPage: Int, shifted: Boolean, capsLock: Boolean) {
@@ -934,7 +1002,7 @@ class KeyboardLayoutEngine {
         val gapWidth = if (isSplitMode) u * splitGapRatio else 0f
         val availW = u - gapWidth
         val keyW = availW / 10.0f
-        val dr = (keyW / 2.0f) * 0.95f * keyScale
+        val dr = (keyW / 2.0f) * 0.95f * qwertyKeyScale
 
         val dry = rowMetrics.keyHalfHeight
 
@@ -964,7 +1032,7 @@ class KeyboardLayoutEngine {
 
         for (i in 0 until 10) {
             val char = nextChar()
-            keys += Key(char, KeyType.CHAR, char, emptyList(), cx = getRectX(i.toFloat()), cy = ry(0), rx = dr, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key(char, KeyType.CHAR, char, emptyList(), cx = getRectX(i.toFloat()), cy = ry(0), rx = dr, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
         }
 
         for (i in 0 until 9) {
@@ -975,19 +1043,19 @@ class KeyboardLayoutEngine {
                 if (i < 5) (i + 0.5f) * keyW + keyW * 0.25f
                 else u - ((9f - i - 1f) + 0.5f) * keyW - keyW * 0.25f
             }
-            keys += Key(char, KeyType.CHAR, char, emptyList(), cx = colX, cy = ry(1), rx = dr, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key(char, KeyType.CHAR, char, emptyList(), cx = colX, cy = ry(1), rx = dr, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
         }
 
         val shiftW = keyW * 1.50f
-        val drShift = (shiftW / 2.0f) * 0.95f * keyScale
+        val drShift = (shiftW / 2.0f) * 0.95f * qwertyKeyScale
         val shiftCxLeft = shiftW / 2.0f
         val deleteCxRight = u - shiftW / 2.0f
 
-        keys += Key("⇧", KeyType.SHIFT, "SHIFT", emptyList(), cx = shiftCxLeft, cy = ry(2), rx = drShift, ry = dry, keyScale = keyScale, isRectangular = true)
+        keys += Key("⇧", KeyType.SHIFT, "SHIFT", emptyList(), cx = shiftCxLeft, cy = ry(2), rx = drShift, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
 
         val middleAvailW = availW - (shiftW * 2.0f)
         val middleKeyW = middleAvailW / 7.0f
-        val drMiddle = (middleKeyW / 2.0f) * 0.95f * keyScale
+        val drMiddle = (middleKeyW / 2.0f) * 0.95f * qwertyKeyScale
 
         for (i in 0 until 7) {
             val char = nextChar()
@@ -997,23 +1065,23 @@ class KeyboardLayoutEngine {
                 if (i < 4) shiftW + (i + 0.5f) * middleKeyW
                 else u - shiftW - ((7f - i - 1f) + 0.5f) * middleKeyW
             }
-            keys += Key(char, KeyType.CHAR, char, emptyList(), cx = colX, cy = ry(2), rx = drMiddle, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key(char, KeyType.CHAR, char, emptyList(), cx = colX, cy = ry(2), rx = drMiddle, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
         }
 
-        keys += Key("⌫", KeyType.DELETE, "DELETE", emptyList(), cx = deleteCxRight, cy = ry(2), rx = drShift, ry = dry, keyScale = keyScale, isRectangular = true)
+        keys += Key("⌫", KeyType.DELETE, "DELETE", emptyList(), cx = deleteCxRight, cy = ry(2), rx = drShift, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
 
-        val marginX = (keyW * (1.0f - keyScale)) / 2.0f
+        val marginX = (keyW * (1.0f - qwertyKeyScale)) / 2.0f
 
         val abcW = keyW * 1.50f
-        val drAbc = (abcW / 2.0f) * 0.95f * keyScale
+        val drAbc = (abcW / 2.0f) * 0.95f * qwertyKeyScale
         val fontPageW = keyW * 1.0f
-        val drFontPage = (fontPageW / 2.0f) * 0.95f * keyScale
+        val drFontPage = (fontPageW / 2.0f) * 0.95f * qwertyKeyScale
         val emojiW = keyW * 1.0f
-        val drEmoji = (emojiW / 2.0f) * 0.95f * keyScale
+        val drEmoji = (emojiW / 2.0f) * 0.95f * qwertyKeyScale
         val periodW = keyW * 1.0f
-        val drPeriod = (periodW / 2.0f) * 0.95f * keyScale
+        val drPeriod = (periodW / 2.0f) * 0.95f * qwertyKeyScale
         val enterW = keyW * 1.50f
-        val drEnter = (enterW / 2.0f) * 0.95f * keyScale
+        val drEnter = (enterW / 2.0f) * 0.95f * qwertyKeyScale
 
         val fontDisplayStr = (fontPage + 1).toString()
         val fontPageAlternatives = (1..10).map { it.toString() }
@@ -1027,10 +1095,10 @@ class KeyboardLayoutEngine {
             val xEmoji = abcW + fontPageW + emojiW / 2.0f
             val xSpaceL = abcW + fontPageW + emojiW + leftSpaceW / 2.0f
 
-            keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("?123", "123", "#+="), cx = xAbc, cy = ry(3), rx = drAbc, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key(fontDisplayStr, KeyType.FONT_PAGE, "FONT_PAGE", fontPageAlternatives, cx = xFontPage, cy = ry(3), rx = drFontPage, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = xEmoji, cy = ry(3), rx = drEmoji, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpaceL, cy = ry(3), rx = drSpaceL, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("?123", "123", "#+="), cx = xAbc, cy = ry(3), rx = drAbc, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key(fontDisplayStr, KeyType.FONT_PAGE, "FONT_PAGE", fontPageAlternatives, cx = xFontPage, cy = ry(3), rx = drFontPage, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = xEmoji, cy = ry(3), rx = drEmoji, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpaceL, cy = ry(3), rx = drSpaceL, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
 
             val rightSpaceW = keyW * 1.8f
             val drSpaceR = rightSpaceW / 2.0f - marginX
@@ -1039,9 +1107,9 @@ class KeyboardLayoutEngine {
             val xPeriod = u - enterW - periodW / 2.0f
             val xSpaceR = u - enterW - periodW - rightSpaceW / 2.0f
 
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpaceR, cy = ry(3), rx = drSpaceR, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key(".", KeyType.CHAR, ".", longPressAlternatives['.'] ?: emptyList(), cx = xPeriod, cy = ry(3), rx = drPeriod, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = xEnter, cy = ry(3), rx = drEnter, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpaceR, cy = ry(3), rx = drSpaceR, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key(".", KeyType.CHAR, ".", longPressAlternatives['.'] ?: emptyList(), cx = xPeriod, cy = ry(3), rx = drPeriod, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = xEnter, cy = ry(3), rx = drEnter, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
         } else {
             val spaceW = u - (abcW + fontPageW + emojiW + periodW + enterW)
             val drSpace = spaceW / 2.0f - marginX
@@ -1053,18 +1121,18 @@ class KeyboardLayoutEngine {
             val xPeriod = abcW + fontPageW + emojiW + spaceW + periodW / 2.0f
             val xEnter = u - enterW / 2.0f
 
-            keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("?123", "123", "#+="), cx = xAbc, cy = ry(3), rx = drAbc, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key(fontDisplayStr, KeyType.FONT_PAGE, "FONT_PAGE", fontPageAlternatives, cx = xFontPage, cy = ry(3), rx = drFontPage, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = xEmoji, cy = ry(3), rx = drEmoji, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpace, cy = ry(3), rx = drSpace, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key(".", KeyType.CHAR, ".", longPressAlternatives['.'] ?: emptyList(), cx = xPeriod, cy = ry(3), rx = drPeriod, ry = dry, keyScale = keyScale, isRectangular = true)
-            keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = xEnter, cy = ry(3), rx = drEnter, ry = dry, keyScale = keyScale, isRectangular = true)
+            keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("?123", "123", "#+="), cx = xAbc, cy = ry(3), rx = drAbc, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key(fontDisplayStr, KeyType.FONT_PAGE, "FONT_PAGE", fontPageAlternatives, cx = xFontPage, cy = ry(3), rx = drFontPage, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = xEmoji, cy = ry(3), rx = drEmoji, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpace, cy = ry(3), rx = drSpace, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key(".", KeyType.CHAR, ".", longPressAlternatives['.'] ?: emptyList(), cx = xPeriod, cy = ry(3), rx = drPeriod, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
+            keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = xEnter, cy = ry(3), rx = drEnter, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
         }
     }
 
     private fun buildHexLayout(vw: Float, keys: MutableList<Key>) {
         val f = heightFactor; val u = vw; val r = getHexR(vw); val hw = r * sqrt(3f); val rs = r * 1.5f * f; val tp = r * 0.05f * f
-        val dr = r * keyScale; val dry = dr * f
+        val dr = r * hexKeyScale; val dry = dr * f
         val gapWidth = if (isSplitMode) u * splitGapRatio else 0f
 
         fun cx8(c: Float) = getColumnX(c, 3.5f, u, hw, gapWidth)
@@ -1077,19 +1145,19 @@ class KeyboardLayoutEngine {
         val row3Chars = if (layoutType == "qwerty") listOf("c","v","b","n","m") else listOf("v","y","x","z","j")
 
         row0.forEachIndexed { i, l ->
-            keys += Key(l, KeyType.CHAR, l, longPressAlternatives[l[0]] ?: emptyList(), cx = cx8(i.toFloat() + 1f), cy = ry(0), rx = dr, ry = dry, keyScale = keyScale)
+            keys += Key(l, KeyType.CHAR, l, longPressAlternatives[l[0]] ?: emptyList(), cx = cx8(i.toFloat() + 1f), cy = ry(0), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         }
 
         row1.forEachIndexed { i, l ->
-            keys += Key(l, KeyType.CHAR, l, longPressAlternatives[l[0]] ?: emptyList(), cx = cx7(i.toFloat()), cy = ry(1), rx = dr, ry = dry, keyScale = keyScale)
+            keys += Key(l, KeyType.CHAR, l, longPressAlternatives[l[0]] ?: emptyList(), cx = cx7(i.toFloat()), cy = ry(1), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         }
 
         row2.forEachIndexed { i, l ->
-            keys += Key(l, KeyType.CHAR, l, longPressAlternatives[l[0]] ?: emptyList(), cx = cx8(i.toFloat()), cy = ry(2), rx = dr, ry = dry, keyScale = keyScale)
+            keys += Key(l, KeyType.CHAR, l, longPressAlternatives[l[0]] ?: emptyList(), cx = cx8(i.toFloat()), cy = ry(2), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         }
 
-        keys += Key("", KeyType.SHIFT, "SHIFT", emptyList(), cx = cx7(-1.0f), cy = ry(3), rx = dr, ry = dry, isHalfLeft = true, gapRight = false, keyScale = keyScale)
-        keys += Key("", KeyType.DELETE, "DELETE", emptyList(), cx = cx7(7.0f), cy = ry(3), rx = dr, ry = dry, isHalfRight = true, gapLeft = false, keyScale = keyScale)
+        keys += Key("", KeyType.SHIFT, "SHIFT", emptyList(), cx = cx7(-1.0f), cy = ry(3), rx = dr, ry = dry, isHalfLeft = true, gapRight = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+        keys += Key("", KeyType.DELETE, "DELETE", emptyList(), cx = cx7(7.0f), cy = ry(3), rx = dr, ry = dry, isHalfRight = true, gapLeft = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
 
         val row3Full = listOf("⇧") + row3Chars + listOf("⌫")
         row3Full.forEachIndexed { i, l ->
@@ -1111,65 +1179,65 @@ class KeyboardLayoutEngine {
             }
             val gL = type != KeyType.SHIFT
             val gR = type != KeyType.DELETE
-            keys += Key(l, type, value, alt, cx = finalCx, cy = ry(3), rx = dr, ry = dry, gapLeft = gL, gapRight = gR, keyScale = keyScale)
+            keys += Key(l, type, value, alt, cx = finalCx, cy = ry(3), rx = dr, ry = dry, gapLeft = gL, gapRight = gR, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         }
 
-        keys += Key("?123", KeyType.TOGGLE, "?123", listOf("123", "#+=", "𝔉"), cx = cx8(0f), cy = ry(4), rx = dr, ry = dry, keyScale = keyScale)
+        keys += Key("?123", KeyType.TOGGLE, "?123", listOf("123", "#+=", "𝔉"), cx = cx8(0f), cy = ry(4), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
 
-        keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = cx8(1f), cy = ry(4), rx = dr, ry = dry, keyScale = keyScale)
-        keys += Key(",", KeyType.CHAR, ",", longPressAlternatives[','] ?: emptyList(), cx = cx8(2f), cy = ry(4), rx = dr, ry = dry, keyScale = keyScale)
+        keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = cx8(1f), cy = ry(4), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+        keys += Key(",", KeyType.CHAR, ",", longPressAlternatives[','] ?: emptyList(), cx = cx8(2f), cy = ry(4), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
 
         if (isSplitMode) {
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx8(3f), cy = ry(4), rx = dr, ry = dry, gapLeft = true, gapRight = true, keyScale = keyScale)
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx8(4f), cy = ry(4), rx = dr, ry = dry, gapLeft = true, gapRight = false, keyScale = keyScale)
-            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx8(5f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, gapRight = true, keyScale = keyScale)
+            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx8(3f), cy = ry(4), rx = dr, ry = dry, gapLeft = true, gapRight = true, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx8(4f), cy = ry(4), rx = dr, ry = dry, gapLeft = true, gapRight = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx8(5f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, gapRight = true, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         } else {
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx8(3f), cy = ry(4), rx = dr, ry = dry, gapRight = false, keyScale = keyScale)
-            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx8(4f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, gapRight = false, keyScale = keyScale)
-            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx8(5f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, keyScale = keyScale)
+            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx8(3f), cy = ry(4), rx = dr, ry = dry, gapRight = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx8(4f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, gapRight = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx8(5f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         }
 
         if (language != "es") {
-            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx8(6f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, keyScale = keyScale)
+            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx8(6f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         }
 
-        keys += Key("", KeyType.ENTER, "ENTER", emptyList(), cx = cx8(6f), cy = ry(4), rx = dr, ry = dry, gapRight = false, keyScale = keyScale)
-        keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = cx8(7f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, keyScale = keyScale)
+        keys += Key("", KeyType.ENTER, "ENTER", emptyList(), cx = cx8(6f), cy = ry(4), rx = dr, ry = dry, gapRight = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+        keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = cx8(7f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
     }
 
     private fun buildHexPureNumericLayout(vw: Float, keys: MutableList<Key>) {
         val f = heightFactor; val u = vw; val r = getNumericR(vw)
         val hw = r * sqrt(3f); val rs = r * 1.5f * f; val tp = r * 0.05f * f
-        val dr = r * keyScale; val dry = dr * f
+        val dr = r * hexKeyScale; val dry = dr * f
         val gapWidth = if (isSplitMode) u * splitGapRatio else 0f
 
         fun cx5(c: Float) = getColumnX(c, 2.0f, u, hw, gapWidth)
         fun cx6(c: Float) = getColumnX(c, 2.5f, u, hw, gapWidth)
         fun ry(row: Int) = tp + dry + row * rs
 
-        listOf("1", "2", "3", "4", "5").forEachIndexed { i, l -> keys += Key(l, KeyType.CHAR, l, emptyList(), cx = cx5(i.toFloat()), cy = ry(0), rx = dr, ry = dry, keyScale = keyScale) }
-        listOf("6", "7", "8", "9").forEachIndexed { i, l -> keys += Key(l, KeyType.CHAR, l, emptyList(), cx = cx6(i.toFloat() + 1f), cy = ry(1), rx = dr, ry = dry, keyScale = keyScale) }
-        keys += Key("⌫", KeyType.DELETE, "DELETE", emptyList(), cx = cx6(5f), cy = ry(1), rx = dr, ry = dry, keyScale = keyScale)
-        listOf("0", ",", ".", "-", "+").forEachIndexed { i, l -> keys += Key(l, KeyType.CHAR, l, emptyList(), cx = cx5(i.toFloat()), cy = ry(2), rx = dr, ry = dry, keyScale = keyScale) }
-        keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("?123", "#+=", "𝔉"), cx = cx6(0f), cy = ry(3), rx = dr, ry = dry, keyScale = keyScale)
-        keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = cx6(1f), cy = ry(3), rx = dr, ry = dry, keyScale = keyScale)
+        listOf("1", "2", "3", "4", "5").forEachIndexed { i, l -> keys += Key(l, KeyType.CHAR, l, emptyList(), cx = cx5(i.toFloat()), cy = ry(0), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding) }
+        listOf("6", "7", "8", "9").forEachIndexed { i, l -> keys += Key(l, KeyType.CHAR, l, emptyList(), cx = cx6(i.toFloat() + 1f), cy = ry(1), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding) }
+        keys += Key("⌫", KeyType.DELETE, "DELETE", emptyList(), cx = cx6(5f), cy = ry(1), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+        listOf("0", ",", ".", "-", "+").forEachIndexed { i, l -> keys += Key(l, KeyType.CHAR, l, emptyList(), cx = cx5(i.toFloat()), cy = ry(2), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding) }
+        keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("?123", "#+=", "𝔉"), cx = cx6(0f), cy = ry(3), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+        keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = cx6(1f), cy = ry(3), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
 
         if (isSplitMode) {
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx6(2f), cy = ry(3), rx = dr, ry = dry, gapLeft = true, gapRight = true, keyScale = keyScale)
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx6(3f), cy = ry(3), rx = dr, ry = dry, gapLeft = true, gapRight = false, keyScale = keyScale)
-            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx6(4f), cy = ry(3), rx = dr, ry = dry, gapLeft = false, gapRight = true, keyScale = keyScale)
+            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx6(2f), cy = ry(3), rx = dr, ry = dry, gapLeft = true, gapRight = true, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx6(3f), cy = ry(3), rx = dr, ry = dry, gapLeft = true, gapRight = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx6(4f), cy = ry(3), rx = dr, ry = dry, gapLeft = false, gapRight = true, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         } else {
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx6(2f), cy = ry(3), rx = dr, ry = dry, gapRight = false, keyScale = keyScale)
-            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx6(3f), cy = ry(3), rx = dr, ry = dry, gapLeft = false, gapRight = false, keyScale = keyScale)
-            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx6(4f), cy = ry(3), rx = dr, ry = dry, gapLeft = false, keyScale = keyScale)
+            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx6(2f), cy = ry(3), rx = dr, ry = dry, gapRight = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx6(3f), cy = ry(3), rx = dr, ry = dry, gapLeft = false, gapRight = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx6(4f), cy = ry(3), rx = dr, ry = dry, gapLeft = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         }
 
-        keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = cx6(5f), cy = ry(3), rx = dr, ry = dry, keyScale = keyScale)
+        keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = cx6(5f), cy = ry(3), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
     }
 
     private fun buildHexNumericLayout(vw: Float, keys: MutableList<Key>) {
         val f = heightFactor; val u = vw; val r = getHexR(vw); val hw = r * sqrt(3f); val rs = r * 1.5f * f; val tp = r * 0.05f * f
-        val dr = r * keyScale; val dry = dr * f
+        val dr = r * hexKeyScale; val dry = dr * f
         val gapWidth = if (isSplitMode) u * splitGapRatio else 0f
 
         fun cx8(c: Float) = getColumnX(c, 3.5f, u, hw, gapWidth)
@@ -1178,14 +1246,14 @@ class KeyboardLayoutEngine {
         fun ry(row: Int) = tp + dry + row * rs
 
         listOf("1","2","3","4","5","6").forEachIndexed { i, l ->
-            keys += Key(l, KeyType.CHAR, l, (longPressAlternatives[l[0]] ?: emptyList()), cx = cx6(i.toFloat()), cy = ry(0), rx = dr, ry = dry, keyScale = keyScale)
+            keys += Key(l, KeyType.CHAR, l, (longPressAlternatives[l[0]] ?: emptyList()), cx = cx6(i.toFloat()), cy = ry(0), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         }
-        listOf("7","8","9","0","-","+","=").forEachIndexed { i, l -> keys += Key(l, KeyType.CHAR, l, longPressAlternatives[l[0]] ?: emptyList(), cx = cx7(i.toFloat()), cy = ry(1), rx = dr, ry = dry, keyScale = keyScale) }
+        listOf("7","8","9","0","-","+","=").forEachIndexed { i, l -> keys += Key(l, KeyType.CHAR, l, longPressAlternatives[l[0]] ?: emptyList(), cx = cx7(i.toFloat()), cy = ry(1), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding) }
         listOf("@", "#", "$", "_", "&", "(", ")", "*").forEachIndexed { i, l ->
-            keys += Key(l, KeyType.CHAR, l, if (l.length == 1) (longPressAlternatives[l[0]] ?: emptyList()) else emptyList(), cx = cx8(i.toFloat()), cy = ry(2), rx = dr, ry = dry, keyScale = keyScale)
+            keys += Key(l, KeyType.CHAR, l, if (l.length == 1) (longPressAlternatives[l[0]] ?: emptyList()) else emptyList(), cx = cx8(i.toFloat()), cy = ry(2), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         }
-        keys += Key("", KeyType.SHIFT, "SHIFT", emptyList(), cx = cx7(-1.0f), cy = ry(3), rx = dr, ry = dry, isHalfLeft = true, gapRight = false, keyScale = keyScale)
-        keys += Key("", KeyType.DELETE, "DELETE", emptyList(), cx = cx7(7.0f), cy = ry(3), rx = dr, ry = dry, isHalfRight = true, gapLeft = false, keyScale = keyScale)
+        keys += Key("", KeyType.SHIFT, "SHIFT", emptyList(), cx = cx7(-1.0f), cy = ry(3), rx = dr, ry = dry, isHalfLeft = true, gapRight = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+        keys += Key("", KeyType.DELETE, "DELETE", emptyList(), cx = cx7(7.0f), cy = ry(3), rx = dr, ry = dry, isHalfRight = true, gapLeft = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         listOf("⇧", "\"", "'", ":", ".", "?", "⌫").forEachIndexed { i, l ->
             val type = when(l) {
                 "⇧" -> KeyType.SHIFT
@@ -1205,29 +1273,29 @@ class KeyboardLayoutEngine {
             }
             val gL = type != KeyType.SHIFT
             val gR = type != KeyType.DELETE
-            keys += Key(l, type, value, alt, cx = finalCx, cy = ry(3), rx = dr, ry = dry, gapLeft = gL, gapRight = gR, keyScale = keyScale)
+            keys += Key(l, type, value, alt, cx = finalCx, cy = ry(3), rx = dr, ry = dry, gapLeft = gL, gapRight = gR, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         }
-        keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("123", "#+=", "𝔉"), cx = cx6(-1f), cy = ry(4), rx = dr, ry = dry, keyScale = keyScale)
-        keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = cx6(0f), cy = ry(4), rx = dr, ry = dry, keyScale = keyScale)
-        keys += Key(",", KeyType.CHAR, ",", longPressAlternatives[','] ?: emptyList(), cx = cx6(1f), cy = ry(4), rx = dr, ry = dry, keyScale = keyScale)
+        keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("123", "#+=", "𝔉"), cx = cx6(-1f), cy = ry(4), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+        keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = cx6(0f), cy = ry(4), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+        keys += Key(",", KeyType.CHAR, ",", longPressAlternatives[','] ?: emptyList(), cx = cx6(1f), cy = ry(4), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
 
         if (isSplitMode) {
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx6(2f), cy = ry(4), rx = dr, ry = dry, gapLeft = true, gapRight = true, keyScale = keyScale)
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx6(3f), cy = ry(4), rx = dr, ry = dry, gapLeft = true, gapRight = false, keyScale = keyScale)
-            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx6(4f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, gapRight = true, keyScale = keyScale)
+            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx6(2f), cy = ry(4), rx = dr, ry = dry, gapLeft = true, gapRight = true, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx6(3f), cy = ry(4), rx = dr, ry = dry, gapLeft = true, gapRight = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx6(4f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, gapRight = true, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         } else {
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx6(2f), cy = ry(4), rx = dr, ry = dry, gapRight = false, keyScale = keyScale)
-            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx6(3f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, gapRight = false, keyScale = keyScale)
-            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx6(4f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, keyScale = keyScale)
+            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx6(2f), cy = ry(4), rx = dr, ry = dry, gapRight = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx6(3f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, gapRight = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx6(4f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         }
 
-        keys += Key("", KeyType.ENTER, "ENTER", emptyList(), cx = cx6(5f), cy = ry(4), rx = dr, ry = dry, gapRight = false, keyScale = keyScale)
-        keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = cx6(6f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, keyScale = keyScale)
+        keys += Key("", KeyType.ENTER, "ENTER", emptyList(), cx = cx6(5f), cy = ry(4), rx = dr, ry = dry, gapRight = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+        keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = cx6(6f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
     }
 
     private fun buildHexFontsLayout(vw: Float, keys: MutableList<Key>, fontPage: Int, shifted: Boolean, capsLock: Boolean) {
         val f = heightFactor; val u = vw; val r = getHexR(vw); val hw = r * sqrt(3f); val rs = r * 1.5f * f; val tp = r * 0.05f * f
-        val dr = r * keyScale; val dry = dr * f
+        val dr = r * hexKeyScale; val dry = dr * f
         val gapWidth = if (isSplitMode) u * splitGapRatio else 0f
 
         fun cx8(c: Float) = getColumnX(c, 3.5f, u, hw, gapWidth)
@@ -1247,45 +1315,45 @@ class KeyboardLayoutEngine {
 
         for (i in 0 until 6) {
             val char = nextChar()
-            keys += Key(char, KeyType.CHAR, char, emptyList(), cx = cx8(i.toFloat() + 1f), cy = ry(0), rx = dr, ry = dry, keyScale = keyScale)
+            keys += Key(char, KeyType.CHAR, char, emptyList(), cx = cx8(i.toFloat() + 1f), cy = ry(0), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         }
         for (i in 0 until 7) {
             val char = nextChar()
-            keys += Key(char, KeyType.CHAR, char, emptyList(), cx = cx7(i.toFloat()), cy = ry(1), rx = dr, ry = dry, keyScale = keyScale)
+            keys += Key(char, KeyType.CHAR, char, emptyList(), cx = cx7(i.toFloat()), cy = ry(1), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         }
         for (i in 0 until 8) {
             val char = nextChar()
-            keys += Key(char, KeyType.CHAR, char, emptyList(), cx = cx8(i.toFloat()), cy = ry(2), rx = dr, ry = dry, keyScale = keyScale)
+            keys += Key(char, KeyType.CHAR, char, emptyList(), cx = cx8(i.toFloat()), cy = ry(2), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         }
-        keys += Key("", KeyType.SHIFT, "SHIFT", emptyList(), cx = cx7(-1.0f), cy = ry(3), rx = dr, ry = dry, isHalfLeft = true, gapRight = false, keyScale = keyScale)
-        keys += Key("", KeyType.DELETE, "DELETE", emptyList(), cx = cx7(7.0f), cy = ry(3), rx = dr, ry = dry, isHalfRight = true, gapLeft = false, keyScale = keyScale)
-        keys += Key("⇧", KeyType.SHIFT, "SHIFT", emptyList(), cx = cx7(0.0f), cy = ry(3), rx = dr, ry = dry, gapLeft = false, keyScale = keyScale)
+        keys += Key("", KeyType.SHIFT, "SHIFT", emptyList(), cx = cx7(-1.0f), cy = ry(3), rx = dr, ry = dry, isHalfLeft = true, gapRight = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+        keys += Key("", KeyType.DELETE, "DELETE", emptyList(), cx = cx7(7.0f), cy = ry(3), rx = dr, ry = dry, isHalfRight = true, gapLeft = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+        keys += Key("⇧", KeyType.SHIFT, "SHIFT", emptyList(), cx = cx7(0.0f), cy = ry(3), rx = dr, ry = dry, gapLeft = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         for (i in 0 until 5) {
             val char = nextChar()
-            keys += Key(char, KeyType.CHAR, char, emptyList(), cx = cx7(i.toFloat() + 1f), cy = ry(3), rx = dr, ry = dry, keyScale = keyScale)
+            keys += Key(char, KeyType.CHAR, char, emptyList(), cx = cx7(i.toFloat() + 1f), cy = ry(3), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         }
-        keys += Key("⌫", KeyType.DELETE, "DELETE", emptyList(), cx = cx7(6.0f), cy = ry(3), rx = dr, ry = dry, gapRight = false, keyScale = keyScale)
-        keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("?123", "123", "#+="), cx = cx8(0f), cy = ry(4), rx = dr, ry = dry, keyScale = keyScale)
-        keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = cx8(1f), cy = ry(4), rx = dr, ry = dry, keyScale = keyScale)
-        keys += Key((fontPage + 1).toString(), KeyType.FONT_PAGE, "FONT_PAGE", (1..10).map { it.toString() }, cx = cx8(2f), cy = ry(4), rx = dr, ry = dry, keyScale = keyScale)
+        keys += Key("⌫", KeyType.DELETE, "DELETE", emptyList(), cx = cx7(6.0f), cy = ry(3), rx = dr, ry = dry, gapRight = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+        keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("?123", "123", "#+="), cx = cx8(0f), cy = ry(4), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+        keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = cx8(1f), cy = ry(4), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+        keys += Key((fontPage + 1).toString(), KeyType.FONT_PAGE, "FONT_PAGE", (1..10).map { it.toString() }, cx = cx8(2f), cy = ry(4), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
 
         if (isSplitMode) {
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx8(3f), cy = ry(4), rx = dr, ry = dry, gapLeft = true, gapRight = true, keyScale = keyScale)
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx8(4f), cy = ry(4), rx = dr, ry = dry, gapLeft = true, gapRight = false, keyScale = keyScale)
-            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx8(5f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, gapRight = true, keyScale = keyScale)
+            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx8(3f), cy = ry(4), rx = dr, ry = dry, gapLeft = true, gapRight = true, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx8(4f), cy = ry(4), rx = dr, ry = dry, gapLeft = true, gapRight = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx8(5f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, gapRight = true, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         } else {
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx8(3f), cy = ry(4), rx = dr, ry = dry, gapRight = false, keyScale = keyScale)
-            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx8(4f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, gapRight = false, keyScale = keyScale)
-            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx8(5f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, keyScale = keyScale)
+            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx8(3f), cy = ry(4), rx = dr, ry = dry, gapRight = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx8(4f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, gapRight = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx8(5f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         }
 
-        keys += Key("", KeyType.ENTER, "ENTER", emptyList(), cx = cx8(6f), cy = ry(4), rx = dr, ry = dry, gapRight = false, keyScale = keyScale)
-        keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = cx8(7f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, keyScale = keyScale)
+        keys += Key("", KeyType.ENTER, "ENTER", emptyList(), cx = cx8(6f), cy = ry(4), rx = dr, ry = dry, gapRight = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+        keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = cx8(7f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
     }
 
     private fun buildHexSymbolLayout(vw: Float, keys: MutableList<Key>, symbolPage: String) {
         val f = heightFactor; val u = vw; val r = getHexR(vw); val hw = r * sqrt(3f); val rs = r * 1.5f * f; val tp = r * 0.05f * f
-        val dr = r * keyScale; val dry = dr * f
+        val dr = r * hexKeyScale; val dry = dr * f
         val gapWidth = if (isSplitMode) u * splitGapRatio else 0f
 
         fun cx8(c: Float) = getColumnX(c, 3.5f, u, hw, gapWidth)
@@ -1303,40 +1371,40 @@ class KeyboardLayoutEngine {
 
         for (i in 0 until 6) {
             val s = nextSym()
-            keys += Key(s, KeyType.CHAR, s, if (s.length == 1) longPressAlternatives[s[0]] ?: emptyList() else emptyList(), cx = cx6(i.toFloat()), cy = ry(0), rx = dr, ry = dry, keyScale = keyScale)
+            keys += Key(s, KeyType.CHAR, s, if (s.length == 1) longPressAlternatives[s[0]] ?: emptyList() else emptyList(), cx = cx6(i.toFloat()), cy = ry(0), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         }
         for (i in 0 until 7) {
             val s = nextSym()
-            keys += Key(s, KeyType.CHAR, s, if (s.length == 1) longPressAlternatives[s[0]] ?: emptyList() else emptyList(), cx = cx7(i.toFloat()), cy = ry(1), rx = dr, ry = dry, keyScale = keyScale)
+            keys += Key(s, KeyType.CHAR, s, if (s.length == 1) longPressAlternatives[s[0]] ?: emptyList() else emptyList(), cx = cx7(i.toFloat()), cy = ry(1), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         }
         for (i in 0 until 8) {
             val s = nextSym()
-            keys += Key(s, KeyType.CHAR, s, if (s.length == 1) longPressAlternatives[s[0]] ?: emptyList() else emptyList(), cx = cx8(i.toFloat()), cy = ry(2), rx = dr, ry = dry, keyScale = keyScale)
+            keys += Key(s, KeyType.CHAR, s, if (s.length == 1) longPressAlternatives[s[0]] ?: emptyList() else emptyList(), cx = cx8(i.toFloat()), cy = ry(2), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         }
-        keys += Key("", KeyType.SHIFT, "SHIFT", emptyList(), cx = cx7(-1.0f), cy = ry(3), rx = dr, ry = dry, isHalfLeft = true, gapRight = false, keyScale = keyScale)
-        keys += Key("", KeyType.DELETE, "DELETE", emptyList(), cx = cx7(7.0f), cy = ry(3), rx = dr, ry = dry, isHalfRight = true, gapLeft = false, keyScale = keyScale)
-        keys += Key("⇧", KeyType.SHIFT, "SHIFT", emptyList(), cx = cx7(0.0f), cy = ry(3), rx = dr, ry = dry, gapLeft = false, keyScale = keyScale)
+        keys += Key("", KeyType.SHIFT, "SHIFT", emptyList(), cx = cx7(-1.0f), cy = ry(3), rx = dr, ry = dry, isHalfLeft = true, gapRight = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+        keys += Key("", KeyType.DELETE, "DELETE", emptyList(), cx = cx7(7.0f), cy = ry(3), rx = dr, ry = dry, isHalfRight = true, gapLeft = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+        keys += Key("⇧", KeyType.SHIFT, "SHIFT", emptyList(), cx = cx7(0.0f), cy = ry(3), rx = dr, ry = dry, gapLeft = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         for (i in 0 until 5) {
             val s = nextSym()
-            keys += Key(s, KeyType.CHAR, s, if (s.length == 1) longPressAlternatives[s[0]] ?: emptyList() else emptyList(), cx = cx7(i.toFloat() + 1f), cy = ry(3), rx = dr, ry = dry, keyScale = keyScale)
+            keys += Key(s, KeyType.CHAR, s, if (s.length == 1) longPressAlternatives[s[0]] ?: emptyList() else emptyList(), cx = cx7(i.toFloat() + 1f), cy = ry(3), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         }
-        keys += Key("⌫", KeyType.DELETE, "DELETE", emptyList(), cx = cx7(6.0f), cy = ry(3), rx = dr, ry = dry, gapRight = false, keyScale = keyScale)
-        keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("?123", "123", "𝔉"), cx = cx6(-1f), cy = ry(4), rx = dr, ry = dry, keyScale = keyScale)
-        keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = cx6(0f), cy = ry(4), rx = dr, ry = dry, keyScale = keyScale)
-        keys += Key(displaySymbolPageStr, KeyType.SYMBOL_PAGE, "SYMBOL_PAGE", symbolPageAlternatives, cx = cx6(1f), cy = ry(4), rx = dr, ry = dry, keyScale = keyScale)
+        keys += Key("⌫", KeyType.DELETE, "DELETE", emptyList(), cx = cx7(6.0f), cy = ry(3), rx = dr, ry = dry, gapRight = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+        keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("?123", "123", "𝔉"), cx = cx6(-1f), cy = ry(4), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+        keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = cx6(0f), cy = ry(4), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+        keys += Key(displaySymbolPageStr, KeyType.SYMBOL_PAGE, "SYMBOL_PAGE", symbolPageAlternatives, cx = cx6(1f), cy = ry(4), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
 
         if (isSplitMode) {
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx6(2f), cy = ry(4), rx = dr, ry = dry, gapLeft = true, gapRight = true, keyScale = keyScale)
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx6(3f), cy = ry(4), rx = dr, ry = dry, gapLeft = true, gapRight = false, keyScale = keyScale)
-            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx6(4f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, gapRight = true, keyScale = keyScale)
+            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx6(2f), cy = ry(4), rx = dr, ry = dry, gapLeft = true, gapRight = true, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx6(3f), cy = ry(4), rx = dr, ry = dry, gapLeft = true, gapRight = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx6(4f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, gapRight = true, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         } else {
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx6(2f), cy = ry(4), rx = dr, ry = dry, gapRight = false, keyScale = keyScale)
-            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx6(3f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, gapRight = false, keyScale = keyScale)
-            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx6(4f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, keyScale = keyScale)
+            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx6(2f), cy = ry(4), rx = dr, ry = dry, gapRight = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx6(3f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, gapRight = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx6(4f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         }
 
-        keys += Key("", KeyType.ENTER, "ENTER", emptyList(), cx = cx6(5f), cy = ry(4), rx = dr, ry = dry, gapRight = false, keyScale = keyScale)
-        keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = cx6(6f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, keyScale = keyScale)
+        keys += Key("", KeyType.ENTER, "ENTER", emptyList(), cx = cx6(5f), cy = ry(4), rx = dr, ry = dry, gapRight = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+        keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = cx6(6f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
     }
 
     private fun getFontLayoutLetterOrder(): List<Char> {

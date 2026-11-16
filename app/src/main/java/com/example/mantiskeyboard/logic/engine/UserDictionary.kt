@@ -120,7 +120,7 @@ class UserDictionary(private val context: Context) {
 
     private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
-    fun addUserWord(word: String, frequency: Int = 800) {
+    fun addUserWord(word: String, frequency: Int = 800, immediateSave: Boolean = true) {
         val trimmed = word.trim()
         val w = trimmed.lowercase()
         if (w.isEmpty()) return
@@ -130,7 +130,20 @@ class UserDictionary(private val context: Context) {
             insertLocked(w, frequency, isUser = true, originalWord = trimmed)
             userWordsMap[w] = UserWordData(frequency, System.currentTimeMillis(), originalWord = trimmed)
         }
-        saveUserDictionaryNow()
+        if (immediateSave) {
+            saveUserDictionaryNow()
+        } else {
+            saveUserDictionaryDebounced()
+        }
+    }
+
+    fun flushPendingSave() {
+        val hadPending = saveJob?.isActive == true
+        saveJob?.cancel()
+        saveJob = null
+        if (hadPending) {
+            ioScope.launch { saveUserDictionaryNow() }
+        }
     }
 
     fun recordWordCount(word: String): Int {
@@ -209,7 +222,7 @@ class UserDictionary(private val context: Context) {
         val lower = word.lowercase().trim()
         rwLock.write {
             val data = userWordsMap[lower]
-            if (data != null && data.frequency <= 250) {
+            if (data != null && data.frequency <= 350) {
                 val count = (wordCounts[lower] ?: 0) - 1
                 if (count <= 0) {
                     userWordsMap.remove(lower)

@@ -46,7 +46,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -589,7 +588,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.setting_keyboard_theme_customization), fontWeight = FontWeight.SemiBold) },
                         supportingContent = { Text(stringResource(R.string.setting_keyboard_theme_customization_summary)) },
-                        leadingContent = { Icon(painter = painterResource(R.drawable.ic_hexagon), contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                        leadingContent = { Icon(Icons.Filled.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         modifier = Modifier.clickable {
                             context.startActivity(Intent(context, ThemeSettingsActivity::class.java))
@@ -634,15 +633,14 @@ fun SettingsScreen(onBack: () -> Unit) {
             item { CategoryHeader(stringResource(R.string.section_dimensions_size), Icons.Default.Height) }
             item {
                 SettingsCardContainer {
-                    SliderPreference(
-                        title = stringResource(R.string.setting_key_size),
-                        subtitle = stringResource(R.string.setting_key_size_summary),
-                        key = ThemeUtils.KEYBOARD_KEY_SIZE,
-                        defaultValue = 90,
-                        min = 50,
-                        max = 100,
-                        icon = Icons.Default.FitScreen,
-                        context = context
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.setting_dimensions_title), fontWeight = FontWeight.SemiBold) },
+                        supportingContent = { Text(stringResource(R.string.setting_dimensions_summary)) },
+                        leadingContent = { Icon(Icons.Default.FitScreen, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        modifier = Modifier.clickable {
+                            context.startActivity(Intent(context, DimensionsSettingsActivity::class.java))
+                        }
                     )
                 }
             }
@@ -756,15 +754,6 @@ fun SettingsScreen(onBack: () -> Unit) {
                         key = ThemeUtils.SHOW_KEY_POPUP,
                         defaultValue = true,
                         icon = Icons.Default.SmartButton,
-                        context = context
-                    )
-                    SettingsGap()
-                    SliderPreference(
-                        title = stringResource(R.string.setting_popup_scale),
-                        key = ThemeUtils.POPUP_SCALE,
-                        defaultValue = 80,
-                        min = 40,
-                        max = 150,
                         context = context
                     )
                     SettingsGap()

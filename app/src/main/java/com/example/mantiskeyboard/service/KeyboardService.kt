@@ -131,7 +131,6 @@ class KeyboardService : InputMethodService(),
     @Inject lateinit var predictionEngine: PredictionEngine
     @Inject lateinit var feedbackManager: FeedbackManager
     @Inject lateinit var emojiProvider: EmojiProvider
-    @Inject lateinit var spellCheckerManager: SpellCheckerManager
     @Inject lateinit var voiceRecognitionHelper: VoiceRecognitionHelper
 
     private val mViewModelStore = ViewModelStore()
@@ -508,16 +507,25 @@ class KeyboardService : InputMethodService(),
 
     private lateinit var viewModel: KeyboardViewModel
 
+    @Volatile private var cachedLastUsedClipboardText: String? = null
+    @Volatile private var hasLoadedLastUsedClipboardText: Boolean = false
+
     private var lastUsedClipboardText: String?
         get() {
+            if (hasLoadedLastUsedClipboardText) return cachedLastUsedClipboardText
             return try {
                 val prefs = getSharedPreferences("mantis_keyboard_prefs", MODE_PRIVATE)
-                prefs.getString("last_used_clipboard_text", null)
+                val stored = prefs.getString("last_used_clipboard_text", null)
+                cachedLastUsedClipboardText = stored
+                hasLoadedLastUsedClipboardText = true
+                stored
             } catch (_: Exception) {
                 null
             }
         }
         set(value) {
+            cachedLastUsedClipboardText = value
+            hasLoadedLastUsedClipboardText = true
             try {
                 val prefs = getSharedPreferences("mantis_keyboard_prefs", MODE_PRIVATE)
                 prefs.edit {
@@ -535,13 +543,16 @@ class KeyboardService : InputMethodService(),
 
     private val currentWordTouchPoints = java.util.concurrent.CopyOnWriteArrayList<TouchPoint>()
     private var liveGestureJob: Job? = null
+    private var commitGestureJob: Job? = null
     private var autoCorrectForField = true
     private var allowPersonalizedLearning = true
     private var isAutoLandscapeFloating = false
 
     private fun learnFromInputSafely(word: String, prev1: String? = null, prev2: String? = null, boostImmediate: Boolean = false) {
         if (allowPersonalizedLearning) {
-            predictionEngine.learnFromInput(word, prev1, prev2, boostImmediate = boostImmediate)
+            serviceScope.launch(Dispatchers.IO) {
+                predictionEngine.learnFromInput(word, prev1, prev2, boostImmediate = boostImmediate)
+            }
         }
     }
 
@@ -704,6 +715,9 @@ class KeyboardService : InputMethodService(),
         viewModel = ViewModelProvider(this)[KeyboardViewModel::class.java]
         setupViewModelCallbacks()
         registerScreenshotObserver()
+        serviceScope.launch(Dispatchers.IO) {
+            EmojiProvider.initialize(this@KeyboardService)
+        }
 
         @Suppress("DEPRECATION")
         val filter = IntentFilter(Intent.ACTION_WALLPAPER_CHANGED)
@@ -762,12 +776,6 @@ class KeyboardService : InputMethodService(),
             }
         }
         
-        serviceScope.launch {
-            spellCheckerManager.suggestionsState.collect {
-                updateSuggestions()
-            }
-        }
-
         mSavedStateRegistryController.performRestore(null)
         mLifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
     }
@@ -777,7 +785,9 @@ class KeyboardService : InputMethodService(),
             when (action) {
                 is KeyboardViewModel.Action.InsertText -> handleChar(action.text)
                 is KeyboardViewModel.Action.UseClipboardItem -> useClipboardItem(action.item)
+                is KeyboardViewModel.Action.UpdateClipboardItem -> updateClipboardItem(action.oldItem, action.newText)
                 is KeyboardViewModel.Action.DeleteBackward -> handleDelete()
+                is KeyboardViewModel.Action.DeleteWordBackward -> handleDeleteWord()
                 is KeyboardViewModel.Action.InsertNewLine -> handleEnter()
                 is KeyboardViewModel.Action.ReplaceLastWord -> replaceLastWord(action.newWord, action.isLiteralFallback)
                 is KeyboardViewModel.Action.DeleteLearnedWord -> {
@@ -872,7 +882,7 @@ class KeyboardService : InputMethodService(),
     }
 
     private fun updateImeWindowForFloatingMode(isFloating: Boolean) {
-        predictionEngine.resetCalibration()
+        predictionEngine.setFloatingMode(isFloating)
         window?.window?.let { win ->
             val params = win.attributes
             if (isFloating) {
@@ -959,7 +969,6 @@ class KeyboardService : InputMethodService(),
                 clipboardManager.removePrimaryClipChangedListener(clipboardListener)
             } catch (_: Exception) {}
         }
-        spellCheckerManager.closeSession()
         voiceRecognitionHelper.destroy()
         serviceScope.cancel()
         
@@ -1043,6 +1052,7 @@ class KeyboardService : InputMethodService(),
         super.onWindowHidden()
         viewModel.cancelResizeMode()
         voiceRecognitionHelper.stopListening()
+        predictionEngine.flushPendingWrites()
 
         symbolsTypedCount = 0
         serviceScope.launch {
@@ -1091,6 +1101,7 @@ class KeyboardService : InputMethodService(),
         val effectiveAction = getEffectiveImeAction(attribute)
         mKeyboardView?.setImeAction(effectiveAction)
         if (restarting) {
+            pendingGestureState = null
             currentWordTouchPoints.clear()
             lastProcessedTextBefore = null
             updateSuggestions(force = true)
@@ -1127,6 +1138,7 @@ class KeyboardService : InputMethodService(),
         val noPersonalizedLearning = (info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
         autoCorrectForField = !isPassword && !isUrlOrEmail
         allowPersonalizedLearning = !isPassword && !isUrlOrEmail && !noPersonalizedLearning
+        pendingGestureState = null
         currentWordTouchPoints.clear()
         lastProcessedTextBefore = null
 
@@ -1170,39 +1182,66 @@ class KeyboardService : InputMethodService(),
                 viewModel.updateCurrentLocale(lang)
                 serviceScope.launch(Dispatchers.IO) {
                     predictionEngine.initialize(lang = lang, secondaryLangs = secondaryLangs, forceUserDictReload = true)
+                    predictionEngine.warmBigramIndices()
                 }
                 switchToLanguage(lang)
-
-                spellCheckerManager.closeSession()
-                spellCheckerManager.clearSuggestions()
-                spellCheckerManager.initSession()
             }
         }
     }
 
     private var lastProcessedTextBefore: String? = null
-    private var updateSuggestionsJob: Job? = null
+    private var lastProcessedShouldCapitalize: Boolean = false
+    private var activeComputeKey: Pair<String, Boolean>? = null
+    private var updateSuggestionsDebounceJob: Job? = null
+    private var updateSuggestionsComputeJob: Job? = null
 
-    fun updateSuggestions(force: Boolean = false) {
+    private data class PendingGestureState(
+        val alternatives: List<String>,
+        val afterText: String
+    )
+
+    @Volatile
+    private var pendingGestureState: PendingGestureState? = null
+
+    fun updateSuggestions(force: Boolean = false, immediate: Boolean = false) {
         if (force) {
             lastProcessedTextBefore = null
+            activeComputeKey = null
+            updateSuggestionsDebounceJob?.cancel()
+            updateSuggestionsComputeJob?.cancel()
+        } else {
+            updateSuggestionsDebounceJob?.cancel()
         }
-        updateSuggestionsJob?.cancel()
-        updateSuggestionsJob = serviceScope.launch(Dispatchers.Default) {
+
+        if (immediate) {
+            dispatchSuggestionsUpdateIfNeeded(force)
+            return
+        }
+
+        updateSuggestionsDebounceJob = serviceScope.launch {
             delay(15.milliseconds)
-            val textBeforeSequence = withContext(Dispatchers.Main) {
-                currentInputConnection?.getTextBeforeCursor(40, 0) ?: ""
-            }
-            val textBefore = textBeforeSequence.toString()
+            dispatchSuggestionsUpdateIfNeeded(force)
+        }
+    }
 
-            val capsMode = withContext(Dispatchers.Main) {
-                currentInputConnection?.getCursorCapsMode(TextUtils.CAP_MODE_SENTENCES or TextUtils.CAP_MODE_WORDS) ?: 0
-            }
-            val isShifted = mKeyboardView?.shifted == true
-            val shouldCapitalize = (capsMode != 0) || isShifted
+    private fun dispatchSuggestionsUpdateIfNeeded(force: Boolean) {
+        val ic = currentInputConnection
+        val textBefore = ic?.getTextBeforeCursor(40, 0)?.toString() ?: ""
+        val capsMode = ic?.getCursorCapsMode(TextUtils.CAP_MODE_SENTENCES or TextUtils.CAP_MODE_WORDS) ?: 0
+        val isShifted = mKeyboardView?.shifted == true
+        val shouldCapitalize = (capsMode != 0) || isShifted
+        val queryKey = textBefore to shouldCapitalize
 
-            if (!force && textBefore == lastProcessedTextBefore) return@launch
-            lastProcessedTextBefore = textBefore
+        if (!force && textBefore == lastProcessedTextBefore && shouldCapitalize == lastProcessedShouldCapitalize) {
+            return
+        }
+        if (!force && updateSuggestionsComputeJob?.isActive == true && activeComputeKey == queryKey) {
+            return
+        }
+
+        updateSuggestionsComputeJob?.cancel()
+        activeComputeKey = queryKey
+        updateSuggestionsComputeJob = serviceScope.launch(Dispatchers.Default) {
 
             val history = viewModel.clipboardHistory.value
             val topHistoryItem = history.firstOrNull()
@@ -1226,19 +1265,17 @@ class KeyboardService : InputMethodService(),
                 }
             } else null
 
+            val hasActiveToken = textBefore.isNotEmpty() && !textBefore.last().isWhitespace()
             val rawTokens = textBefore.trim().split(" ", "\n", "\t").filter { it.isNotEmpty() }
-            val rawLastToken = if (textBefore.isNotEmpty() && !textBefore.endsWith(" ")) {
-                rawTokens.lastOrNull() ?: ""
-            } else ""
+            val rawLastToken = if (hasActiveToken) rawTokens.lastOrNull() ?: "" else ""
 
             val sanitizedLast = WordSanitizer.sanitizeToken(rawLastToken)
             val cleanLastWord = sanitizedLast.cleanWord
 
-            val prev1Token = if (cleanLastWord.isEmpty()) rawTokens.lastOrNull() else rawTokens.getOrNull(rawTokens.size - 2)
-            val prev2Token = if (cleanLastWord.isEmpty()) rawTokens.getOrNull(rawTokens.size - 2) else rawTokens.getOrNull(rawTokens.size - 3)
-
-            val prev1 = WordSanitizer.sanitizeToken(prev1Token ?: "").cleanWord
-            val prev2 = WordSanitizer.sanitizeToken(prev2Token ?: "").cleanWord
+            val (prev1, prev2) = WordSanitizer.extractPreviousContext(
+                textBefore,
+                hasActiveCurrentToken = rawLastToken.isNotEmpty()
+            )
 
             val localSuggestions = mutableListOf<String>()
 
@@ -1289,11 +1326,12 @@ class KeyboardService : InputMethodService(),
                     } else {
                         localSuggestions.add(cleanLastWord)
                     }
-
-                    spellCheckerManager.fetchSuggestions(cleanLastWord)
                 }
             } else {
-                if (textBefore.isEmpty()) {
+                val gestureState = pendingGestureState
+                if (gestureState != null && gestureState.alternatives.size > 1 && textBefore == gestureState.afterText) {
+                    localSuggestions.addAll(gestureState.alternatives)
+                } else if (textBefore.isEmpty()) {
                     currentWordTouchPoints.clear()
                     if (clipToSuggest != null && topHistoryItem != null) {
                         val displayLabel = if (topHistoryItem.isImage) {
@@ -1320,17 +1358,25 @@ class KeyboardService : InputMethodService(),
                 }
             }
             
-            if (cleanLastWord.length >= 2) {
+            if (cleanLastWord.length >= 3) {
                 try {
                     EmojiProvider.initialize(this@KeyboardService)
-                    val matchingEmojis = emojiProvider.searchEmojis(cleanLastWord)
+                    val matchingEmojis = emojiProvider.searchContextualEmojis(
+                        query = cleanLastWord,
+                        locale = viewModel.currentLocale.value,
+                        limit = 1
+                    )
                     if (matchingEmojis.isNotEmpty()) {
                         val emojiToAdd = matchingEmojis.first()
                         if (!localSuggestions.contains(emojiToAdd)) {
-                            if (localSuggestions.size >= 3) {
-                                localSuggestions[2] = emojiToAdd
-                            } else {
+                            val primary = localSuggestions.firstOrNull() ?: ""
+                            val allowReplaceThird = localSuggestions.size < 3 ||
+                                primary.equals(cleanLastWord, ignoreCase = true) ||
+                                PredictionEngine.stripAccents(primary.lowercase()) == PredictionEngine.stripAccents(cleanLastWord.lowercase())
+                            if (localSuggestions.size < 3) {
                                 localSuggestions.add(emojiToAdd)
+                            } else if (allowReplaceThird) {
+                                localSuggestions[2] = emojiToAdd
                             }
                         }
                     }
@@ -1341,6 +1387,11 @@ class KeyboardService : InputMethodService(),
 
             val finalSuggestions = localSuggestions.distinct().take(3)
             withContext(Dispatchers.Main) {
+                lastProcessedTextBefore = textBefore
+                lastProcessedShouldCapitalize = shouldCapitalize
+                if (activeComputeKey == queryKey) {
+                    activeComputeKey = null
+                }
                 viewModel.updateSuggestions(finalSuggestions)
             }
         }
@@ -1361,10 +1412,16 @@ class KeyboardService : InputMethodService(),
         }
     }
 
-    private val textEditingEngine by lazy { TextEditingEngine(this, predictionEngine) }
+    private val textEditingEngine by lazy {
+        TextEditingEngine(this, predictionEngine) { block ->
+            serviceScope.launch(Dispatchers.IO) { block() }
+        }
+    }
 
     fun handleChar(text: String) {
         val ic = currentInputConnection ?: return
+        pendingGestureState = null
+        val isSeparator = text == " " || text == "\n"
         textEditingEngine.handleChar(
             text = text,
             ic = ic,
@@ -1378,13 +1435,14 @@ class KeyboardService : InputMethodService(),
             onSymbolsTypedCountChanged = { symbolsTypedCount = it },
             onStateUpdated = {
                 updateShiftState()
-                updateSuggestions()
+                updateSuggestions(immediate = isSeparator)
             }
         )
     }
 
     fun handleDelete() {
         val ic = currentInputConnection ?: return
+        pendingGestureState = null
         textEditingEngine.handleDelete(
             ic = ic,
             keyboardView = mKeyboardView,
@@ -1400,22 +1458,44 @@ class KeyboardService : InputMethodService(),
         )
     }
 
+    fun handleDeleteWord() {
+        val ic = currentInputConnection ?: return
+        pendingGestureState = null
+        textEditingEngine.handleDeleteWord(
+            ic = ic,
+            keyboardView = mKeyboardView,
+            currentWordTouchPoints = currentWordTouchPoints,
+            onStateUpdated = {
+                updateShiftState()
+                updateSuggestions()
+            }
+        )
+    }
+
     fun replaceLastWord(newWord: String, isLiteralFallback: Boolean = false) {
         val ic = currentInputConnection ?: return
+        pendingGestureState = null
+        val previousSwiped = textEditingEngine.lastSwipedWord
         val latestClip = viewModel.clipboardHistory.value.firstOrNull()?.text ?: ""
         if (newWord.trim() == latestClip.trim()) {
             lastUsedClipboardText = latestClip
         }
         if (currentWordTouchPoints.isNotEmpty()) {
-            predictionEngine.registerConfirmedWordTouch(ArrayList(currentWordTouchPoints), newWord.trim())
+            val touchSnapshot = ArrayList(currentWordTouchPoints)
             currentWordTouchPoints.clear()
+            serviceScope.launch(Dispatchers.IO) {
+                predictionEngine.registerConfirmedWordTouch(touchSnapshot, newWord.trim())
+            }
         }
         textEditingEngine.replaceLastWord(newWord, ic)
         val cleanWord = WordSanitizer.sanitizeToken(newWord.trim()).cleanWord
-        val textBefore = ic.getTextBeforeCursor(40, 0)?.toString() ?: ""
-        val words = textBefore.split(" ", "\n", "\t").filter { it.isNotEmpty() }
-        val prev1 = if (words.size > 1) words[words.size - 2] else null
-        val prev2 = if (words.size > 2) words[words.size - 3] else null
+        val textBefore = ic.getTextBeforeCursor(80, 0)?.toString() ?: ""
+        val (prev1, prev2) = WordSanitizer.extractPreviousContext(textBefore, hasActiveCurrentToken = true)
+        if (previousSwiped != null && cleanWord.isNotEmpty() && previousSwiped.lowercase() != cleanWord.lowercase() && allowPersonalizedLearning) {
+            serviceScope.launch(Dispatchers.IO) {
+                predictionEngine.unlearnCorrection(previousSwiped, prev1, prev2)
+            }
+        }
         if (cleanWord.isNotEmpty()) {
             learnFromInputSafely(cleanWord, prev1, prev2, boostImmediate = isLiteralFallback)
         }
@@ -1430,6 +1510,7 @@ class KeyboardService : InputMethodService(),
     fun handleEnter() {
         val ic = currentInputConnection ?: return
         val ei = currentInputEditorInfo ?: return
+        pendingGestureState = null
         val action = getEffectiveImeAction(ei)
         val isEditorAction = action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED
 
@@ -1437,6 +1518,9 @@ class KeyboardService : InputMethodService(),
             ic = ic,
             editorInfo = ei,
             allowPersonalizedLearning = allowPersonalizedLearning,
+            autoCorrect = autoCorrect,
+            autoCorrectForField = autoCorrectForField,
+            currentWordTouchPoints = currentWordTouchPoints,
             onStateUpdated = {
                 updateShiftState()
                 if (isEditorAction) {
@@ -1456,39 +1540,64 @@ class KeyboardService : InputMethodService(),
         )
     }
 
-    fun handleLiveGesture(points: List<PointF>, keys: List<KeyboardLayoutEngine.Key>) {
+    fun isLearnedWord(word: String): Boolean = predictionEngine.isLearnedWord(word)
+
+    fun handleLiveGesture(points: List<PointF>, keys: List<KeyboardLayoutEngine.Key>, timestamps: List<Long> = emptyList()) {
         if (points.size < 2) return
+
+        val beforeNow = currentInputConnection?.getTextBeforeCursor(80, 0)?.toString() ?: ""
+        val (prev1, prev2) = WordSanitizer.extractPreviousContext(beforeNow, hasActiveCurrentToken = false)
 
         liveGestureJob?.cancel()
         liveGestureJob = serviceScope.launch(Dispatchers.IO) {
             val charPoints = keys.filter { it.type == KeyboardLayoutEngine.KeyType.CHAR && it.value.length == 1 && it.value[0].isLetter() }
                 .map { PredictionEngine.CharPoint(it.value[0], it.cx, it.cy) }
 
-            val suggestions = predictionEngine.getGestureSuggestions(points, charPoints, limit = 4)
+            val suggestions = predictionEngine.getGestureSuggestions(
+                points = points,
+                keyMap = charPoints,
+                limit = 4,
+                previousWord = prev1,
+                prev2 = prev2,
+                timestamps = timestamps
+            )
 
             if (!isActive) return@launch
             withContext(Dispatchers.Main) {
                 if (suggestions.isNotEmpty()) {
+                    mKeyboardView?.livePredictedWord = suggestions.first().text
                     viewModel.updateSuggestions(suggestions.map { it.text })
                 }
             }
         }
     }
 
-    fun handleGesture(points: List<PointF>, keys: List<KeyboardLayoutEngine.Key>) {
+    fun handleGesture(points: List<PointF>, keys: List<KeyboardLayoutEngine.Key>, timestamps: List<Long> = emptyList()) {
         if (points.size < 2) return
 
+        val beforeSnapshot = currentInputConnection?.getTextBeforeCursor(80, 0)?.toString() ?: ""
+        val (prev1Context, prev2Context) = WordSanitizer.extractPreviousContext(beforeSnapshot, hasActiveCurrentToken = false)
+
+        val isShiftAtGesture = mKeyboardView?.shifted == true
         liveGestureJob?.cancel()
-        liveGestureJob = serviceScope.launch(Dispatchers.IO) {
+        mKeyboardView?.livePredictedWord = ""
+        commitGestureJob = serviceScope.launch(Dispatchers.IO) {
             val charPoints = keys.filter { it.type == KeyboardLayoutEngine.KeyType.CHAR && it.value.length == 1 && it.value[0].isLetter() }
                 .map { PredictionEngine.CharPoint(it.value[0], it.cx, it.cy) }
 
-            val suggestions = predictionEngine.getGestureSuggestions(points, charPoints, limit = 5)
+            val suggestions = predictionEngine.getGestureSuggestions(
+                points = points,
+                keyMap = charPoints,
+                limit = 5,
+                previousWord = prev1Context,
+                prev2 = prev2Context,
+                timestamps = timestamps
+            )
 
             withContext(Dispatchers.Main) {
                 if (suggestions.isNotEmpty()) {
                     val best = suggestions.first()
-                    val textToCommit = if (mKeyboardView?.shifted == true) {
+                    val textToCommit = if (isShiftAtGesture) {
                         best.text.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }
                     } else {
                         best.text
@@ -1496,23 +1605,39 @@ class KeyboardService : InputMethodService(),
 
                     if (best.confidence >= 0.12f || best.score >= 30.0) {
                         val ic = currentInputConnection
+                        val textBeforeCommit = ic?.getTextBeforeCursor(40, 0)?.toString() ?: ""
+                        val lastCh = textBeforeCommit.lastOrNull()
+                        val needsLeadingSpace = lastCh != null && !lastCh.isWhitespace() &&
+                            (lastCh.isLetterOrDigit() || lastCh in setOf('.', ',', '!', '?', ';', ':', ')', ']', '}', '"', '\''))
+                        val commitPayload = if (needsLeadingSpace) " $textToCommit " else "$textToCommit "
+
                         ic?.beginBatchEdit()
-                        ic?.commitText("$textToCommit ", 1)
+                        ic?.commitText(commitPayload, 1)
                         ic?.endBatchEdit()
                         textEditingEngine.lastSwipedWord = textToCommit
 
-                        val textBefore = ic?.getTextBeforeCursor(40, 0) ?: ""
-                        val words = textBefore.split(" ", "\n", "\t").filter { it.isNotEmpty() }
-                        val prev1 = if (words.size > 1) words[words.size - 2] else null
-                        val prev2 = if (words.size > 2) words[words.size - 3] else null
-                        learnFromInputSafely(textToCommit, prev1, prev2)
+                        val altList = suggestions.map { cand ->
+                            if (isShiftAtGesture) {
+                                cand.text.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }
+                            } else {
+                                cand.text
+                            }
+                        }.distinct().take(3)
+
+                        val textBefore = ic?.getTextBeforeCursor(40, 0)?.toString() ?: ""
+                        pendingGestureState = if (altList.size > 1) {
+                            PendingGestureState(altList, textBefore)
+                        } else {
+                            null
+                        }
+                        learnFromInputSafely(textToCommit, prev1Context, prev2Context)
                         currentWordTouchPoints.clear()
 
                         if (mKeyboardView?.shifted == true && mKeyboardView?.capsLock == false) {
                             mKeyboardView?.shifted = false
                         }
                         updateShiftState()
-                        updateSuggestions()
+                        updateSuggestions(force = true)
                     }
                 }
             }
@@ -1520,16 +1645,20 @@ class KeyboardService : InputMethodService(),
     }
 
     fun moveCursor(direction: Int) {
-        val ic = currentInputConnection ?: return
-        currentWordTouchPoints.clear()
-        if (direction > 0) {
-            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT))
-        } else {
-            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_LEFT))
+        if (viewModel.isClipboardEditActive) {
+            viewModel.moveClipboardEditCursor(direction)
+            return
         }
+        val ic = currentInputConnection ?: return
+        pendingGestureState = null
+        currentWordTouchPoints.clear()
+        val keyCode = if (direction > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
+        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
     }
 
     fun useClipboardItem(item: ClipboardItem) {
+        pendingGestureState = null
         if (item.isImage) {
             commitImageContent(item)
         } else {
@@ -1654,6 +1783,27 @@ class KeyboardService : InputMethodService(),
             }
         } catch (e: Exception) {
             e.printStackTrace()
+        }
+    }
+
+    fun updateClipboardItem(oldItem: ClipboardItem, newText: String) {
+        serviceScope.launch(Dispatchers.IO) {
+            ClipboardHistoryManager.updateItem(this@KeyboardService, oldItem, newText)
+            try {
+                if (::clipboardManager.isInitialized) {
+                    isSettingInternalClip = true
+                    internalClipSetTimestamp = System.currentTimeMillis()
+                    lastImportedTextClipSignature = "#${newText.trim()}"
+                    lastImportedTextClipTimestamp = System.currentTimeMillis()
+                    withContext(Dispatchers.Main) {
+                        clipboardManager.setPrimaryClip(ClipData.newPlainText("Copied", newText))
+                    }
+                }
+            } catch (_: Exception) {}
+            if (lastUsedClipboardText?.trim() == oldItem.text.trim()) {
+                lastUsedClipboardText = null
+            }
+            refreshClipboardHistory(triggerSuggestionsUpdate = true)
         }
     }
 

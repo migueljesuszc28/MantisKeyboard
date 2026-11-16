@@ -38,11 +38,16 @@ class KeyPreviewManager(private val context: Context) {
     private class PreviewHolder(val context: Context) {
         var popupWindow: PopupWindow? = null
         var previewView: KeyPreviewView? = null
+        var entryAnimator: ValueAnimator? = null
         var exitAnimator: ValueAnimator? = null
         var activeKey: KeyboardLayoutEngine.Key? = null
         var activePointerId: Int = -1
+        var lastWidth: Int = -1
+        var lastHeight: Int = -1
+        var appliedThemeVersion: Int = -1
 
         fun dismissInternal() {
+            cancelEntryAnimation()
             try {
                 if (popupWindow?.isShowing == true) {
                     popupWindow?.dismiss()
@@ -50,6 +55,12 @@ class KeyPreviewManager(private val context: Context) {
             } catch (_: Exception) {}
             activeKey = null
             activePointerId = -1
+        }
+
+        fun cancelEntryAnimation() {
+            entryAnimator?.removeAllListeners()
+            entryAnimator?.cancel()
+            entryAnimator = null
         }
 
         fun cancelExitAnimation() {
@@ -61,6 +72,7 @@ class KeyPreviewManager(private val context: Context) {
 
     private val pool = mutableListOf<PreviewHolder>()
     private var keyboardRenderer: KeyboardRenderer? = null
+    private var themeVersion: Int = 0
 
     var isEnabled: Boolean = true
 
@@ -80,8 +92,11 @@ class KeyPreviewManager(private val context: Context) {
         popupStrokeColor = if (renderer.strokeWidth > 0) renderer.colorStroke else Color.TRANSPARENT
         popupShadowColor = if (renderer.colorPopupShadow != 0) renderer.colorPopupShadow else "#40000000".toColorInt()
         typeface = renderer.sharedTypeface
-        pool.forEach { holder ->
+        themeVersion++
+        for (i in pool.indices) {
+            val holder = pool[i]
             holder.previewView?.updateTheme(popupBgColor, popupTextColor, popupStrokeColor, popupShadowColor, typeface, renderer)
+            holder.appliedThemeVersion = themeVersion
         }
     }
 
@@ -104,7 +119,7 @@ class KeyPreviewManager(private val context: Context) {
         }
 
         // Buscar un holder asignado a este pointerId o a esta tecla
-        var holder = pool.find { it.activePointerId == pointerId || it.activeKey == key }
+        var holder = pool.find { it.activePointerId == pointerId || it.activeKey === key }
         if (holder == null) {
             // Buscar uno inactivo
             holder = pool.find { it.popupWindow?.isShowing != true }
@@ -118,13 +133,16 @@ class KeyPreviewManager(private val context: Context) {
             }
         }
 
-        if (holder.activeKey != null && holder.activeKey != key && holder.popupWindow?.isShowing == true) {
+        if (holder.activeKey != null && holder.activeKey !== key && holder.popupWindow?.isShowing == true) {
             holder.dismissInternal()
         }
 
         holder.activeKey = key
         holder.activePointerId = pointerId
         holder.cancelExitAnimation()
+        holder.cancelEntryAnimation()
+
+        val wasShowing = holder.popupWindow?.isShowing == true
 
         val prx = (key.rx * 1.35f * popupScale).coerceAtLeast(36f)
         val pry = (key.ry * 1.35f * popupScale).coerceAtLeast(36f)
@@ -157,25 +175,55 @@ class KeyPreviewManager(private val context: Context) {
             }
         }
 
-        holder.previewView?.apply {
-            updateTheme(popupBgColor, popupTextColor, popupStrokeColor, popupShadowColor, typeface, keyboardRenderer)
+        val previewView = holder.previewView
+        previewView?.apply {
+            if (holder.appliedThemeVersion != themeVersion) {
+                updateTheme(popupBgColor, popupTextColor, popupStrokeColor, popupShadowColor, typeface, keyboardRenderer)
+                holder.appliedThemeVersion = themeVersion
+            }
             setPreviewData(label, isRect, prx, pry)
-            alpha = 1.0f
-            scaleX = 1.0f
-            scaleY = 1.0f
-            requestLayout()
+            if (wasShowing) {
+                alpha = 1.0f
+                scaleX = 1.0f
+                scaleY = 1.0f
+            } else {
+                alpha = 0.65f
+                scaleX = 0.86f
+                scaleY = 0.86f
+                pivotX = w / 2f
+                pivotY = h * 0.85f
+            }
+            if (holder.lastWidth != w || holder.lastHeight != h) {
+                holder.lastWidth = w
+                holder.lastHeight = h
+                requestLayout()
+            }
         }
 
         holder.popupWindow?.width = w
         holder.popupWindow?.height = h
 
-        if (holder.popupWindow?.isShowing == true) {
+        if (wasShowing) {
             holder.popupWindow?.update(x, y, w, h)
-            holder.previewView?.invalidate()
         } else {
             try {
                 val anchor = parentView.rootView ?: parentView
                 holder.popupWindow?.showAtLocation(anchor, Gravity.NO_GRAVITY, x, y)
+                if (previewView != null) {
+                    val entryAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+                        duration = 55L
+                        interpolator = DecelerateInterpolator()
+                        addUpdateListener { animator ->
+                            val t = animator.animatedValue as Float
+                            previewView.alpha = 0.65f + 0.35f * t
+                            val s = 0.86f + 0.14f * t
+                            previewView.scaleX = s
+                            previewView.scaleY = s
+                        }
+                    }
+                    holder.entryAnimator = entryAnim
+                    entryAnim.start()
+                }
             } catch (e: Exception) {
                 android.util.Log.e("HexKB", "Error showing key preview", e)
             }
@@ -186,16 +234,16 @@ class KeyPreviewManager(private val context: Context) {
      * Oculta el preview asignado a un puntero táctil con animación suave de desvanecimiento (~60ms).
      */
     fun dismissPreviewForPointer(pointerId: Int = 0, immediate: Boolean = false) {
-        val holdersToDismiss = pool.filter { it.activePointerId == pointerId && it.popupWindow?.isShowing == true }
-        if (holdersToDismiss.isEmpty()) return
-
-        holdersToDismiss.forEach { holder ->
+        for (i in pool.indices) {
+            val holder = pool[i]
+            if (holder.activePointerId != pointerId || holder.popupWindow?.isShowing != true) continue
+            holder.cancelEntryAnimation()
             holder.cancelExitAnimation()
 
             if (immediate) {
                 holder.dismissInternal()
             } else {
-                val v = holder.previewView ?: run { holder.dismissInternal(); return@forEach }
+                val v = holder.previewView ?: run { holder.dismissInternal(); continue }
 
                 val anim = ValueAnimator.ofFloat(1.0f, 0.0f).apply {
                     duration = 60L
@@ -222,13 +270,15 @@ class KeyPreviewManager(private val context: Context) {
 
     fun dismissPreviewForKey(key: KeyboardLayoutEngine.Key?, immediate: Boolean = false) {
         if (key == null) return
-        val holdersToDismiss = pool.filter { it.activeKey == key && it.popupWindow?.isShowing == true }
-        holdersToDismiss.forEach { holder ->
+        for (i in pool.indices) {
+            val holder = pool[i]
+            if (holder.activeKey !== key || holder.popupWindow?.isShowing != true) continue
+            holder.cancelEntryAnimation()
             holder.cancelExitAnimation()
             if (immediate) {
                 holder.dismissInternal()
             } else {
-                val v = holder.previewView ?: run { holder.dismissInternal(); return@forEach }
+                val v = holder.previewView ?: run { holder.dismissInternal(); continue }
                 val anim = ValueAnimator.ofFloat(1.0f, 0.0f).apply {
                     duration = 60L
                     interpolator = DecelerateInterpolator()
@@ -259,6 +309,7 @@ class KeyPreviewManager(private val context: Context) {
     fun dismissAllPreviews(immediate: Boolean = false) {
         pool.forEach { holder ->
             if (holder.popupWindow?.isShowing == true) {
+                holder.cancelEntryAnimation()
                 holder.cancelExitAnimation()
                 if (immediate) {
                     holder.dismissInternal()
@@ -359,7 +410,8 @@ class KeyPreviewManager(private val context: Context) {
             path.reset()
             val r = renderer
             if (isRect || r == null) {
-                val cr = min(prx, pry) * 0.55f
+                val factor = (r?.qwertyKeyCornerFactor ?: 1.0f).coerceIn(0f, 1f)
+                val cr = min(prx, pry) * factor
                 rectF.set(cx - prx, cy - pry, cx + prx, cy + pry)
                 path.addRoundRect(rectF, cr, cr, Path.Direction.CW)
             } else {

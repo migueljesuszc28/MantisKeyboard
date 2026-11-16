@@ -2,9 +2,12 @@ package com.example.mantiskeyboard.logic.engine
 
 import android.content.Context
 import android.util.Log
+import android.util.LruCache
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
+import java.util.Arrays
+import java.util.BitSet
 
 /**
  * Encapsula la carga, mapeo en memoria y consultas sobre los archivos de
@@ -12,26 +15,50 @@ import java.nio.channels.FileChannel
  */
 class BinaryDictionary {
 
+    internal class BigramAddressIndex(
+        val addrs: IntArray,
+        val words: Array<String>
+    ) {
+        val isEmpty: Boolean get() = addrs.isEmpty()
+
+        fun resolve(addr: Int): String? {
+            val idx = Arrays.binarySearch(addrs, addr)
+            return if (idx >= 0) words[idx] else null
+        }
+
+        companion object {
+            val EMPTY = BigramAddressIndex(IntArray(0), emptyArray())
+        }
+    }
+
     data class LanguageBuffer(
         val langCode: String,
         val buffer: ByteBuffer,
         val headerSize: Int,
         val isPrimary: Boolean
-    )
+    ) {
+        @Volatile
+        internal var bigramIndex: BigramAddressIndex? = null
+        internal val bigramIndexLock = Any()
+    }
 
     data class ParsedNode(
         val word: String,
         val isTerminal: Boolean,
         val frequency: Int,
         val childrenAddr: Int?,
-        val addressBase: Int
+        val addressBase: Int,
+        val nodeStartAddr: Int = addressBase
     )
 
     @Volatile
     var activeBuffers: List<LanguageBuffer> = emptyList()
         private set
 
+    private val bigramCache = LruCache<String, List<Pair<String, Double>>>(200)
+
     fun loadDictionaries(context: Context, primaryLang: String, secondaryLangs: List<String>) {
+        bigramCache.evictAll()
         val list = mutableListOf<LanguageBuffer>()
 
         loadDictionary(context, primaryLang, isPrimary = true)?.let { list.add(it) }
@@ -106,7 +133,10 @@ class BinaryDictionary {
         }
     }
 
+    private val scratchSb = ThreadLocal.withInitial { StringBuilder(24) }
+
     fun parseNextNode(buffer: ByteBuffer, prefix: String): ParsedNode {
+        val nodeStartAddr = buffer.position()
         val flags = buffer.get().toInt() and 0xFF
         val addrType = flags and 0xC0
         val hasMultipleChars = (flags and 0x20) != 0
@@ -114,22 +144,25 @@ class BinaryDictionary {
         val hasShortcuts = (flags and 0x08) != 0
         val hasBigrams = (flags and 0x04) != 0
 
-        val sb = StringBuilder()
-        if (hasMultipleChars) {
+        val fullWord = if (hasMultipleChars) {
+            val sb = scratchSb.get()!!
+            sb.setLength(0)
+            sb.append(prefix)
             while (true) {
                 val c = readChar(buffer) ?: break
                 if (Character.isValidCodePoint(c)) {
                     sb.appendCodePoint(c)
                 }
             }
+            sb.toString()
         } else {
-            readChar(buffer)?.let { c ->
-                if (Character.isValidCodePoint(c)) {
-                    sb.appendCodePoint(c)
-                }
+            val c = readChar(buffer)
+            if (c != null && Character.isValidCodePoint(c)) {
+                if (c <= 0xFFFF) prefix + c.toChar() else prefix + String(Character.toChars(c))
+            } else {
+                prefix
             }
         }
-        val fullWord = prefix + sb.toString()
 
         var freq = -1
         if (isTerminal) {
@@ -177,12 +210,271 @@ class BinaryDictionary {
             }
         }
 
-        return ParsedNode(fullWord, isTerminal, freq, childrenAddr, addressBase)
+        return ParsedNode(fullWord, isTerminal, freq, childrenAddr, addressBase, nodeStartAddr)
+    }
+
+    fun warmBigramIndices() {
+        for (langBuf in activeBuffers) {
+            getOrBuildBigramIndex(langBuf)
+        }
+    }
+
+    private fun getOrBuildBigramIndex(langBuf: LanguageBuffer): BigramAddressIndex {
+        langBuf.bigramIndex?.let { return it }
+        synchronized(langBuf.bigramIndexLock) {
+            langBuf.bigramIndex?.let { return it }
+            val index = buildBigramAddressIndex(langBuf)
+            langBuf.bigramIndex = index
+            return index
+        }
+    }
+
+    private fun buildBigramAddressIndex(langBuf: LanguageBuffer): BigramAddressIndex {
+        val buf = langBuf.buffer.duplicate().order(ByteOrder.BIG_ENDIAN)
+        val limit = buf.limit()
+        val headerSize = langBuf.headerSize
+        val targets = BitSet()
+        var targetCount = 0
+
+        // Pasada 1: recorrido iterativo sin asignaciones de String para detectar qué direcciones son objetivos de bigramas
+        var stack = IntArray(256)
+        var stackTop = 0
+        stack[stackTop++] = headerSize
+
+        while (stackTop > 0) {
+            val pos = stack[--stackTop]
+            if (pos < headerSize || pos >= limit) continue
+            buf.position(pos)
+            val count = try { readPtNodeCount(buf) } catch (_: Exception) { 0 }
+
+            for (i in 0 until count) {
+                if (!buf.hasRemaining()) break
+                val flags = buf.get().toInt() and 0xFF
+                val addrType = flags and 0xC0
+                val hasMultipleChars = (flags and 0x20) != 0
+                val isTerminal = (flags and 0x10) != 0
+                val hasShortcuts = (flags and 0x08) != 0
+                val hasBigrams = (flags and 0x04) != 0
+
+                if (hasMultipleChars) {
+                    while (readChar(buf) != null) {}
+                } else {
+                    readChar(buf)
+                }
+
+                if (isTerminal && buf.hasRemaining()) {
+                    buf.get()
+                }
+
+                val addressBase = buf.position()
+                val childrenAddr: Int? = when (addrType) {
+                    0x00 -> null
+                    0x40 -> if (buf.hasRemaining()) buf.get().toInt() and 0xFF else null
+                    0x80 -> if (buf.remaining() >= 2) buf.short.toInt() and 0xFFFF else null
+                    else -> {
+                        if (buf.remaining() >= 3) {
+                            val b1 = buf.get().toInt() and 0xFF
+                            val b2 = buf.get().toInt() and 0xFF
+                            val b3 = buf.get().toInt() and 0xFF
+                            (b1 shl 16) or (b2 shl 8) or b3
+                        } else null
+                    }
+                }
+
+                if (childrenAddr != null) {
+                    val childAbs = addressBase + childrenAddr
+                    if (childAbs in headerSize until limit) {
+                        if (stackTop == stack.size) {
+                            stack = stack.copyOf(stack.size * 2)
+                        }
+                        stack[stackTop++] = childAbs
+                    }
+                }
+
+                if (isTerminal && hasShortcuts && buf.remaining() >= 2) {
+                    val size = buf.short.toInt() and 0xFFFF
+                    val targetPos = buf.position() + size - 2
+                    if (targetPos in 0..limit) buf.position(targetPos)
+                }
+
+                if (isTerminal && hasBigrams) {
+                    while (buf.hasRemaining()) {
+                        val bFlags = buf.get().toInt() and 0xFF
+                        val isNegative = (bFlags and 0x40) != 0
+                        val bAddrType = bFlags and 0x30
+                        val offsetBase = buf.position()
+
+                        var offset = 0
+                        when (bAddrType) {
+                            0x10 -> if (buf.hasRemaining()) offset = buf.get().toInt() and 0xFF
+                            0x20 -> if (buf.remaining() >= 2) offset = buf.short.toInt() and 0xFFFF
+                            0x30 -> {
+                                if (buf.remaining() >= 3) {
+                                    val b1 = buf.get().toInt() and 0xFF
+                                    val b2 = buf.get().toInt() and 0xFF
+                                    val b3 = buf.get().toInt() and 0xFF
+                                    offset = (b1 shl 16) or (b2 shl 8) or b3
+                                }
+                            }
+                        }
+
+                        if (offset > 0) {
+                            val targetAddr = if (isNegative) offsetBase - offset else offsetBase + offset
+                            if (targetAddr in headerSize until limit && !targets.get(targetAddr)) {
+                                targets.set(targetAddr)
+                                targetCount++
+                            }
+                        }
+
+                        if ((bFlags and 0x80) == 0) break
+                    }
+                }
+            }
+        }
+
+        if (targetCount == 0) return BigramAddressIndex.EMPTY
+
+        // Pasada 2: resolver únicamente las palabras referenciadas por algún bigrama usando un único StringBuilder
+        val resolved = ArrayList<Pair<Int, String>>(targetCount)
+        val sb = StringBuilder(32)
+        val pass2Buf = langBuf.buffer.duplicate().order(ByteOrder.BIG_ENDIAN)
+        pass2Buf.position(headerSize)
+        val remaining = IntArray(1) { targetCount }
+
+        collectTargetWordsDfs(pass2Buf, targets, remaining, sb, resolved)
+
+        resolved.sortBy { it.first }
+        val addrs = IntArray(resolved.size)
+        val words = Array(resolved.size) { "" }
+        for (i in resolved.indices) {
+            addrs[i] = resolved[i].first
+            words[i] = resolved[i].second
+        }
+        return BigramAddressIndex(addrs, words)
+    }
+
+    private fun collectTargetWordsDfs(
+        buffer: ByteBuffer,
+        targets: BitSet,
+        remaining: IntArray,
+        sb: StringBuilder,
+        out: MutableList<Pair<Int, String>>
+    ) {
+        if (remaining[0] <= 0) return
+        val count = try { readPtNodeCount(buffer) } catch (_: Exception) { 0 }
+        val prefixLen = sb.length
+
+        repeat(count) {
+            if (!buffer.hasRemaining() || remaining[0] <= 0) {
+                sb.setLength(prefixLen)
+                return
+            }
+
+            sb.setLength(prefixLen)
+            val nodeStartAddr = buffer.position()
+            val flags = buffer.get().toInt() and 0xFF
+            val addrType = flags and 0xC0
+            val hasMultipleChars = (flags and 0x20) != 0
+            val isTerminal = (flags and 0x10) != 0
+            val hasShortcuts = (flags and 0x08) != 0
+            val hasBigrams = (flags and 0x04) != 0
+
+            if (hasMultipleChars) {
+                while (true) {
+                    val c = readChar(buffer) ?: break
+                    if (Character.isValidCodePoint(c)) {
+                        sb.appendCodePoint(c)
+                    }
+                }
+            } else {
+                readChar(buffer)?.let { c ->
+                    if (Character.isValidCodePoint(c)) {
+                        sb.appendCodePoint(c)
+                    }
+                }
+            }
+
+            if (isTerminal && buffer.hasRemaining()) {
+                buffer.get()
+            }
+
+            val addressBase = buffer.position()
+            val childrenAddr: Int? = when (addrType) {
+                0x00 -> null
+                0x40 -> if (buffer.hasRemaining()) buffer.get().toInt() and 0xFF else null
+                0x80 -> if (buffer.remaining() >= 2) buffer.short.toInt() and 0xFFFF else null
+                else -> {
+                    if (buffer.remaining() >= 3) {
+                        val b1 = buffer.get().toInt() and 0xFF
+                        val b2 = buffer.get().toInt() and 0xFF
+                        val b3 = buffer.get().toInt() and 0xFF
+                        (b1 shl 16) or (b2 shl 8) or b3
+                    } else null
+                }
+            }
+
+            if (isTerminal && hasShortcuts && buffer.remaining() >= 2) {
+                val size = buffer.short.toInt() and 0xFFFF
+                val targetPos = buffer.position() + size - 2
+                if (targetPos in 0..buffer.limit()) {
+                    buffer.position(targetPos)
+                }
+            }
+
+            if (isTerminal && hasBigrams) {
+                while (buffer.hasRemaining()) {
+                    val bFlags = buffer.get().toInt() and 0xFF
+                    when (bFlags and 0x30) {
+                        0x10 -> if (buffer.hasRemaining()) buffer.get()
+                        0x20 -> if (buffer.remaining() >= 2) buffer.short
+                        0x30 -> {
+                            if (buffer.remaining() >= 3) {
+                                buffer.get()
+                                buffer.short
+                            }
+                        }
+                    }
+                    if ((bFlags and 0x80) == 0) break
+                }
+            }
+
+            val childAbs = if (childrenAddr != null) addressBase + childrenAddr else -1
+            val hitStart = targets.get(nodeStartAddr)
+            val hitBase = targets.get(addressBase)
+            val hitChild = childAbs >= 0 && targets.get(childAbs)
+
+            if (hitStart || hitBase || hitChild) {
+                val word = sb.toString()
+                if (hitStart) {
+                    out.add(nodeStartAddr to word)
+                    targets.clear(nodeStartAddr)
+                    remaining[0]--
+                }
+                if (hitBase) {
+                    out.add(addressBase to word)
+                    targets.clear(addressBase)
+                    remaining[0]--
+                }
+                if (hitChild) {
+                    out.add(childAbs to word)
+                    targets.clear(childAbs)
+                    remaining[0]--
+                }
+            }
+
+            if (childAbs in 0 until buffer.limit() && remaining[0] > 0) {
+                val savedPos = buffer.position()
+                buffer.position(childAbs)
+                collectTargetWordsDfs(buffer, targets, remaining, sb, out)
+                buffer.position(savedPos)
+            }
+        }
+        sb.setLength(prefixLen)
     }
 
     /**
      * Resuelve predicciones de bigramas leyendo la tabla de bigramas
-     * y buscando la palabra objetivo en la dirección apuntada.
+     * y resolviendo en O(log N) mediante el índice precalculado.
      */
     fun getBinaryBigramPredictions(
         previousWord: String,
@@ -191,15 +483,30 @@ class BinaryDictionary {
     ): List<Pair<String, Double>> {
         val cleanPrev = previousWord.trim().lowercase()
         if (cleanPrev.isEmpty()) return emptyList()
+        val targetNorm = stripAccentsFn(cleanPrev)
 
         val results = mutableListOf<Pair<String, Double>>()
 
         for (langBuf in activeBuffers) {
+            val cacheKey = "${langBuf.langCode}|$cleanPrev"
+            val cached = bigramCache.get(cacheKey)
+            if (cached != null) {
+                results.addAll(cached)
+                continue
+            }
+
+            val index = getOrBuildBigramIndex(langBuf)
+            if (index.isEmpty) {
+                bigramCache.put(cacheKey, emptyList())
+                continue
+            }
+
             val dup = langBuf.buffer.duplicate().order(ByteOrder.BIG_ENDIAN)
             dup.position(langBuf.headerSize)
             val langWeight = if (langBuf.isPrimary) 1.0 else 0.95
 
-            val bigrams = findBigramsInBinary(dup, langBuf.headerSize, cleanPrev, langWeight, stripAccentsFn)
+            val bigrams = findBigramsInBinary(dup, langBuf.headerSize, cleanPrev, targetNorm, langWeight, stripAccentsFn, index)
+            bigramCache.put(cacheKey, bigrams)
             results.addAll(bigrams)
         }
 
@@ -216,8 +523,11 @@ class BinaryDictionary {
         buffer: ByteBuffer,
         rootHeaderSize: Int,
         targetWord: String,
+        targetNorm: String,
         langWeight: Double,
-        stripAccentsFn: (String) -> String
+        stripAccentsFn: (String) -> String,
+        index: BigramAddressIndex,
+        prefix: String = ""
     ): List<Pair<String, Double>> {
         val results = mutableListOf<Pair<String, Double>>()
         val count = try { readPtNodeCount(buffer) } catch (_: Exception) { 0 }
@@ -231,25 +541,27 @@ class BinaryDictionary {
             val hasShortcuts = (flags and 0x08) != 0
             val hasBigrams = (flags and 0x04) != 0
 
-            val sb = StringBuilder()
-            if (hasMultipleChars) {
+            val word = if (hasMultipleChars) {
+                val sb = scratchSb.get()!!
+                sb.setLength(0)
+                sb.append(prefix)
                 while (true) {
                     val c = readChar(buffer) ?: break
                     if (Character.isValidCodePoint(c)) {
                         sb.appendCodePoint(c)
                     }
                 }
+                sb.toString()
             } else {
-                readChar(buffer)?.let { c ->
-                    if (Character.isValidCodePoint(c)) {
-                        sb.appendCodePoint(c)
-                    }
+                val c = readChar(buffer)
+                if (c != null && Character.isValidCodePoint(c)) {
+                    if (c <= 0xFFFF) prefix + c.toChar() else prefix + String(Character.toChars(c))
+                } else {
+                    prefix
                 }
             }
-            val word = sb.toString()
 
-            var freq = -1
-            if (isTerminal) freq = if (buffer.hasRemaining()) buffer.get().toInt() and 0xFF else 0
+            if (isTerminal && buffer.hasRemaining()) buffer.get()
 
             val addressBase = buffer.position()
             val childrenAddr: Int? = when (addrType) {
@@ -272,16 +584,17 @@ class BinaryDictionary {
                 if (targetPos in 0..buffer.limit()) buffer.position(targetPos)
             }
 
-            val isMatch = isTerminal && (word.lowercase() == targetWord || stripAccentsFn(word.lowercase()) == stripAccentsFn(targetWord))
+            val wordLower = word.lowercase()
+            val wordNorm = stripAccentsFn(wordLower)
+            val isMatch = isTerminal && (wordLower == targetWord || wordNorm == targetNorm)
 
             if (isMatch && hasBigrams) {
-                val bigramEntries = mutableListOf<Pair<Int, Int>>() // Pair(targetAddr, freq)
-                val bigramStartPos = buffer.position()
-
                 while (buffer.hasRemaining()) {
                     val bFlags = buffer.get().toInt() and 0xFF
+                    val isNegative = (bFlags and 0x40) != 0
                     val bAddrType = bFlags and 0x30
                     val bFreq = (bFlags and 0x0F) * 16 + 10
+                    val offsetBase = buffer.position()
 
                     var offset = 0
                     when (bAddrType) {
@@ -298,23 +611,17 @@ class BinaryDictionary {
                     }
 
                     if (offset > 0) {
-                        val targetAddr = bigramStartPos + offset
-                        bigramEntries.add(Pair(targetAddr, bFreq))
+                        val targetAddr = if (isNegative) offsetBase - offset else offsetBase + offset
+                        if (targetAddr in rootHeaderSize until buffer.limit()) {
+                            val targetWordResolved = index.resolve(targetAddr)
+                            if (targetWordResolved != null) {
+                                val score = (bFreq / 255.0) * langWeight
+                                results.add(Pair(targetWordResolved, score))
+                            }
+                        }
                     }
 
                     if ((bFlags and 0x80) == 0) break
-                }
-
-                for ((targetAddr, bFreq) in bigramEntries) {
-                    if (targetAddr in 0 until buffer.limit()) {
-                        val rootBuf = buffer.duplicate().order(ByteOrder.BIG_ENDIAN)
-                        rootBuf.position(rootHeaderSize)
-                        val targetWordResolved = resolveWordAtAddress(rootBuf, targetAddr)
-                        if (targetWordResolved != null) {
-                            val score = (bFreq / 255.0) * langWeight
-                            results.add(Pair(targetWordResolved, score))
-                        }
-                    }
                 }
             } else if (isTerminal && hasBigrams) {
                 while (buffer.hasRemaining()) {
@@ -333,32 +640,15 @@ class BinaryDictionary {
                 }
             }
 
-            if (childrenAddr != null && targetWord.startsWith(word.lowercase())) {
+            if (childrenAddr != null && wordNorm.length < targetNorm.length &&
+                (targetWord.startsWith(wordLower) || targetNorm.startsWith(wordNorm))
+            ) {
                 val savedPos = buffer.position()
                 buffer.position(addressBase + childrenAddr)
-                results.addAll(findBigramsInBinary(buffer, rootHeaderSize, targetWord, langWeight, stripAccentsFn))
+                results.addAll(findBigramsInBinary(buffer, rootHeaderSize, targetWord, targetNorm, langWeight, stripAccentsFn, index, word))
                 buffer.position(savedPos)
             }
         }
         return results
-    }
-
-    private fun resolveWordAtAddress(buffer: ByteBuffer, targetAddr: Int, prefix: String = ""): String? {
-        val count = try { readPtNodeCount(buffer) } catch (_: Exception) { 0 }
-        repeat(count) {
-            if (!buffer.hasRemaining()) return null
-            val node = parseNextNode(buffer, prefix)
-            if (node.addressBase == targetAddr || (node.childrenAddr != null && (node.addressBase + node.childrenAddr) == targetAddr)) {
-                return node.word
-            }
-            if (node.childrenAddr != null) {
-                val savedPos = buffer.position()
-                buffer.position(node.addressBase + node.childrenAddr)
-                val found = resolveWordAtAddress(buffer, targetAddr, node.word)
-                if (found != null) return found
-                buffer.position(savedPos)
-            }
-        }
-        return null
     }
 }

@@ -332,7 +332,15 @@ class LongPressPopupManager(private val context: Context) {
             val p = min(w, h) * 0.08f
             path.reset()
             rectF.set(p, p, w - p, h - p)
-            val cornerRadius = min(rectF.width() / 2f, rectF.height() / 2f) * 0.55f
+            val r = renderer
+            val maxContainerRadius = min(rectF.width() / 2f, rectF.height() / 2f)
+            val cornerRadius = if (layout.key.isRectangular || r == null) {
+                val factor = (r?.qwertyKeyCornerFactor ?: 1.0f).coerceIn(0f, 1f)
+                maxContainerRadius * 0.55f * factor
+            } else {
+                val hexNorm = (r.hexKeyRounding / 0.50f).coerceIn(0f, 1f)
+                maxContainerRadius * (hexNorm * 0.98f).coerceAtMost(0.90f)
+            }
             path.addRoundRect(rectF, cornerRadius, cornerRadius, Path.Direction.CW)
 
             // Sombras y fondo M3 del contenedor
@@ -354,11 +362,11 @@ class LongPressPopupManager(private val context: Context) {
                 val isSelected = i == selectedIndex
 
                 if (isSelected) {
-                    val r = renderer
                     if (layout.key.isRectangular || r == null) {
                         val cellRx = sW * 0.48f
                         val cellRy = sH * 0.48f
-                        val cr = min(cellRx, cellRy) * 0.55f
+                        val factor = (r?.qwertyKeyCornerFactor ?: 1.0f).coerceIn(0f, 1f)
+                        val cr = min(cellRx, cellRy) * factor
                         rectF.set(kx - cellRx, ky - cellRy, kx + cellRx, ky + cellRy)
                         cellPath.reset()
                         cellPath.addRoundRect(rectF, cr, cr, Path.Direction.CW)

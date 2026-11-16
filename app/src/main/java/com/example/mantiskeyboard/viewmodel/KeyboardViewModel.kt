@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.text.BreakIterator
 import javax.inject.Inject
 
 @HiltViewModel
@@ -81,6 +82,18 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
 
     private val _isCredentialsSearchActive = MutableStateFlow(false)
     val isCredentialsSearchActive: StateFlow<Boolean> = _isCredentialsSearchActive.asStateFlow()
+
+    private val _editingClipboardItem = MutableStateFlow<ClipboardItem?>(null)
+    val editingClipboardItem: StateFlow<ClipboardItem?> = _editingClipboardItem.asStateFlow()
+
+    private val _clipboardEditText = MutableStateFlow("")
+    val clipboardEditText: StateFlow<String> = _clipboardEditText.asStateFlow()
+
+    private val _clipboardEditCursor = MutableStateFlow(0)
+    val clipboardEditCursor: StateFlow<Int> = _clipboardEditCursor.asStateFlow()
+
+    val isClipboardEditActive: Boolean
+        get() = _editingClipboardItem.value != null
 
     private val _recentEmojis = MutableStateFlow<List<String>>(emptyList())
     val recentEmojis: StateFlow<List<String>> = _recentEmojis.asStateFlow()
@@ -159,7 +172,9 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     sealed class Action {
         data class InsertText(val text: String) : Action()
         data class UseClipboardItem(val item: ClipboardItem) : Action()
+        data class UpdateClipboardItem(val oldItem: ClipboardItem, val newText: String) : Action()
         object DeleteBackward : Action()
+        object DeleteWordBackward : Action()
         object InsertNewLine : Action()
         data class ReplaceLastWord(val newWord: String, val isLiteralFallback: Boolean = false) : Action()
         data class DeleteLearnedWord(val word: String) : Action()
@@ -284,8 +299,9 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
             val defaultOffset = if (isButtonNav) 0 else 30
             val savedOffset = prefs[ThemeUtils.KEYBOARD_BOTTOM_OFFSET]
             _tempBottomOffset.value = if (isButtonNav && savedOffset == 30) 0 else (savedOffset ?: defaultOffset)
-            _resizeLayoutType.value = prefs[ThemeUtils.KEYBOARD_LAYOUT_TYPE] ?: "default"
-            _resizeKeySizePercent.value = prefs[ThemeUtils.KEYBOARD_KEY_SIZE] ?: 90
+            val layout = prefs[ThemeUtils.KEYBOARD_LAYOUT_TYPE] ?: "default"
+            _resizeLayoutType.value = layout
+            _resizeKeySizePercent.value = ThemeUtils.getKeySizeForLayout(prefs, layout)
             val numberRowMode = ThemeUtils.getNumberRowMode(prefs)
             _resizeShowNumberRow.value = (numberRowMode == ThemeUtils.NUMBER_ROW_ALWAYS)
             _isResizeMode.value = true
@@ -368,6 +384,9 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
 
     fun updateCurrentLocale(locale: String) {
         _currentLocale.value = locale
+        if (_emojiSearchQuery.value.isNotEmpty()) {
+            updateFilteredEmojiList()
+        }
     }
 
     fun setCurrentView(view: String, context: Context? = null) {
@@ -389,6 +408,11 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         } else {
             commitPendingRecentEmojis()
         }
+        if (view != "clipboard") {
+            _editingClipboardItem.value = null
+            _clipboardEditText.value = ""
+            _clipboardEditCursor.value = 0
+        }
         if (view != "credentials") {
             _credentialsSearchQuery.value = ""
             _isCredentialsSearchActive.value = false
@@ -397,9 +421,72 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         }
     }
 
+    fun startClipboardEdit(item: ClipboardItem) {
+        if (item.isImage) return
+        _clipboardItemWithOptions.value = null
+        _editingClipboardItem.value = item
+        _clipboardEditText.value = item.text
+        _clipboardEditCursor.value = item.text.length
+    }
+
+    fun cancelClipboardEdit() {
+        _editingClipboardItem.value = null
+        _clipboardEditText.value = ""
+        _clipboardEditCursor.value = 0
+    }
+
+    fun setClipboardEditCursor(offset: Int) {
+        _clipboardEditCursor.value = offset.coerceIn(0, _clipboardEditText.value.length)
+    }
+
+    fun moveClipboardEditCursor(direction: Int) {
+        val text = _clipboardEditText.value
+        val cursor = _clipboardEditCursor.value.coerceIn(0, text.length)
+        if (direction < 0 && cursor > 0) {
+            val it = BreakIterator.getCharacterInstance()
+            it.setText(text)
+            val prev = it.preceding(cursor)
+            _clipboardEditCursor.value = if (prev != BreakIterator.DONE) prev else (cursor - 1).coerceAtLeast(0)
+        } else if (direction > 0 && cursor < text.length) {
+            val it = BreakIterator.getCharacterInstance()
+            it.setText(text)
+            val next = it.following(cursor)
+            _clipboardEditCursor.value = if (next != BreakIterator.DONE) next else (cursor + 1).coerceAtMost(text.length)
+        }
+    }
+
+    fun clearClipboardEditText() {
+        _clipboardEditText.value = ""
+        _clipboardEditCursor.value = 0
+    }
+
+    fun saveClipboardEdit(context: Context) {
+        val oldItem = _editingClipboardItem.value ?: return
+        val trimmed = _clipboardEditText.value.trim()
+        if (trimmed.isEmpty()) return
+
+        val actionHandler = onActionRequested
+        if (actionHandler != null) {
+            actionHandler.invoke(Action.UpdateClipboardItem(oldItem, trimmed))
+        } else {
+            val appContext = context.applicationContext
+            viewModelScope.launch(Dispatchers.IO) {
+                com.example.mantiskeyboard.logic.managers.ClipboardHistoryManager.updateItem(
+                    appContext,
+                    oldItem,
+                    trimmed
+                )
+            }
+        }
+        cancelClipboardEdit()
+    }
+
     fun setEmojiSearchActive(active: Boolean) {
         _isEmojiSearchActive.value = active
-        if (!active) _emojiSearchQuery.value = ""
+        if (!active && _emojiSearchQuery.value.isNotEmpty()) {
+            _emojiSearchQuery.value = ""
+            updateFilteredEmojiList()
+        }
         onActionRequested?.invoke(Action.SetEmojiSearchActive(active))
     }
 
@@ -415,11 +502,19 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
 
     fun onEmojiSelected(emoji: String) {
         onActionRequested?.invoke(Action.InsertText(emoji))
-        setEmojiSearchActive(false)
+    }
+
+    fun isSearchModeActive(): Boolean {
+        return _isEmojiSearchActive.value || _isCredentialsSearchActive.value || _editingClipboardItem.value != null
     }
 
     fun onCharTyped(text: String) {
-        if (_isEmojiSearchActive.value) {
+        if (_editingClipboardItem.value != null) {
+            val current = _clipboardEditText.value
+            val cursor = _clipboardEditCursor.value.coerceIn(0, current.length)
+            _clipboardEditText.value = current.substring(0, cursor) + text + current.substring(cursor)
+            _clipboardEditCursor.value = cursor + text.length
+        } else if (_isEmojiSearchActive.value) {
             updateEmojiSearchQuery(_emojiSearchQuery.value + text)
         } else if (_isCredentialsSearchActive.value) {
             updateCredentialsSearchQuery(_credentialsSearchQuery.value + text)
@@ -429,7 +524,18 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     }
 
     fun onDelete() {
-        if (_isEmojiSearchActive.value) {
+        if (_editingClipboardItem.value != null) {
+            val current = _clipboardEditText.value
+            val cursor = _clipboardEditCursor.value.coerceIn(0, current.length)
+            if (cursor > 0) {
+                val it = BreakIterator.getCharacterInstance()
+                it.setText(current)
+                val prev = it.preceding(cursor)
+                val deleteStart = if (prev != BreakIterator.DONE) prev else (cursor - 1).coerceAtLeast(0)
+                _clipboardEditText.value = current.removeRange(deleteStart, cursor)
+                _clipboardEditCursor.value = deleteStart
+            }
+        } else if (_isEmojiSearchActive.value) {
             val current = _emojiSearchQuery.value
             if (current.isNotEmpty()) {
                 updateEmojiSearchQuery(current.dropLast(1))
@@ -448,8 +554,46 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         }
     }
 
+    fun onDeleteWord() {
+        if (_editingClipboardItem.value != null) {
+            val current = _clipboardEditText.value
+            val cursor = _clipboardEditCursor.value.coerceIn(0, current.length)
+            if (cursor > 0) {
+                var idx = cursor
+                if (current[idx - 1] == '\n') {
+                    idx--
+                } else {
+                    while (idx > 0 && (current[idx - 1] == ' ' || current[idx - 1] == '\t')) {
+                        idx--
+                    }
+                    if (idx > 0 && current[idx - 1] != '\n') {
+                        val lastCh = current[idx - 1]
+                        if (lastCh.isLetterOrDigit() || lastCh == '\'' || lastCh == '’') {
+                            while (idx > 0 && (current[idx - 1].isLetterOrDigit() || current[idx - 1] == '\'' || current[idx - 1] == '’')) {
+                                idx--
+                            }
+                        } else {
+                            val it = BreakIterator.getCharacterInstance()
+                            it.setText(current)
+                            val prev = it.preceding(idx)
+                            idx = if (prev != BreakIterator.DONE) prev else (idx - 1).coerceAtLeast(0)
+                        }
+                    }
+                }
+                _clipboardEditText.value = current.removeRange(idx, cursor)
+                _clipboardEditCursor.value = idx
+            }
+        } else if (isSearchModeActive()) {
+            onDelete()
+        } else {
+            onActionRequested?.invoke(Action.DeleteWordBackward)
+        }
+    }
+
     fun onEnter() {
-        if (_isEmojiSearchActive.value) {
+        if (_editingClipboardItem.value != null) {
+            onCharTyped("\n")
+        } else if (_isEmojiSearchActive.value) {
             setEmojiSearchActive(false)
         } else if (_isCredentialsSearchActive.value) {
             setCredentialsSearchActive(false)
@@ -490,6 +634,7 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     fun updateRecentEmojis(emojis: List<String>) {
         val effective = pendingRecentEmojis ?: emojis
         pendingRecentEmojis = null
+        if (_recentEmojis.value == effective && _filteredEmojiList.value.isNotEmpty()) return
         _recentEmojis.value = effective
         updateFilteredEmojiList()
     }
@@ -538,7 +683,7 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
             }
             list.addAll(EmojiProvider.flatGridItems)
         } else {
-            val filtered = EmojiProvider.searchEmojis(query)
+            val filtered = EmojiProvider.searchEmojis(query, _currentLocale.value)
             val collapsed = filtered.map { EmojiProvider.getEmojiFamily(it).neutral ?: it }.distinct()
 
             if (collapsed.isNotEmpty()) {
