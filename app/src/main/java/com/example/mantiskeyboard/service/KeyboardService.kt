@@ -739,6 +739,7 @@ class KeyboardService : InputMethodService(),
                 undoCorrectionOnBackspace = prefs[ThemeUtils.UNDO_CORRECTION_ON_BACKSPACE] ?: true
 
                 viewModel.updateCurrentLocale(lang)
+                viewModel.syncPersistedLayoutType(layoutType)
                 viewModel.setSkinTone(prefs[ThemeUtils.SELECTED_SKIN_TONE] ?: "")
                 viewModel.setGenderIndex(prefs[ThemeUtils.SELECTED_GENDER_INDEX] ?: 0)
                 
@@ -752,7 +753,6 @@ class KeyboardService : InputMethodService(),
                             view.language = lang
                             view.layoutType = layoutType
                             view.showNumberRow = showNumberRow
-                            view.buildLayoutExternally()
                         }
                     }
                 }
@@ -878,6 +878,19 @@ class KeyboardService : InputMethodService(),
                     minOf(screenHeight, centerY + cardHeightPx / 2 + sideMarginPx)
                 )
             }
+        } else if (viewModel.isResizeMode.value) {
+            val decorHeight = window?.window?.decorView?.height ?: 0
+            val cardHeight = viewModel.dockedCardHeightPx.value
+            val screenWidth = resources.displayMetrics.widthPixels
+            if (decorHeight > 0 && cardHeight in 1 until decorHeight) {
+                val top = decorHeight - cardHeight
+                outInsets.contentTopInsets = top
+                outInsets.visibleTopInsets = top
+            }
+            if (decorHeight > 0 && screenWidth > 0) {
+                outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
+                outInsets.touchableRegion.set(0, 0, screenWidth, decorHeight)
+            }
         }
     }
 
@@ -910,9 +923,11 @@ class KeyboardService : InputMethodService(),
                 win.attributes = params
                 
             } else {
-                // Modo Anclado (Docked): Restablecer alineación inferior y tamaño
+                // Modo Anclado (Docked): Restablecer alineación inferior y tamaño manteniendo ventana transparente
                 win.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT)
                 win.setGravity(android.view.Gravity.BOTTOM)
+                win.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+                win.decorView.setBackgroundColor(Color.TRANSPARENT)
                 win.clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
                 
                 params.x = 0
@@ -928,6 +943,10 @@ class KeyboardService : InputMethodService(),
 
     override fun onCreateInputView(): View {
         mLifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+        window?.window?.let { win ->
+            win.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            win.decorView.setBackgroundColor(Color.TRANSPARENT)
+        }
         
         val composeView = ComposeView(this).apply {
             mComposeView = this
@@ -1017,21 +1036,22 @@ class KeyboardService : InputMethodService(),
         window?.window?.let { win ->
             WindowCompat.setDecorFitsSystemWindows(win, false)
             win.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+            win.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            win.decorView.setBackgroundColor(Color.TRANSPARENT)
 
             if (isFloating) {
-                win.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
-                win.decorView.setBackgroundColor(Color.TRANSPARENT)
                 @Suppress("DEPRECATION")
                 win.navigationBarColor = Color.TRANSPARENT
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     win.setBackgroundBlurRadius(0)
                 }
             } else if (theme != null) {
+                val isGlassOrImage = theme.id == "glass" || theme.backgroundImageUri != null
                 @Suppress("DEPRECATION")
-                win.navigationBarColor = if (theme.id == "glass") Color.TRANSPARENT else theme.backgroundColor
+                win.navigationBarColor = if (isGlassOrImage) Color.TRANSPARENT else theme.backgroundColor
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    win.setBackgroundBlurRadius(if (theme.id == "glass") 60 else 0)
+                    win.setBackgroundBlurRadius(if (theme.id == "glass") 42 else 0)
                 }
             }
 
@@ -1172,11 +1192,11 @@ class KeyboardService : InputMethodService(),
             val showNumberRow = ThemeUtils.isNumberRowEffective(numberRowMode, isCurrentFieldPassword)
             
             withContext(Dispatchers.Main) {
+                viewModel.syncPersistedLayoutType(layoutType)
                 mKeyboardView?.let { view ->
                     if (view.layoutType != layoutType || view.showNumberRow != showNumberRow) {
                         view.layoutType = layoutType
                         view.showNumberRow = showNumberRow
-                        view.buildLayoutExternally()
                     }
                 }
                 viewModel.updateCurrentLocale(lang)

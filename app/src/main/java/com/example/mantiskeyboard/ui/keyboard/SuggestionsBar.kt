@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -36,21 +37,24 @@ import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.model.execute
 import com.example.mantiskeyboard.data.model.resolveVisuals
 import com.example.mantiskeyboard.data.repository.KeyboardTheme
-import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.data.repository.ThemeUtils.getKeyboardString
 import com.example.mantiskeyboard.logic.managers.ClipboardItem
 import com.example.mantiskeyboard.logic.managers.VoiceRecognitionHelper
 import com.example.mantiskeyboard.logic.managers.FeedbackManager
 import com.example.mantiskeyboard.service.KeyboardService
+import com.example.mantiskeyboard.ui.component.LiquidGlassSurfaceBox
+import com.example.mantiskeyboard.ui.component.LocalGlassEffectConfig
+import com.example.mantiskeyboard.ui.component.rememberAdaptiveGlassContentColor
 import com.example.mantiskeyboard.ui.keyboard.components.ClipboardEditBar
 import com.example.mantiskeyboard.ui.keyboard.components.PanelHeader
 import com.example.mantiskeyboard.ui.keyboard.components.bounceClick
+import com.example.mantiskeyboard.ui.keyboard.components.keyboardGlassBehindColor
+import com.example.mantiskeyboard.ui.keyboard.components.keyboardGlassButtonFallbackColor
 import com.example.mantiskeyboard.ui.keyboard.components.rememberKeyBorderStroke
 import com.example.mantiskeyboard.ui.keyboard.components.rememberMorphingShape
 import com.example.mantiskeyboard.ui.settings.PermissionActivity
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.map
 
 @Composable
 fun SuggestionsBarSection(viewModel: KeyboardViewModel, theme: KeyboardTheme) {
@@ -63,10 +67,7 @@ fun SuggestionsBarSection(viewModel: KeyboardViewModel, theme: KeyboardTheme) {
     val barQuickActions by viewModel.barQuickActions.collectAsState()
     val isFloatingMode by viewModel.isFloatingMode.collectAsState()
     val isSplitMode by viewModel.isSplitMode.collectAsState()
-    val layoutTypeFlow = remember(context) {
-        ThemeUtils.getDataStore(context).data.map { it[ThemeUtils.KEYBOARD_LAYOUT_TYPE] ?: "default" }
-    }
-    val layoutType by layoutTypeFlow.collectAsState("default")
+    val layoutType by viewModel.layoutType.collectAsState()
     val isQwerty = layoutType == "qwerty"
 
     val isCredentialsSearchActive by viewModel.isCredentialsSearchActive.collectAsState()
@@ -131,8 +132,24 @@ fun SuggestionsBarSection(viewModel: KeyboardViewModel, theme: KeyboardTheme) {
         ) { (mode, view) ->
             when (mode) {
                 SuggestionsBarMode.KEYBOARD -> {
+                    val glassConfig = LocalGlassEffectConfig.current
+                    val isGlassTheme = theme.id == "glass"
+                    val isDark = Color(theme.keyTextColor).luminance() > 0.5f
+                    val preferredIconTint = if (isGlassTheme) {
+                        if (isDark) Color.White else Color(0xFF1C1C1E)
+                    } else {
+                        Color(theme.keyboardIconTint)
+                    }
+                    val behindColor = remember(theme) { keyboardGlassBehindColor(theme) }
+                    val sideIconTint = rememberAdaptiveGlassContentColor(
+                        preferredContentColor = preferredIconTint,
+                        tintColor = glassConfig.surfaceTintColor,
+                        config = glassConfig,
+                        behindColor = behindColor
+                    )
+
                     Row(
-                        modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp),
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val isListeningFlow = remember(service) { service?.voiceRecognitionHelper?.isListening ?: MutableStateFlow(false) }
@@ -142,22 +159,23 @@ fun SuggestionsBarSection(viewModel: KeyboardViewModel, theme: KeyboardTheme) {
                         val partialVoiceResult by partialVoiceResultFlow.collectAsState()
 
                         // Botón Izquierdo: Funciones
-                        Box(
-                            modifier = Modifier
-                                .size(42.dp)
-                                .bounceClick(
-                                    onClick = {
-                                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                        viewModel.setCurrentView("functions")
-                                    }
-                                ),
-                            contentAlignment = Alignment.Center
+                        LiquidGlassSurfaceBox(
+                            onClick = {
+                                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                viewModel.setCurrentView("functions")
+                            },
+                            modifier = Modifier.size(38.dp),
+                            config = glassConfig,
+                            shape = CircleShape,
+                            highlightAlpha = 0.3f,
+                            pressScaleDp = 3.5.dp,
+                            fallbackColor = keyboardGlassButtonFallbackColor(theme, glassConfig),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Extension,
                                 contentDescription = context.getKeyboardString(R.string.panel_title_functions, currentLocale),
-                                tint = Color(theme.keyboardIconTint),
-                                modifier = Modifier.size(24.dp)
+                                tint = sideIconTint,
+                                modifier = Modifier.size(21.dp)
                             )
                         }
 
@@ -173,7 +191,7 @@ fun SuggestionsBarSection(viewModel: KeyboardViewModel, theme: KeyboardTheme) {
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
-                                .padding(horizontal = 2.dp)
+                                .padding(horizontal = 4.dp)
                                 .clipToBounds(),
                             contentAlignment = Alignment.Center
                         ) {
@@ -373,46 +391,47 @@ fun SuggestionsBarSection(viewModel: KeyboardViewModel, theme: KeyboardTheme) {
                         }
 
                         // Botón Derecho: Dictado por voz
-                        Box(
-                            modifier = Modifier
-                                .size(42.dp)
-                                .bounceClick(
-                                    onClick = {
-                                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                        if (isListening) {
-                                            service?.voiceRecognitionHelper?.stopListening()
-                                        } else {
-                                            val permission = Manifest.permission.RECORD_AUDIO
-                                            val granted = ContextCompat.checkSelfPermission(
-                                                context, permission
-                                            ) == PackageManager.PERMISSION_GRANTED
+                        LiquidGlassSurfaceBox(
+                            onClick = {
+                                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                if (isListening) {
+                                    service?.voiceRecognitionHelper?.stopListening()
+                                } else {
+                                    val permission = Manifest.permission.RECORD_AUDIO
+                                    val granted = ContextCompat.checkSelfPermission(
+                                        context, permission
+                                    ) == PackageManager.PERMISSION_GRANTED
 
-                                            if (granted) {
-                                                service?.voiceRecognitionHelper?.startListening(
-                                                    object : VoiceRecognitionHelper.VoiceResultListener {
-                                                        override fun onVoiceResult(text: String) {
-                                                            viewModel.onCharTyped("$text ")
-                                                        }
-                                                        override fun onVoiceError(error: Int) {}
-                                                    }
-                                                )
-                                            } else {
-                                                val intent = Intent(context, PermissionActivity::class.java).apply {
-                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                    putExtra("request_permission", permission)
+                                    if (granted) {
+                                        service?.voiceRecognitionHelper?.startListening(
+                                            object : VoiceRecognitionHelper.VoiceResultListener {
+                                                override fun onVoiceResult(text: String) {
+                                                    viewModel.onCharTyped("$text ")
                                                 }
-                                                context.startActivity(intent)
+                                                override fun onVoiceError(error: Int) {}
                                             }
+                                        )
+                                    } else {
+                                        val intent = Intent(context, PermissionActivity::class.java).apply {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            putExtra("request_permission", permission)
                                         }
+                                        context.startActivity(intent)
                                     }
-                                ),
-                            contentAlignment = Alignment.Center
+                                }
+                            },
+                            modifier = Modifier.size(38.dp),
+                            config = glassConfig,
+                            shape = CircleShape,
+                            highlightAlpha = 0.3f,
+                            pressScaleDp = 3.5.dp,
+                            fallbackColor = keyboardGlassButtonFallbackColor(theme, glassConfig),
                         ) {
                             Icon(
                                 imageVector = if (isListening) Icons.Default.Done else Icons.Default.Mic,
                                 contentDescription = context.getKeyboardString(R.string.voice_dictation, currentLocale),
-                                tint = if (isListening) Color.Red else Color(theme.keyboardIconTint),
-                                modifier = Modifier.size(24.dp)
+                                tint = if (isListening) Color.Red else sideIconTint,
+                                modifier = Modifier.size(21.dp)
                             )
                         }
                     }

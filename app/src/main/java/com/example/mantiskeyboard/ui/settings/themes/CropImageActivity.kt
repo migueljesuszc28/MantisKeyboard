@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -38,9 +39,14 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
 import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.data.repository.ThemeUtils.enableMaxRefreshRate
+import com.example.mantiskeyboard.ui.component.LiquidGlassButton
+import com.example.mantiskeyboard.ui.component.LiquidGlassIconButton
+import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
+import com.example.mantiskeyboard.ui.component.backdrop.backdrops.rememberLayerBackdrop
 import com.example.mantiskeyboard.ui.settings.rememberMorphingShape
 import com.example.mantiskeyboard.ui.theme.MantisKeyboardTheme
 import java.io.File
@@ -99,20 +105,11 @@ fun CropImageScreen(
         }
     }
 
-    // Material 3 Expressive Morphing Shapes
     val backInteraction = remember { MutableInteractionSource() }
-    val backShape = rememberMorphingShape(
-        interactionSource = backInteraction,
-        restCorner = 24.dp,
-        pressedCorner = 14.dp
-    )
+    val backShape = CircleShape
 
     val doneInteraction = remember { MutableInteractionSource() }
-    val doneShape = rememberMorphingShape(
-        interactionSource = doneInteraction,
-        restCorner = 20.dp,
-        pressedCorner = 10.dp
-    )
+    val doneShape = RoundedCornerShape(20.dp)
 
     val topBarMaskBrush = remember {
         Brush.verticalGradient(
@@ -124,11 +121,21 @@ fun CropImageScreen(
         )
     }
 
+    val backdrop = rememberLayerBackdrop()
+
+    CompositionLocalProvider(LocalAppBackdrop provides backdrop) {
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = Color.Black
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
+            // Main Crop View + Frame recorded in backdrop
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .layerBackdrop(backdrop)
+                    .background(Color.Black)
+            ) {
             // Main Crop View (The image)
             AndroidView(
                 factory = { ctx ->
@@ -216,6 +223,7 @@ fun CropImageScreen(
                     }
                 }
             }
+            }
 
             // Central instructions (Glass pill badge above frame)
             Surface(
@@ -261,14 +269,13 @@ fun CropImageScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    FilledTonalIconButton(
+                    LiquidGlassIconButton(
                         onClick = onCancel,
-                        shape = backShape,
                         interactionSource = backInteraction,
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = Color.White.copy(alpha = 0.20f),
-                            contentColor = Color.White
-                        ),
+                        shape = backShape,
+                        tintColor = Color(0xFF2C2C2E),
+                        contentColor = Color.White,
+                        behindColor = Color.Black,
                         modifier = Modifier.size(48.dp)
                     ) {
                         Icon(Icons.Default.Close, contentDescription = stringResource(R.string.btn_cancel))
@@ -281,7 +288,7 @@ fun CropImageScreen(
                         fontWeight = FontWeight.Bold
                     )
 
-                    Button(
+                    LiquidGlassButton(
                         onClick = {
                             val cropped = cropImageViewInstance?.getCroppedBitmap()
                             if (cropped != null) {
@@ -292,13 +299,13 @@ fun CropImageScreen(
                                 }
                             }
                         },
-                        shape = doneShape,
                         interactionSource = doneInteraction,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        ),
-                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)
+                        shape = doneShape,
+                        tintColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        behindColor = Color.Black,
+                        pressScaleDp = 2.5.dp,
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp)
                     ) {
                         Text(
                             text = stringResource(R.string.btn_next),
@@ -309,6 +316,7 @@ fun CropImageScreen(
                 }
             }
         }
+    }
     }
 }
 

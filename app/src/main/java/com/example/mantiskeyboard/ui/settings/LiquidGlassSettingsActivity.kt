@@ -7,6 +7,8 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.*
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -22,6 +24,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -36,6 +39,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
+import com.convx.music.ui.component.backdrop.backdrops.rememberCanvasBackdrop
 import com.example.mantiskeyboard.R
 
 // --- IMPORTACIONES DEL SISTEMA LIQUID GLASS Y BACKDROP DE TU PROYECTO ---
@@ -73,8 +77,9 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    val initialConfig = remember(context) { ThemeUtils.getGlassEffectConfigSync(context) }
     val glassConfigFlow = remember { ThemeUtils.getGlassEffectConfigFlow(context) }
-    val currentConfig by glassConfigFlow.collectAsState(initial = GlassEffectConfig())
+    val currentConfig by glassConfigFlow.collectAsState(initial = initialConfig)
 
     val surfaceColor = MaterialTheme.colorScheme.surface
     val isDark = surfaceColor.luminance() < 0.5f
@@ -100,9 +105,11 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
     }
 
     val backInteraction = remember { MutableInteractionSource() }
-    val backShape = remember { RoundedCornerShape(24.dp) }
+    val backShape = CircleShape
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val screenBackdrop = rememberLayerBackdrop()
 
+    CompositionLocalProvider(LocalAppBackdrop provides screenBackdrop) {
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = MaterialTheme.colorScheme.background,
@@ -122,10 +129,10 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                         )
                     },
                     navigationIcon = {
-                        FilledTonalIconButton(
+                        LiquidGlassIconButton(
                             onClick = onBack,
-                            shape = backShape,
                             interactionSource = backInteraction,
+                            shape = backShape,
                             modifier = Modifier.padding(start = 4.dp).size(48.dp)
                         ) {
                             Icon(
@@ -143,6 +150,12 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
             }
         }
     ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .layerBackdrop(screenBackdrop)
+                .background(MaterialTheme.colorScheme.background)
+        ) {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -163,6 +176,11 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                 }
             }
 
+            val glassEnabled = currentConfig.globalEnabled
+            val blurAndVibrancyEnabled = glassEnabled && currentConfig.style != GlassStyle.TRANSPARENT
+            val lensControlsEnabled = glassEnabled && currentConfig.style == GlassStyle.LIQUID
+            val lensEffectsEnabled = lensControlsEnabled && (currentConfig.lensHeight > 0f || currentConfig.lensAmount > 0f)
+
             // --- SECCIÓN 1: Estado y Estilo del Cristal ---
             item { CategoryHeader(stringResource(R.string.section_glass_status_style), Icons.Default.AutoAwesome) }
             item {
@@ -179,6 +197,11 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
                     var showStyleDialog by remember { mutableStateOf(false) }
+                    val styleAlpha by animateFloatAsState(
+                        targetValue = if (glassEnabled) 1f else 0.38f,
+                        animationSpec = tween(durationMillis = 180),
+                        label = "glassStyleAlpha"
+                    )
 
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.glass_style_title), fontWeight = FontWeight.SemiBold) },
@@ -193,7 +216,9 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                         },
                         leadingContent = { Icon(Icons.Default.Style, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        modifier = Modifier.clickable { showStyleDialog = true }
+                        modifier = Modifier
+                            .alpha(styleAlpha)
+                            .clickable(enabled = glassEnabled) { showStyleDialog = true }
                     )
 
                     if (showStyleDialog) {
@@ -252,6 +277,7 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                         max = 50f,
                         unit = " dp",
                         icon = Icons.Default.BlurOn,
+                        enabled = blurAndVibrancyEnabled,
                         onValueChange = { newValue: Float ->
                             scope.launch {
                                 ThemeUtils.saveGlassEffectConfig(
@@ -272,6 +298,7 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                         max = 166f,
                         unit = "%",
                         icon = Icons.Default.ColorLens,
+                        enabled = blurAndVibrancyEnabled,
                         onValueChange = { newValue: Float ->
                             val vibrancyVal = (newValue / 100f) * 1.2f
                             scope.launch {
@@ -293,6 +320,7 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                         max = 100f,
                         unit = "%",
                         icon = Icons.Default.Lens,
+                        enabled = lensControlsEnabled,
                         onValueChange = { newValue: Float ->
                             scope.launch {
                                 ThemeUtils.saveGlassEffectConfig(
@@ -313,6 +341,7 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                         max = 100f,
                         unit = "%",
                         icon = Icons.Default.FitScreen,
+                        enabled = lensControlsEnabled,
                         onValueChange = { newValue: Float ->
                             scope.launch {
                                 ThemeUtils.saveGlassEffectConfig(
@@ -337,6 +366,7 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                         max = 100f,
                         unit = "%",
                         icon = Icons.Default.Opacity,
+                        enabled = glassEnabled,
                         onValueChange = { newValue: Float ->
                             scope.launch {
                                 ThemeUtils.saveGlassEffectConfig(
@@ -355,6 +385,7 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                         key = ThemeUtils.GLASS_DEPTH_EFFECT,
                         defaultValue = false,
                         icon = Icons.Default.ViewInAr,
+                        enabled = lensEffectsEnabled,
                         context = context
                     )
 
@@ -366,6 +397,7 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                         key = ThemeUtils.GLASS_CHROMATIC_ABERRATION,
                         defaultValue = false,
                         icon = Icons.Default.FilterVintage,
+                        enabled = lensEffectsEnabled,
                         context = context
                     )
                 }
@@ -374,21 +406,31 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
             // --- RESTABLECER AJUSTES DE CRISTAL ---
             item {
                 Spacer(modifier = Modifier.height(24.dp))
+                val resetInteraction = remember { MutableInteractionSource() }
+                val resetShape = RoundedCornerShape(28.dp)
+                val resetBgColor = MaterialTheme.colorScheme.background
+                val resetBackdrop = rememberCanvasBackdrop { drawRect(resetBgColor) }
+
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    OutlinedButton(
+                    LiquidGlassButton(
                         onClick = {
                             scope.launch {
                                 ThemeUtils.resetGlassEffectConfig(context)
                             }
                         },
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                        modifier = Modifier.fillMaxWidth().height(50.dp),
-                        shape = RoundedCornerShape(16.dp)
+                        backdrop = resetBackdrop,
+                        interactionSource = resetInteraction,
+                        shape = resetShape,
+                        tintColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(56.dp)
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
@@ -397,6 +439,8 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                 }
             }
         }
+        }
+    }
     }
 }
 
@@ -506,19 +550,25 @@ fun LiquidGlassLivePreviewCard(config: GlassEffectConfig) {
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             val categoryShape = remember { RoundedCornerShape(20.dp) }
-                            Box(
+                            val previewFallbackColor = if (config.surfaceTintColor != Color.Unspecified) {
+                                config.surfaceTintColor
+                            } else {
+                                Color(0xFF2C2C2E)
+                            }
+                            LiquidGlassSurfaceBox(
+                                onClick = {},
                                 modifier = Modifier
                                     .height(42.dp)
-                                    .weight(1f)
-                                    .liquidGlass(
-                                        config = config,
-                                        shape = categoryShape,
-                                        highlightAlpha = 0.35f
-                                    )
-                                    .padding(horizontal = 14.dp),
-                                contentAlignment = Alignment.CenterStart
+                                    .weight(1f),
+                                config = config,
+                                shape = categoryShape,
+                                highlightAlpha = 0.35f,
+                                pressScaleDp = 1.5.dp,
+                                fallbackColor = previewFallbackColor,
+                                contentAlignment = Alignment.CenterStart,
                             ) {
                                 Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
@@ -532,15 +582,14 @@ fun LiquidGlassLivePreviewCard(config: GlassEffectConfig) {
                             Spacer(Modifier.width(12.dp))
 
                             val buttonShape = CircleShape
-                            Box(
-                                modifier = Modifier
-                                    .size(45.dp)
-                                    .liquidGlass(
-                                        config = config,
-                                        shape = buttonShape,
-                                        highlightAlpha = 0.35f
-                                    ),
-                                contentAlignment = Alignment.Center
+                            LiquidGlassSurfaceBox(
+                                onClick = {},
+                                modifier = Modifier.size(45.dp),
+                                config = config,
+                                shape = buttonShape,
+                                highlightAlpha = 0.35f,
+                                pressScaleDp = 3.5.dp,
+                                fallbackColor = previewFallbackColor,
                             ) {
                                 Icon(
                                     Icons.AutoMirrored.Filled.Backspace,
@@ -567,14 +616,24 @@ fun FloatSliderPreference(
     max: Float,
     unit: String = "",
     icon: ImageVector? = null,
+    enabled: Boolean = true,
     onValueChange: (Float) -> Unit
 ) {
+    val contentAlpha by animateFloatAsState(
+        targetValue = if (enabled) 1f else 0.38f,
+        animationSpec = tween(durationMillis = 180),
+        label = "floatSliderPreferenceAlpha"
+    )
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 10.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.alpha(contentAlpha)
+        ) {
             if (icon != null) {
                 Icon(
                     imageVector = icon,
@@ -618,6 +677,7 @@ fun FloatSliderPreference(
             value = value,
             onValueChange = onValueChange,
             valueRange = min..max,
+            enabled = enabled,
             modifier = Modifier
                 .padding(start = 38.dp, top = 2.dp)
                 .fillMaxWidth()

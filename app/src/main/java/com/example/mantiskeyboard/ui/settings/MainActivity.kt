@@ -40,8 +40,10 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.convx.music.ui.component.backdrop.backdrops.rememberCanvasBackdrop
 import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.repository.ThemeUtils.enableMaxRefreshRate
+import com.example.mantiskeyboard.ui.component.LiquidGlassButton
 import com.example.mantiskeyboard.ui.theme.MantisKeyboardTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -408,36 +410,29 @@ fun SetupStepButton(
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val buttonShape = rememberMorphingShape(
-        interactionSource = interactionSource,
-        restCorner = 20.dp,
-        pressedCorner = 10.dp
-    )
+    val buttonShape = RoundedCornerShape(20.dp)
 
     val modifier = Modifier
         .fillMaxWidth()
         .height(64.dp)
 
-    if (isTonal) {
-        FilledTonalButton(
-            onClick = onClick,
-            modifier = modifier,
-            shape = buttonShape,
-            interactionSource = interactionSource,
-            contentPadding = PaddingValues(horizontal = 16.dp)
-        ) {
-            StepButtonContent(stepNumber, text, subtitle, icon, isCompleted)
-        }
-    } else {
-        Button(
-            onClick = onClick,
-            modifier = modifier,
-            shape = buttonShape,
-            interactionSource = interactionSource,
-            contentPadding = PaddingValues(horizontal = 16.dp)
-        ) {
-            StepButtonContent(stepNumber, text, subtitle, icon, isCompleted)
-        }
+    val cardBgColor = MaterialTheme.colorScheme.surfaceContainer
+    val stepBackdrop = rememberCanvasBackdrop { drawRect(cardBgColor) }
+    val tintColor = if (isTonal) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.primary
+    val contentColor = if (isTonal) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onPrimary
+
+    LiquidGlassButton(
+        onClick = onClick,
+        modifier = modifier,
+        backdrop = stepBackdrop,
+        interactionSource = interactionSource,
+        shape = buttonShape,
+        tintColor = tintColor,
+        contentColor = contentColor,
+        behindColor = cardBgColor,
+        contentPadding = PaddingValues(horizontal = 16.dp)
+    ) {
+        StepButtonContent(stepNumber, text, subtitle, icon, isCompleted)
     }
 }
 

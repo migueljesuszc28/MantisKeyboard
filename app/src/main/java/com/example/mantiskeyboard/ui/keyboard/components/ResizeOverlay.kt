@@ -20,17 +20,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.convx.music.ui.component.backdrop.catalog.utils.InteractiveHighlight
 import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.repository.KeyboardTheme
 import com.example.mantiskeyboard.data.repository.ThemeUtils.getKeyboardString
+import com.example.mantiskeyboard.ui.component.LiquidGlassSurfaceBox
+import com.example.mantiskeyboard.ui.component.LocalGlassEffectConfig
+import com.example.mantiskeyboard.ui.component.buildInteractiveLayerBlock
+import com.example.mantiskeyboard.ui.component.liquidGlassSurface
+import com.example.mantiskeyboard.ui.component.rememberAdaptiveGlassContentColor
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
 
 @Composable
@@ -39,6 +43,7 @@ fun ResizeOverlay(
     theme: KeyboardTheme,
     navBarBottomDp: Int = 0,
     isButtonNav: Boolean = false,
+    isDockedHost: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -67,6 +72,48 @@ fun ResizeOverlay(
 
     val rawTextColor = if (theme.popupTextColor != 0) theme.popupTextColor else theme.keyTextColor
     val controlContentColor = if (rawTextColor != 0) Color(rawTextColor) else MaterialTheme.colorScheme.onSurface
+
+    val baseGlassConfig = LocalGlassEffectConfig.current
+    val isGlassTheme = theme.id == "glass"
+    val isDark = Color(theme.keyTextColor).luminance() > 0.5f
+    val pillTint = remember(theme, rawPillBg, isGlassTheme, isDark) {
+        when {
+            isGlassTheme -> if (isDark) Color(0xFF2C2C2E) else Color(0xFFFAFAFA)
+            rawPillBg != 0 -> Color(rawPillBg)
+            else -> Color(0xFF2C2C2E)
+        }
+    }
+    val controlGlassConfig = remember(baseGlassConfig, pillTint, isGlassTheme, isDark) {
+        baseGlassConfig.copy(
+            surfaceTintColor = pillTint,
+            surfaceOpacity = if (isGlassTheme) {
+                if (isDark) 0.34f else 0.45f
+            } else {
+                baseGlassConfig.surfaceOpacity
+            }
+        )
+    }
+    val behindColor = remember(theme) { keyboardGlassBehindColor(theme) }
+    val resolvedContentColor = rememberAdaptiveGlassContentColor(
+        preferredContentColor = controlContentColor,
+        tintColor = pillTint,
+        config = controlGlassConfig,
+        behindColor = behindColor
+    )
+    val resolvedAccentColor = rememberAdaptiveGlassContentColor(
+        preferredContentColor = accentColor,
+        tintColor = pillTint,
+        config = controlGlassConfig,
+        behindColor = behindColor
+    )
+    val moveHighlightScope = rememberCoroutineScope()
+    val moveHighlight = remember(moveHighlightScope) {
+        InteractiveHighlight(
+            animationScope = moveHighlightScope,
+            sheenAlpha = 0.10f,
+            spotAlpha = 0.22f
+        )
+    }
 
     val shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     val bottomExclusionDp = (tempOffset + navBarBottomDp).dp
@@ -102,11 +149,11 @@ fun ResizeOverlay(
         // 46.dp: barra de sugerencias sobre las teclas
         val frameHeightDp = 46.dp + with(density) { keyboardHeightPx.toDp() }
 
-        // Capa 1: Fondo atenuado que absorbe los toques que caigan fuera de los controles sin bloquearlos
+        // Capa 1: Fondo que absorbe los toques que caigan fuera de los controles sin bloquearlos
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.35f))
+                .background(if (isDockedHost) Color.Transparent else Color.Black.copy(alpha = 0.35f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
@@ -123,7 +170,7 @@ fun ResizeOverlay(
                 .height(frameHeightDp)
                 .clip(shape)
                 .border(3.dp, accentColor, shape)
-                .background(Color.Transparent),
+                .background(if (isDockedHost) Color.Black.copy(alpha = 0.35f) else Color.Transparent),
             contentAlignment = Alignment.Center
         ) {
             // Tirador superior de arrastre de altura (Top Drag Handle)
@@ -139,6 +186,12 @@ fun ResizeOverlay(
                             onDragStart = {
                                 dragHeightAccumulatedY = 0f
                                 dragHeightStart = tempHeight
+                            },
+                            onDragEnd = {
+                                viewModel.commitResizeHeightPreview()
+                            },
+                            onDragCancel = {
+                                viewModel.commitResizeHeightPreview()
                             },
                             onVerticalDrag = { change, dragAmount ->
                                 change.consume()
@@ -166,52 +219,41 @@ fun ResizeOverlay(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .padding(horizontal = 8.dp),
-                horizontalArrangement = Arrangement.Center,
+                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // 1. Botón "Restablecer" (Pill Izquierda)
-                Surface(
+                // 1. Botón "Restablecer" (Solo icono centrado)
+                LiquidGlassSurfaceBox(
                     onClick = {
                         viewModel.resetResizeToDefaults(isButtonNav)
                     },
                     shape = CircleShape,
-                    color = controlContainerColor,
-                    contentColor = controlContentColor,
-                    shadowElevation = 6.dp,
-                    modifier = Modifier.height(44.dp)
+                    config = controlGlassConfig,
+                    highlightAlpha = 0.30f,
+                    pressScaleDp = 1.5.dp,
+                    fallbackColor = controlContainerColor,
+                    modifier = Modifier.size(48.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                            tint = controlContentColor
-                        )
-                        Text(
-                            text = context.getKeyboardString(R.string.btn_reset, currentLocale),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = controlContentColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = context.getKeyboardString(R.string.btn_reset, currentLocale),
+                        modifier = Modifier.size(26.dp),
+                        tint = resolvedContentColor
+                    )
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
-
                 // 2. Pad de Arrastre/Movimiento Central (Botón Circular 4 Flechas)
-                Surface(
-                    shape = CircleShape,
-                    color = controlContainerColor,
-                    contentColor = controlContentColor,
-                    shadowElevation = 8.dp,
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(52.dp)
+                        .liquidGlassSurface(
+                            config = controlGlassConfig,
+                            shape = CircleShape,
+                            highlightAlpha = 0.30f,
+                            layerBlock = buildInteractiveLayerBlock(moveHighlight, 3.dp),
+                            fallbackColor = controlContainerColor
+                        )
                         .pointerInput(Unit) {
                             detectVerticalDragGestures(
                                 onDragStart = {
@@ -227,53 +269,40 @@ fun ResizeOverlay(
                                 }
                             )
                         }
+                        .then(moveHighlight.gestureModifier)
                 ) {
                     Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.OpenWith,
-                            contentDescription = context.getKeyboardString(R.string.action_move, currentLocale),
-                            modifier = Modifier.size(24.dp),
-                            tint = accentColor
-                        )
-                    }
+                        modifier = Modifier
+                            .matchParentSize()
+                            .clip(CircleShape)
+                            .then(moveHighlight.modifier)
+                    )
+                    Icon(
+                        imageVector = Icons.Default.OpenWith,
+                        contentDescription = context.getKeyboardString(R.string.action_move, currentLocale),
+                        modifier = Modifier.size(28.dp),
+                        tint = resolvedAccentColor
+                    )
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
-
-                // 3. Botón "Listo" (Pill Derecha)
-                Surface(
+                // 3. Botón "Listo" (Solo icono centrado)
+                LiquidGlassSurfaceBox(
                     onClick = {
                         viewModel.saveResizeAndExit(context)
                     },
                     shape = CircleShape,
-                    color = controlContainerColor,
-                    contentColor = controlContentColor,
-                    shadowElevation = 6.dp,
-                    modifier = Modifier.height(44.dp)
+                    config = controlGlassConfig,
+                    highlightAlpha = 0.30f,
+                    pressScaleDp = 1.5.dp,
+                    fallbackColor = controlContainerColor,
+                    modifier = Modifier.size(48.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Check,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                            tint = accentColor
-                        )
-                        Text(
-                            text = context.getKeyboardString(R.string.btn_done, currentLocale),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = controlContentColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = context.getKeyboardString(R.string.btn_done, currentLocale),
+                        modifier = Modifier.size(26.dp),
+                        tint = resolvedAccentColor
+                    )
                 }
             }
         }

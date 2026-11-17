@@ -76,14 +76,13 @@ import com.convx.music.ui.component.backdrop.backdrops.rememberCombinedBackdrop
 import com.example.mantiskeyboard.ui.component.backdrop.backdrops.rememberLayerBackdrop
 import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.repository.KeyboardTheme
-import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.data.repository.ThemeUtils.getKeyboardString
 import com.example.mantiskeyboard.logic.managers.ClipboardHistoryManager
 import com.example.mantiskeyboard.logic.managers.ClipboardItem
 import com.example.mantiskeyboard.logic.managers.FeedbackManager
-import com.example.mantiskeyboard.ui.component.GlassEffectConfig
 import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
 import com.example.mantiskeyboard.ui.component.LocalGlassEffectConfig
+import com.example.mantiskeyboard.ui.component.rememberSavedGlassEffectConfig
 import com.example.mantiskeyboard.ui.keyboard.components.PanelHeader
 import com.example.mantiskeyboard.ui.keyboard.components.rememberKeyBorderStroke
 import com.example.mantiskeyboard.ui.keyboard.components.rememberMorphingShape
@@ -132,8 +131,7 @@ fun ClipboardPanel(
     val parentBackdrop = LocalAppBackdrop.current
     val scrollBackdrop = rememberLayerBackdrop()
     val combinedBackdrop = rememberCombinedBackdrop(parentBackdrop, scrollBackdrop)
-    val savedGlassConfigFlow = remember { ThemeUtils.getGlassEffectConfigFlow(context) }
-    val savedGlassConfig by savedGlassConfigFlow.collectAsState(initial = GlassEffectConfig())
+    val savedGlassConfig = rememberSavedGlassEffectConfig()
     val isGlassTheme = theme.id == "glass"
     val isDark = Color(theme.keyTextColor).luminance() > 0.5f
     val glassConfig = remember(theme, savedGlassConfig) {

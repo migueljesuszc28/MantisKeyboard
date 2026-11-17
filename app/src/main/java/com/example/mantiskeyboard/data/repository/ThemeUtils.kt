@@ -959,7 +959,10 @@ object ThemeUtils {
         )
     }
 
-    fun getGlassEffectConfigFlow(context: Context): Flow<GlassEffectConfig> = context.dataStore.data.map { prefs ->
+    @Volatile
+    private var cachedGlassEffectConfig: GlassEffectConfig? = null
+
+    private fun parseGlassEffectConfig(prefs: Preferences): GlassEffectConfig {
         val enabled = prefs[GLASS_GLOBAL_ENABLED] ?: true
         val styleStr = prefs[GLASS_STYLE] ?: "LIQUID"
         val style = try { GlassStyle.valueOf(styleStr) } catch (_: Exception) { GlassStyle.LIQUID }
@@ -971,7 +974,7 @@ object ThemeUtils {
         val depthEffect = prefs[GLASS_DEPTH_EFFECT] ?: false
         val chromaticAberration = prefs[GLASS_CHROMATIC_ABERRATION] ?: false
 
-        GlassEffectConfig(
+        return GlassEffectConfig(
             globalEnabled = enabled,
             style = style,
             blurRadius = blurRadius,
@@ -984,7 +987,25 @@ object ThemeUtils {
         )
     }
 
+    fun getGlassEffectConfigSync(context: Context): GlassEffectConfig {
+        cachedGlassEffectConfig?.let { return it }
+        val config = try {
+            runBlocking(Dispatchers.IO) {
+                parseGlassEffectConfig(context.dataStore.data.first())
+            }
+        } catch (_: Exception) {
+            GlassEffectConfig(blurRadius = 0f, surfaceOpacity = 0.8f)
+        }
+        cachedGlassEffectConfig = config
+        return config
+    }
+
+    fun getGlassEffectConfigFlow(context: Context): Flow<GlassEffectConfig> = context.dataStore.data.map { prefs ->
+        parseGlassEffectConfig(prefs).also { cachedGlassEffectConfig = it }
+    }
+
     suspend fun saveGlassEffectConfig(context: Context, config: GlassEffectConfig) {
+        cachedGlassEffectConfig = config
         context.dataStore.edit { prefs ->
             prefs[GLASS_GLOBAL_ENABLED] = config.globalEnabled
             prefs[GLASS_STYLE] = config.style.name
@@ -999,6 +1020,7 @@ object ThemeUtils {
     }
 
     suspend fun resetGlassEffectConfig(context: Context) {
+        cachedGlassEffectConfig = GlassEffectConfig(blurRadius = 0f, surfaceOpacity = 0.8f)
         context.dataStore.edit { prefs ->
             prefs.remove(GLASS_GLOBAL_ENABLED)
             prefs.remove(GLASS_STYLE)
@@ -1028,6 +1050,7 @@ object ThemeUtils {
     suspend fun resetAllSettings(context: Context) {
         cachedAppTheme = "system"
         cachedAppLanguage = "es"
+        cachedGlassEffectConfig = null
         context.dataStore.edit { prefs ->
             prefs.remove(APP_THEME)
             prefs.remove(APP_LANGUAGE)

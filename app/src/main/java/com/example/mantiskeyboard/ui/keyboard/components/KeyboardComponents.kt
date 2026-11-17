@@ -5,7 +5,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
@@ -17,7 +16,6 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -66,10 +64,11 @@ import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.repository.KeyboardTheme
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.logic.managers.FeedbackManager
+import androidx.compose.ui.graphics.isSpecified
 import com.example.mantiskeyboard.ui.component.GlassEffectConfig
+import com.example.mantiskeyboard.ui.component.LiquidGlassSurfaceBox
 import com.example.mantiskeyboard.ui.component.LocalGlassEffectConfig
 import com.example.mantiskeyboard.ui.component.glassContentColorFor
-import com.example.mantiskeyboard.ui.component.liquidGlass
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
 import kotlinx.coroutines.launch
 
@@ -89,6 +88,29 @@ fun keyboardStringResource(@StringRes id: Int): String {
     val context = LocalContext.current
     val locale = LocalKeyboardLocale.current
     return remember(id, locale, context) { context.getKeyboardString(id, locale) }
+}
+
+fun keyboardGlassButtonFallbackColor(
+    theme: KeyboardTheme,
+    glassConfig: GlassEffectConfig,
+): Color {
+    val isDark = Color(theme.keyTextColor).luminance() > 0.5f
+    return when {
+        theme.id == "m3_dynamic" -> Color(theme.keyBackgroundColor)
+        theme.id == "glass" -> if (isDark) Color(0xFF2C2C2E).copy(alpha = 0.85f) else Color(0xFFFAFAFA).copy(alpha = 0.90f)
+        glassConfig.surfaceTintColor.isSpecified -> glassConfig.surfaceTintColor
+        else -> Color(theme.keyBackgroundColor)
+    }
+}
+
+fun keyboardGlassBehindColor(theme: KeyboardTheme): Color {
+    val bg = Color(theme.backgroundColor)
+    val isDark = Color(theme.keyTextColor).luminance() > 0.5f
+    return if (theme.id == "glass" || bg.alpha < 0.05f) {
+        if (isDark) Color(0xFF101216) else Color(0xFFE5E5EA)
+    } else {
+        bg
+    }
 }
 
 /**
@@ -347,21 +369,17 @@ private fun ActiveSearchBarRow(
             )
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .bounceClick(
-                            onClick = {
-                                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                onBackClick()
-                            }
-                        )
-                        .liquidGlass(
-                            config = glassConfig,
-                            shape = CircleShape,
-                            highlightAlpha = 0.3f
-                        ),
-                    contentAlignment = Alignment.Center
+                LiquidGlassSurfaceBox(
+                    onClick = {
+                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                        onBackClick()
+                    },
+                    modifier = Modifier.size(38.dp),
+                    config = glassConfig,
+                    shape = CircleShape,
+                    highlightAlpha = 0.3f,
+                    pressScaleDp = 3.5.dp,
+                    fallbackColor = keyboardGlassButtonFallbackColor(theme, glassConfig),
                 ) {
                     AnimatedContent(
                         targetState = isSearchActive,
@@ -385,29 +403,27 @@ private fun ActiveSearchBarRow(
         }
 
         // Cápsula de búsqueda con efecto Liquid Glass dinámico, cursor y botón limpiar
-        Box(
+        LiquidGlassSurfaceBox(
+            onClick = {
+                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                onSearchBoxClick()
+            },
             modifier = Modifier
                 .weight(1f)
-                .fillMaxHeight()
-                .liquidGlass(
-                    config = glassConfig,
-                    shape = searchShape,
-                    highlightAlpha = if (isSearchActive) 0.38f else 0.3f
-                )
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {
-                    if (!isSearchActive) {
-                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                        onSearchBoxClick()
-                    }
-                }
-                .padding(start = 14.dp, end = if (isSearchActive && query.isNotEmpty()) 6.dp else 14.dp),
-            contentAlignment = Alignment.CenterStart
+                .fillMaxHeight(),
+            config = glassConfig,
+            shape = searchShape,
+            highlightAlpha = if (isSearchActive) 0.38f else 0.3f,
+            pressScaleDp = 1.5.dp,
+            fallbackColor = keyboardGlassButtonFallbackColor(theme, glassConfig),
+            enabled = !isSearchActive,
+            dimWhenDisabled = false,
+            contentAlignment = Alignment.CenterStart,
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = if (isSearchActive && query.isNotEmpty()) 6.dp else 14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
@@ -540,21 +556,17 @@ fun PanelHeader(
         verticalAlignment = Alignment.CenterVertically
     ) {
         // Botón circular con efecto Liquid Glass dinámico para el icono de teclado/cerrar
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .bounceClick(
-                    onClick = {
-                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                        onBack()
-                    }
-                )
-                .liquidGlass(
-                    config = glassConfig,
-                    shape = CircleShape,
-                    highlightAlpha = 0.3f
-                ),
-            contentAlignment = Alignment.Center
+        LiquidGlassSurfaceBox(
+            onClick = {
+                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                onBack()
+            },
+            modifier = Modifier.size(38.dp),
+            config = glassConfig,
+            shape = CircleShape,
+            highlightAlpha = 0.3f,
+            pressScaleDp = 3.5.dp,
+            fallbackColor = keyboardGlassButtonFallbackColor(theme, glassConfig),
         ) {
             Icon(
                 imageVector = Icons.Default.Keyboard,
@@ -602,21 +614,17 @@ fun ClipboardEditBar(
             .height(42.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .bounceClick(
-                    onClick = {
-                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                        viewModel.cancelClipboardEdit()
-                    }
-                )
-                .liquidGlass(
-                    config = glassConfig,
-                    shape = CircleShape,
-                    highlightAlpha = 0.3f
-                ),
-            contentAlignment = Alignment.Center
+        LiquidGlassSurfaceBox(
+            onClick = {
+                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                viewModel.cancelClipboardEdit()
+            },
+            modifier = Modifier.size(38.dp),
+            config = glassConfig,
+            shape = CircleShape,
+            highlightAlpha = 0.3f,
+            pressScaleDp = 3.5.dp,
+            fallbackColor = keyboardGlassButtonFallbackColor(theme, glassConfig),
         ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -650,21 +658,17 @@ fun ClipboardEditBar(
             ) + fadeOut(animationSpec = tween(110))
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .bounceClick(
-                            onClick = {
-                                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                viewModel.clearClipboardEditText()
-                            }
-                        )
-                        .liquidGlass(
-                            config = glassConfig,
-                            shape = CircleShape,
-                            highlightAlpha = 0.3f
-                        ),
-                    contentAlignment = Alignment.Center
+                LiquidGlassSurfaceBox(
+                    onClick = {
+                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                        viewModel.clearClipboardEditText()
+                    },
+                    modifier = Modifier.size(38.dp),
+                    config = glassConfig,
+                    shape = CircleShape,
+                    highlightAlpha = 0.3f,
+                    pressScaleDp = 3.5.dp,
+                    fallbackColor = keyboardGlassButtonFallbackColor(theme, glassConfig),
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
@@ -677,32 +681,23 @@ fun ClipboardEditBar(
             }
         }
 
-        val saveAlpha by animateFloatAsState(
-            targetValue = if (canSave) 1f else 0.45f,
-            animationSpec = tween(durationMillis = 150),
-            label = "clipboard_save_alpha"
-        )
-
-        Box(
-            modifier = Modifier
-                .height(38.dp)
-                .alpha(saveAlpha)
-                .bounceClick(
-                    enabled = canSave,
-                    onClick = {
-                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                        viewModel.saveClipboardEdit(context)
-                    }
-                )
-                .liquidGlass(
-                    config = glassConfig,
-                    shape = CircleShape,
-                    highlightAlpha = 0.3f
-                )
-                .padding(horizontal = 14.dp),
-            contentAlignment = Alignment.Center
+        LiquidGlassSurfaceBox(
+            onClick = {
+                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                viewModel.saveClipboardEdit(context)
+            },
+            modifier = Modifier.height(38.dp),
+            config = glassConfig,
+            shape = CircleShape,
+            highlightAlpha = 0.3f,
+            pressScaleDp = 1.5.dp,
+            fallbackColor = keyboardGlassButtonFallbackColor(theme, glassConfig),
+            enabled = canSave,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Icon(
                     imageVector = Icons.Default.Check,
                     contentDescription = null,

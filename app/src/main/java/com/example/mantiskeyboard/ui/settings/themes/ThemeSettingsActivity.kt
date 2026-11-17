@@ -37,10 +37,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
 import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.repository.KeyboardTheme
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.data.repository.ThemeUtils.enableMaxRefreshRate
+import com.example.mantiskeyboard.ui.component.LiquidGlassExtendedFloatingActionButton
+import com.example.mantiskeyboard.ui.component.LiquidGlassIconButton
+import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
+import com.example.mantiskeyboard.ui.component.backdrop.backdrops.rememberLayerBackdrop
 import com.example.mantiskeyboard.ui.theme.MantisKeyboardTheme
 import kotlinx.coroutines.launch
 
@@ -97,12 +102,11 @@ fun ThemeSettingsScreen(
     val systemThemes = remember(themes) { themes.filter { !it.id.startsWith("custom_") } }
     val customThemes = remember(themes) { themes.filter { it.id.startsWith("custom_") } }
 
-    // Morphing Shapes usando tu función importada
     val backInteraction = remember { MutableInteractionSource() }
-    val backShape = rememberMorphingShape(backInteraction, 24.dp, 14.dp)
+    val backShape = CircleShape
 
     val fabInteraction = remember { MutableInteractionSource() }
-    val fabShape = rememberMorphingShape(fabInteraction, 28.dp, 14.dp)
+    val fabShape = RoundedCornerShape(28.dp)
 
     // Máscara superior corregida sin arrayOf()
     val surfaceColor = MaterialTheme.colorScheme.surface
@@ -123,6 +127,9 @@ fun ThemeSettingsScreen(
         }
     }
 
+    val backdrop = rememberLayerBackdrop()
+
+    CompositionLocalProvider(LocalAppBackdrop provides backdrop) {
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = MaterialTheme.colorScheme.background,
@@ -133,10 +140,10 @@ fun ThemeSettingsScreen(
                         Text(stringResource(R.string.theme_settings_title), fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     },
                     navigationIcon = {
-                        FilledTonalIconButton(
+                        LiquidGlassIconButton(
                             onClick = onBack,
-                            shape = backShape,
                             interactionSource = backInteraction,
+                            shape = backShape,
                             modifier = Modifier.padding(start = 4.dp).size(48.dp)
                         ) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.btn_back))
@@ -148,17 +155,21 @@ fun ThemeSettingsScreen(
             }
         },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
+            LiquidGlassExtendedFloatingActionButton(
                 onClick = onCreateTheme,
                 icon = { Icon(Icons.Default.Add, contentDescription = null) },
                 text = { Text(stringResource(R.string.create_theme), fontWeight = FontWeight.Bold) },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
                 shape = fabShape,
                 interactionSource = fabInteraction
             )
         }
     ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .layerBackdrop(backdrop)
+                .background(MaterialTheme.colorScheme.background)
+        ) {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -253,6 +264,8 @@ fun ThemeSettingsScreen(
                 }
             }
         }
+        }
+    }
     }
 
     // Diálogo de eliminación

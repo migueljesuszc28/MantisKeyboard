@@ -47,10 +47,15 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
 import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.data.repository.ThemeUtils.enableMaxRefreshRate
 import com.example.mantiskeyboard.ui.component.ExpressiveLoadingScreen
+import com.example.mantiskeyboard.ui.component.LiquidGlassExtendedFloatingActionButton
+import com.example.mantiskeyboard.ui.component.LiquidGlassIconButton
+import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
+import com.example.mantiskeyboard.ui.component.backdrop.backdrops.rememberLayerBackdrop
 import com.example.mantiskeyboard.ui.theme.MantisKeyboardTheme
 import com.example.mantiskeyboard.ui.theme.NunitoFontFamily
 import kotlinx.coroutines.Dispatchers
@@ -150,15 +155,14 @@ fun FontSelectorScreen(onBack: () -> Unit) {
         searchQuery.isBlank() || "nunito".contains(searchQuery, ignoreCase = true)
     }
 
-    // Morphing Shapes
     val backInteraction = remember { MutableInteractionSource() }
-    val backShape = rememberMorphingShape(backInteraction, 24.dp, 14.dp)
+    val backShape = CircleShape
 
     val searchInteraction = remember { MutableInteractionSource() }
-    val searchShape = rememberMorphingShape(searchInteraction, 24.dp, 14.dp)
+    val searchShape = CircleShape
 
     val fabInteraction = remember { MutableInteractionSource() }
-    val fabShape = rememberMorphingShape(fabInteraction, 28.dp, 14.dp)
+    val fabShape = RoundedCornerShape(28.dp)
 
     val surfaceColor = MaterialTheme.colorScheme.surface
     val isDark = surfaceColor.luminance() < 0.5f
@@ -182,6 +186,9 @@ fun FontSelectorScreen(onBack: () -> Unit) {
     // Comportamiento de Scroll contraíble idéntico a SettingsActivity
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
+    val backdrop = rememberLayerBackdrop()
+
+    CompositionLocalProvider(LocalAppBackdrop provides backdrop) {
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
@@ -202,23 +209,23 @@ fun FontSelectorScreen(onBack: () -> Unit) {
                             )
                         },
                         navigationIcon = {
-                            FilledTonalIconButton(
+                            LiquidGlassIconButton(
                                 onClick = onBack,
-                                shape = backShape,
                                 interactionSource = backInteraction,
+                                shape = backShape,
                                 modifier = Modifier.padding(start = 4.dp).size(48.dp)
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.btn_back))
                             }
                         },
                         actions = {
-                            FilledTonalIconButton(
+                            LiquidGlassIconButton(
                                 onClick = {
                                     isSearchActive = !isSearchActive
                                     if (!isSearchActive) searchQuery = ""
                                 },
-                                shape = searchShape,
                                 interactionSource = searchInteraction,
+                                shape = searchShape,
                                 modifier = Modifier.padding(end = 4.dp).size(48.dp)
                             ) {
                                 Icon(
@@ -268,7 +275,7 @@ fun FontSelectorScreen(onBack: () -> Unit) {
             }
         },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
+            LiquidGlassExtendedFloatingActionButton(
                 onClick = {
                     filePickerLauncher.launch(arrayOf(
                         "font/*",
@@ -280,14 +287,18 @@ fun FontSelectorScreen(onBack: () -> Unit) {
                 },
                 icon = { Icon(Icons.Default.Add, contentDescription = stringResource(R.string.btn_import_font)) },
                 text = { Text(stringResource(R.string.btn_import_font), fontWeight = FontWeight.Bold) },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
                 shape = fabShape,
                 interactionSource = fabInteraction
             )
         },
         containerColor = MaterialTheme.colorScheme.background
     ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .layerBackdrop(backdrop)
+                .background(MaterialTheme.colorScheme.background)
+        ) {
         AnimatedContent(
             targetState = isLoading,
             transitionSpec = {
@@ -406,6 +417,8 @@ fun FontSelectorScreen(onBack: () -> Unit) {
                 }
             }
         }
+        }
+    }
     }
 }
 

@@ -38,7 +38,6 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -70,6 +69,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.convx.music.ui.component.backdrop.Backdrop
 import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
 import com.convx.music.ui.component.backdrop.backdrops.rememberCombinedBackdrop
 import com.example.mantiskeyboard.R
@@ -80,13 +80,16 @@ import com.example.mantiskeyboard.data.repository.KeyboardTheme
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.data.repository.ThemeUtils.getKeyboardString
 import com.example.mantiskeyboard.logic.managers.FeedbackManager
-import com.example.mantiskeyboard.ui.component.GlassEffectConfig
+import com.example.mantiskeyboard.ui.component.LiquidGlassSurfaceBox
 import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
 import com.example.mantiskeyboard.ui.component.LocalGlassEffectConfig
+import com.example.mantiskeyboard.ui.component.liquidGlassSurface
+import com.example.mantiskeyboard.ui.component.rememberAdaptiveGlassContentColor
+import com.example.mantiskeyboard.ui.component.rememberSavedGlassEffectConfig
 import com.example.mantiskeyboard.ui.component.backdrop.backdrops.rememberLayerBackdrop
 import com.example.mantiskeyboard.ui.keyboard.components.PanelHeader
+import com.example.mantiskeyboard.ui.keyboard.components.keyboardGlassBehindColor
 import com.example.mantiskeyboard.ui.keyboard.components.rememberKeyBorderStroke
-import com.example.mantiskeyboard.ui.keyboard.components.rememberMorphingShape
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
@@ -127,7 +130,9 @@ fun FunctionsPanel(
     val barQuickActions by barShortcutsFlow.collectAsState()
 
     val dataStore = remember { ThemeUtils.getDataStore(context) }
-    val layoutTypeFlow = remember { dataStore.data.map { it[ThemeUtils.KEYBOARD_LAYOUT_TYPE] ?: "default" } }
+    val layoutTypeFlow = remember(viewModel) {
+        viewModel?.layoutType ?: dataStore.data.map { it[ThemeUtils.KEYBOARD_LAYOUT_TYPE] ?: "default" }
+    }
     val layoutType by layoutTypeFlow.collectAsState("default")
     val isQwerty = layoutType == "qwerty"
 
@@ -161,8 +166,7 @@ fun FunctionsPanel(
     val combinedBackdrop = rememberCombinedBackdrop(parentBackdrop, scrollBackdrop)
     val isGlassTheme = theme.id == "glass"
     val isDark = Color(theme.keyTextColor).luminance() > 0.5f
-    val savedGlassConfigFlow = remember { ThemeUtils.getGlassEffectConfigFlow(context) }
-    val savedGlassConfig by savedGlassConfigFlow.collectAsState(initial = GlassEffectConfig())
+    val savedGlassConfig = rememberSavedGlassEffectConfig()
     val glassConfig = remember(theme, savedGlassConfig) {
         val glassTint = if (theme.id == "m3_dynamic") {
             Color(theme.backgroundColor)
@@ -395,6 +399,7 @@ fun FunctionsPanel(
                                 clickEnabled = !isDragging,
                                 isPinnedToBarHint = isInSuggestionsBar,
                                 accentColor = accentColor,
+                                backdrop = parentBackdrop,
                                 onClick = {
                                     actionId.execute(
                                         context = context,
@@ -632,8 +637,23 @@ private fun DropTargetShortcutCapsule(
         label = "drop_slot_scale"
     )
 
+    val shape = remember { RoundedCornerShape(18.dp) }
+    val baseGlassConfig = LocalGlassEffectConfig.current
+    val capsuleTint = if (isHovered) accentColor else baseGlassConfig.surfaceTintColor
+    val capsuleOpacity = if (isHovered) {
+        0.32f
+    } else {
+        (baseGlassConfig.surfaceOpacity * 0.85f).coerceIn(0.12f, 1f)
+    }
+    val capsuleConfig = remember(baseGlassConfig, capsuleTint, capsuleOpacity) {
+        baseGlassConfig.copy(
+            surfaceTintColor = capsuleTint,
+            surfaceOpacity = capsuleOpacity
+        )
+    }
+
     val baseColor = Color(theme.keyBackgroundColor)
-    val bgColor = if (isHovered) {
+    val fallbackBgColor = if (isHovered) {
         accentColor.copy(alpha = 0.24f)
     } else if (baseColor.alpha == 0f || baseColor == Color.Transparent) {
         Color(theme.keyboardIconTint).copy(alpha = 0.10f)
@@ -647,37 +667,42 @@ private fun DropTargetShortcutCapsule(
         BorderStroke(1.dp, accentColor.copy(alpha = 0.45f))
     }
 
-    val iconColor = if (isHovered) accentColor else Color(theme.keyboardIconTint)
+    val iconColor = rememberAdaptiveGlassContentColor(
+        preferredContentColor = if (isHovered) accentColor else Color(theme.keyboardIconTint),
+        tintColor = capsuleTint,
+        config = capsuleConfig,
+        behindColor = keyboardGlassBehindColor(theme)
+    )
 
-    Surface(
+    Box(
         modifier = modifier
             .height(34.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-            },
-        color = bgColor,
-        shape = RoundedCornerShape(18.dp),
-        border = borderStroke
-    ) {
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center
-        ) {
-            when (icon) {
-                is ImageVector -> Icon(
-                    imageVector = icon,
-                    contentDescription = contentDescription,
-                    tint = iconColor,
-                    modifier = Modifier.size(18.dp)
-                )
-                is Painter -> Icon(
-                    painter = icon,
-                    contentDescription = contentDescription,
-                    tint = iconColor,
-                    modifier = Modifier.size(18.dp)
-                )
             }
+            .liquidGlassSurface(
+                config = capsuleConfig,
+                shape = shape,
+                highlightAlpha = 0.30f,
+                fallbackColor = fallbackBgColor
+            )
+            .border(borderStroke, shape),
+        contentAlignment = Alignment.Center
+    ) {
+        when (icon) {
+            is ImageVector -> Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = iconColor,
+                modifier = Modifier.size(18.dp)
+            )
+            is Painter -> Icon(
+                painter = icon,
+                contentDescription = contentDescription,
+                tint = iconColor,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }
@@ -689,26 +714,41 @@ private fun FloatingDraggedQuickAction(
     accentColor: Color,
     modifier: Modifier = Modifier
 ) {
+    val shape = remember { RoundedCornerShape(18.dp) }
+    val baseGlassConfig = LocalGlassEffectConfig.current
+    val dragGlassConfig = remember(baseGlassConfig) {
+        baseGlassConfig.copy(
+            surfaceOpacity = (baseGlassConfig.surfaceOpacity * 1.15f).coerceIn(0.25f, 0.90f)
+        )
+    }
     val rawBg = Color(theme.keyBackgroundColor)
-    val bgColor = if (theme.id == "glass") {
+    val fallbackBgColor = if (theme.id == "glass") {
         rawBg.copy(alpha = (rawBg.alpha * 1.5f).coerceIn(0.35f, 0.90f))
     } else {
         rawBg.copy(alpha = 0.96f)
     }
-    val iconColor = Color(theme.keyboardIconTint)
+    val iconColor = rememberAdaptiveGlassContentColor(
+        preferredContentColor = Color(theme.keyboardIconTint),
+        tintColor = dragGlassConfig.surfaceTintColor,
+        config = dragGlassConfig,
+        behindColor = keyboardGlassBehindColor(theme)
+    )
 
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = bgColor,
-        shadowElevation = 10.dp,
-        border = BorderStroke(1.5.dp, accentColor.copy(alpha = 0.85f)),
-        modifier = modifier.size(56.dp)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(56.dp)
+            .liquidGlassSurface(
+                config = dragGlassConfig,
+                shape = shape,
+                highlightAlpha = 0.35f,
+                fallbackColor = fallbackBgColor
+            )
+            .border(BorderStroke(1.5.dp, accentColor.copy(alpha = 0.85f)), shape)
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            when (icon) {
-                is ImageVector -> Icon(icon, contentDescription = null, tint = iconColor)
-                is Painter -> Icon(icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(24.dp))
-            }
+        when (icon) {
+            is ImageVector -> Icon(icon, contentDescription = null, tint = iconColor)
+            is Painter -> Icon(icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(24.dp))
         }
     }
 }
@@ -722,22 +762,30 @@ fun FunctionItem(
     theme: KeyboardTheme,
     clickEnabled: Boolean = true,
     isPinnedToBarHint: Boolean = false,
-    accentColor: Color = Color.Unspecified
+    accentColor: Color = Color.Unspecified,
+    backdrop: Backdrop = LocalAppBackdrop.current
 ) {
     val context = LocalContext.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val shape = rememberMorphingShape(
-        interactionSource = interactionSource,
-        restCorner = 18.dp,
-        pressedCorner = 10.dp
-    )
+    val shape = remember { RoundedCornerShape(18.dp) }
+    val baseGlassConfig = LocalGlassEffectConfig.current
+    val isGlassTheme = theme.id == "glass"
+    val tintColor = if (isGlassTheme) baseGlassConfig.surfaceTintColor else Color(theme.keyBackgroundColor)
+    val tileGlassConfig = remember(baseGlassConfig, tintColor) {
+        baseGlassConfig.copy(surfaceTintColor = tintColor)
+    }
+
     val baseColor = Color(theme.keyBackgroundColor)
-    val bgColor = if (baseColor.alpha == 0f || baseColor == Color.Transparent) {
+    val fallbackBgColor = if (baseColor.alpha == 0f || baseColor == Color.Transparent) {
         Color.Transparent
     } else {
         baseColor.copy(alpha = (baseColor.alpha * theme.keysOpacity).coerceIn(0f, 1f))
     }
-    val iconColor = Color(theme.keyboardIconTint)
+    val iconColor = rememberAdaptiveGlassContentColor(
+        preferredContentColor = Color(theme.keyboardIconTint),
+        tintColor = tintColor,
+        config = tileGlassConfig,
+        behindColor = keyboardGlassBehindColor(theme)
+    )
     val textColor = Color(theme.keyTextColor)
 
     val borderStroke = rememberKeyBorderStroke(theme)
@@ -747,34 +795,35 @@ fun FunctionItem(
         modifier = Modifier.fillMaxWidth()
     ) {
         Box(contentAlignment = Alignment.TopEnd) {
-            Surface(
+            LiquidGlassSurfaceBox(
+                onClick = {
+                    FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                    onClick()
+                },
+                onLongClick = onLongClick,
+                enabled = clickEnabled,
+                dimWhenDisabled = false,
+                backdrop = backdrop,
+                config = tileGlassConfig,
                 shape = shape,
-                color = bgColor,
-                border = borderStroke,
+                highlightAlpha = 0.30f,
+                pressScaleDp = 3.dp,
+                fallbackColor = fallbackBgColor,
                 modifier = Modifier
                     .size(56.dp)
                     .then(
                         if (isPinnedToBarHint && accentColor != Color.Unspecified) {
                             Modifier.border(1.dp, accentColor.copy(alpha = 0.55f), shape)
+                        } else if (!tileGlassConfig.globalEnabled && borderStroke != null) {
+                            Modifier.border(borderStroke, shape)
                         } else {
                             Modifier
                         }
                     )
-                    .clickable(
-                        enabled = clickEnabled,
-                        interactionSource = interactionSource,
-                        indication = null,
-                        onClick = {
-                            FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                            onClick()
-                        }
-                    )
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    when (icon) {
-                        is ImageVector -> Icon(icon, contentDescription = null, tint = iconColor)
-                        is Painter -> Icon(icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(24.dp))
-                    }
+                when (icon) {
+                    is ImageVector -> Icon(icon, contentDescription = null, tint = iconColor)
+                    is Painter -> Icon(icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(24.dp))
                 }
             }
 

@@ -57,10 +57,16 @@ import androidx.core.graphics.toColorInt
 import androidx.core.graphics.withTranslation
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
+import com.convx.music.ui.component.backdrop.backdrops.rememberCanvasBackdrop
 import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.repository.KeyboardTheme
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.data.repository.ThemeUtils.enableMaxRefreshRate
+import com.example.mantiskeyboard.ui.component.LiquidGlassButton
+import com.example.mantiskeyboard.ui.component.LiquidGlassIconButton
+import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
+import com.example.mantiskeyboard.ui.component.backdrop.backdrops.rememberLayerBackdrop
 import com.example.mantiskeyboard.ui.keyboard.components.KeyboardLayoutEngine
 import com.example.mantiskeyboard.ui.keyboard.components.KeyboardRenderer
 import com.example.mantiskeyboard.ui.keyboard.components.QWERTY_HEIGHT_SCALE
@@ -222,11 +228,7 @@ fun DimensionsSettingsScreen(onBack: () -> Unit) {
 
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val backInteraction = remember { MutableInteractionSource() }
-    val backShape = rememberMorphingShape(
-        interactionSource = backInteraction,
-        restCorner = 24.dp,
-        pressedCorner = 14.dp
-    )
+    val backShape = CircleShape
 
     val surfaceColor = MaterialTheme.colorScheme.surface
     val isDark = surfaceColor.luminance() < 0.5f
@@ -251,6 +253,9 @@ fun DimensionsSettingsScreen(onBack: () -> Unit) {
         }
     }
 
+    val backdrop = rememberLayerBackdrop()
+
+    CompositionLocalProvider(LocalAppBackdrop provides backdrop) {
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = MaterialTheme.colorScheme.background,
@@ -270,10 +275,10 @@ fun DimensionsSettingsScreen(onBack: () -> Unit) {
                         )
                     },
                     navigationIcon = {
-                        FilledTonalIconButton(
+                        LiquidGlassIconButton(
                             onClick = onBack,
-                            shape = backShape,
                             interactionSource = backInteraction,
+                            shape = backShape,
                             modifier = Modifier
                                 .padding(start = 4.dp)
                                 .size(48.dp)
@@ -293,6 +298,12 @@ fun DimensionsSettingsScreen(onBack: () -> Unit) {
             }
         }
     ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .layerBackdrop(backdrop)
+                .background(MaterialTheme.colorScheme.background)
+        ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
@@ -456,11 +467,10 @@ fun DimensionsSettingsScreen(onBack: () -> Unit) {
             item {
                 Spacer(modifier = Modifier.height(24.dp))
                 val resetInteraction = remember { MutableInteractionSource() }
-                val resetShape = rememberMorphingShape(
-                    interactionSource = resetInteraction,
-                    restCorner = 28.dp,
-                    pressedCorner = 14.dp
-                )
+                val resetShape = RoundedCornerShape(28.dp)
+
+                val resetBgColor = MaterialTheme.colorScheme.background
+                val resetBackdrop = rememberCanvasBackdrop { drawRect(resetBgColor) }
 
                 Box(
                     modifier = Modifier
@@ -468,7 +478,7 @@ fun DimensionsSettingsScreen(onBack: () -> Unit) {
                         .padding(horizontal = 16.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    FilledTonalButton(
+                    LiquidGlassButton(
                         onClick = {
                             hexSize = ThemeUtils.DEFAULT_HEX_KEY_SIZE
                             hexCorner = ThemeUtils.DEFAULT_HEX_KEY_CORNER_RADIUS
@@ -483,12 +493,11 @@ fun DimensionsSettingsScreen(onBack: () -> Unit) {
                             }
                             Toast.makeText(context, R.string.reset_dimensions_toast, Toast.LENGTH_SHORT).show()
                         },
-                        shape = resetShape,
+                        backdrop = resetBackdrop,
                         interactionSource = resetInteraction,
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                            contentColor = MaterialTheme.colorScheme.onErrorContainer
-                        ),
+                        shape = resetShape,
+                        tintColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(56.dp)
@@ -500,6 +509,8 @@ fun DimensionsSettingsScreen(onBack: () -> Unit) {
                 }
             }
         }
+        }
+    }
     }
 }
 

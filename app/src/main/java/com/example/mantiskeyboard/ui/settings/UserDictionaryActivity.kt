@@ -34,10 +34,15 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
 import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.repository.ThemeUtils.enableMaxRefreshRate
 import com.example.mantiskeyboard.di.KeyboardModule
 import com.example.mantiskeyboard.logic.engine.PredictionEngine
+import com.example.mantiskeyboard.ui.component.LiquidGlassFloatingActionButton
+import com.example.mantiskeyboard.ui.component.LiquidGlassIconButton
+import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
+import com.example.mantiskeyboard.ui.component.backdrop.backdrops.rememberLayerBackdrop
 import com.example.mantiskeyboard.ui.theme.MantisKeyboardTheme
 import com.example.mantiskeyboard.viewmodel.UserDictionaryViewModel
 import dagger.hilt.android.EntryPointAccessors
@@ -107,26 +112,29 @@ fun UserDictionaryScreen(
     }
 
     val backInteraction = remember { MutableInteractionSource() }
-    val backShape = rememberMorphingShape(backInteraction, 24.dp, 14.dp)
+    val backShape = CircleShape
 
     val sortInteraction = remember { MutableInteractionSource() }
-    val sortShape = rememberMorphingShape(sortInteraction, 24.dp, 14.dp)
+    val sortShape = CircleShape
 
     val deleteInteraction = remember { MutableInteractionSource() }
-    val deleteShape = rememberMorphingShape(deleteInteraction, 24.dp, 14.dp)
+    val deleteShape = CircleShape
 
     val searchInteraction = remember { MutableInteractionSource() }
-    val searchShape = rememberMorphingShape(searchInteraction, 24.dp, 14.dp)
+    val searchShape = CircleShape
 
     val fabInteraction = remember { MutableInteractionSource() }
-    val fabShape = rememberMorphingShape(fabInteraction, 28.dp, 14.dp)
+    val fabShape = CircleShape
 
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     var isSearchActive by remember { mutableStateOf(false) }
     var showDeleteAllConfirm by remember { mutableStateOf(false) }
+    val backdrop = rememberLayerBackdrop()
 
+    CompositionLocalProvider(LocalAppBackdrop provides backdrop) {
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             Box(
                 modifier = Modifier
@@ -137,10 +145,10 @@ fun UserDictionaryScreen(
                     LargeTopAppBar(
                         title = { Text(stringResource(R.string.setting_user_dictionary_title), fontWeight = FontWeight.Bold) },
                         navigationIcon = {
-                            FilledTonalIconButton(
+                            LiquidGlassIconButton(
                                 onClick = onBack,
-                                shape = backShape,
                                 interactionSource = backInteraction,
+                                shape = backShape,
                                 modifier = Modifier.padding(start = 4.dp).size(48.dp)
                             ) {
                                 Icon(
@@ -153,10 +161,10 @@ fun UserDictionaryScreen(
                             if (uiState.words.isNotEmpty()) {
                                 var showSortMenu by remember { mutableStateOf(false) }
                                 Box {
-                                    FilledTonalIconButton(
+                                    LiquidGlassIconButton(
                                         onClick = { showSortMenu = true },
-                                        shape = sortShape,
                                         interactionSource = sortInteraction,
+                                        shape = sortShape,
                                         modifier = Modifier.size(48.dp)
                                     ) {
                                         Icon(
@@ -212,27 +220,28 @@ fun UserDictionaryScreen(
                                     }
                                 }
                                 Spacer(Modifier.width(8.dp))
-                                FilledTonalIconButton(
+                                LiquidGlassIconButton(
                                     onClick = { showDeleteAllConfirm = true },
-                                    shape = deleteShape,
                                     interactionSource = deleteInteraction,
+                                    shape = deleteShape,
+                                    tintColor = MaterialTheme.colorScheme.errorContainer,
+                                    contentColor = MaterialTheme.colorScheme.error,
                                     modifier = Modifier.size(48.dp)
                                 ) {
                                     Icon(
                                         Icons.Default.DeleteForever,
-                                        contentDescription = stringResource(R.string.btn_delete_all),
-                                        tint = MaterialTheme.colorScheme.error
+                                        contentDescription = stringResource(R.string.btn_delete_all)
                                     )
                                 }
                                 Spacer(Modifier.width(8.dp))
                             }
-                            FilledTonalIconButton(
+                            LiquidGlassIconButton(
                                 onClick = {
                                     isSearchActive = !isSearchActive
                                     if (!isSearchActive) viewModel.onSearchQueryChange("")
                                 },
-                                shape = searchShape,
                                 interactionSource = searchInteraction,
+                                shape = searchShape,
                                 modifier = Modifier.padding(end = 4.dp).size(48.dp)
                             ) {
                                 Icon(
@@ -282,10 +291,8 @@ fun UserDictionaryScreen(
             }
         },
         floatingActionButton = {
-            FloatingActionButton(
+            LiquidGlassFloatingActionButton(
                 onClick = { viewModel.toggleAddDialog(true) },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
                 shape = fabShape,
                 interactionSource = fabInteraction
             ) {
@@ -293,7 +300,12 @@ fun UserDictionaryScreen(
             }
         }
     ) { padding ->
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .layerBackdrop(backdrop)
+                .background(MaterialTheme.colorScheme.background)
+        ) {
             if (uiState.isLoading) {
                 CircularProgressIndicator(
                     modifier = Modifier
@@ -407,6 +419,7 @@ fun UserDictionaryScreen(
                 }
             }
         }
+    }
     }
 
     if (uiState.isAddDialogOpen) {

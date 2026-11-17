@@ -8,6 +8,7 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -29,10 +30,12 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -52,16 +55,22 @@ import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
 import kotlinx.coroutines.flow.map
 import com.example.mantiskeyboard.ui.component.backdrop.backdrops.rememberLayerBackdrop
 import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
+import com.convx.music.ui.component.backdrop.catalog.utils.InteractiveHighlight
+import com.example.mantiskeyboard.ui.component.LiquidGlassSurfaceBox
 import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
 import com.example.mantiskeyboard.ui.component.LocalGlassEffectConfig
-import com.example.mantiskeyboard.ui.component.GlassEffectConfig
+import com.example.mantiskeyboard.ui.component.buildInteractiveLayerBlock
 import com.example.mantiskeyboard.ui.component.liquidGlass
+import com.example.mantiskeyboard.ui.component.liquidGlassSurface
+import com.example.mantiskeyboard.ui.component.rememberAdaptiveGlassContentColor
+import com.example.mantiskeyboard.ui.component.rememberSavedGlassEffectConfig
 import com.example.mantiskeyboard.ui.keyboard.components.FloatingKeyboardContainer
+import com.example.mantiskeyboard.ui.keyboard.components.KeyboardLayoutEngine
 import com.example.mantiskeyboard.ui.keyboard.components.LocalKeyBounceEnabled
 import com.example.mantiskeyboard.ui.keyboard.components.LocalKeyboardLocale
 import com.example.mantiskeyboard.ui.keyboard.components.ResizeOverlay
+import com.example.mantiskeyboard.ui.keyboard.components.keyboardGlassBehindColor
 import com.example.mantiskeyboard.ui.keyboard.components.rememberKeyBounceEnabled
-import com.example.mantiskeyboard.ui.keyboard.components.rememberMorphingShape
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -76,8 +85,7 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
     val keyboardTheme = keyboardThemeOpt ?: return
 
     val keyboardBackdrop = rememberLayerBackdrop()
-    val glassConfigFlow = remember { ThemeUtils.getGlassEffectConfigFlow(context) }
-    val savedGlassConfig by glassConfigFlow.collectAsState(initial = GlassEffectConfig())
+    val savedGlassConfig = rememberSavedGlassEffectConfig()
     val isGlassTheme = keyboardTheme.id == "glass"
     val isDark = Color(keyboardTheme.keyTextColor).luminance() > 0.5f
     val glassConfig = remember(keyboardTheme, savedGlassConfig) {
@@ -223,11 +231,62 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
         LocalGlassEffectConfig provides glassConfig
     ) {
         if (isFloatingMode) {
+            val currentLocaleFloating by viewModel.currentLocale.collectAsState()
+            val learnedWordToDeleteFloating by viewModel.learnedWordToDelete.collectAsState()
+            val isResizeModeFloating by viewModel.isResizeMode.collectAsState()
+
             FloatingKeyboardContainer(
                 viewModel = viewModel,
                 theme = keyboardTheme,
                 modifier = Modifier.fillMaxSize(),
-                backgroundImage = blurredBitmap ?: backgroundBitmap
+                backgroundImage = blurredBitmap ?: backgroundBitmap,
+                recordOverlayBackdrop = isResizeModeFloating || clipboardItemWithOptions != null,
+                overlay = {
+                    ClipboardOptionsMenuOverlay(
+                        item = clipboardItemWithOptions,
+                        keyboardTheme = keyboardTheme,
+                        currentLocale = currentLocaleFloating,
+                        context = context,
+                        service = service,
+                        scope = scope,
+                        viewModel = viewModel,
+                        isFloating = true,
+                        modifier = Modifier.matchParentSize()
+                    )
+
+                    DeleteLearnedWordOverlay(
+                        word = learnedWordToDeleteFloating,
+                        keyboardTheme = keyboardTheme,
+                        currentLocale = currentLocaleFloating,
+                        onConfirmDelete = { word ->
+                            viewModel.deleteLearnedWord(word)
+                        },
+                        onDismiss = {
+                            viewModel.setLearnedWordToDelete(null)
+                        },
+                        modifier = Modifier.matchParentSize()
+                    )
+
+                    AnimatedVisibility(
+                        visible = isResizeModeFloating,
+                        enter = fadeIn(tween(160, easing = FastOutSlowInEasing)) + scaleIn(
+                            initialScale = 0.96f,
+                            animationSpec = tween(160, easing = FastOutSlowInEasing)
+                        ),
+                        exit = fadeOut(tween(130, easing = FastOutLinearInEasing)) + scaleOut(
+                            targetScale = 0.96f,
+                            animationSpec = tween(130, easing = FastOutLinearInEasing)
+                        ),
+                        modifier = Modifier.matchParentSize()
+                    ) {
+                        ResizeOverlay(
+                            viewModel = viewModel,
+                            theme = keyboardTheme,
+                            navBarBottomDp = 0,
+                            modifier = Modifier.matchParentSize()
+                        )
+                    }
+                }
             ) {
                 Box(
                     modifier = Modifier
@@ -345,89 +404,95 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                             }
                         }
                     }
-
-                    val currentLocaleFloating by viewModel.currentLocale.collectAsState()
-                    ClipboardOptionsMenuOverlay(
-                        item = clipboardItemWithOptions,
-                        keyboardTheme = keyboardTheme,
-                        currentLocale = currentLocaleFloating,
-                        context = context,
-                        service = service,
-                        scope = scope,
-                        viewModel = viewModel,
-                        isFloating = true,
-                        modifier = Modifier
-                            .matchParentSize()
-                            .clip(RoundedCornerShape(20.dp))
-                    )
-
-                    val learnedWordToDeleteFloating by viewModel.learnedWordToDelete.collectAsState()
-                    DeleteLearnedWordOverlay(
-                        word = learnedWordToDeleteFloating,
-                        keyboardTheme = keyboardTheme,
-                        currentLocale = currentLocaleFloating,
-                        onConfirmDelete = { word ->
-                            viewModel.deleteLearnedWord(word)
-                        },
-                        onDismiss = {
-                            viewModel.setLearnedWordToDelete(null)
-                        },
-                        modifier = Modifier
-                            .matchParentSize()
-                            .clip(RoundedCornerShape(20.dp))
-                    )
-
-                    val isResizeMode by viewModel.isResizeMode.collectAsState()
-                    AnimatedVisibility(
-                        visible = isResizeMode,
-                        enter = fadeIn(tween(160, easing = FastOutSlowInEasing)) + scaleIn(
-                            initialScale = 0.96f,
-                            animationSpec = tween(160, easing = FastOutSlowInEasing)
-                        ),
-                        exit = fadeOut(tween(130, easing = FastOutLinearInEasing)) + scaleOut(
-                            targetScale = 0.96f,
-                            animationSpec = tween(130, easing = FastOutLinearInEasing)
-                        ),
-                        modifier = Modifier.matchParentSize()
-                    ) {
-                        ResizeOverlay(
-                            viewModel = viewModel,
-                            theme = keyboardTheme,
-                            navBarBottomDp = 0,
-                            modifier = Modifier.matchParentSize()
-                        )
-                    }
                 }
             }
         } else {
-            Box(
+            val resizeLayoutType by viewModel.resizeLayoutType.collectAsState()
+            val resizeKeySizePercent by viewModel.resizeKeySizePercent.collectAsState()
+            val resizeShowNumberRow by viewModel.resizeShowNumberRow.collectAsState()
+            val isSplitMode by viewModel.isSplitMode.collectAsState()
+
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .wrapContentHeight(),
                 contentAlignment = Alignment.BottomCenter
             ) {
+                val containerMaxWidthPx = with(density) {
+                    val maxW = if (maxDockedWidth != Dp.Unspecified) minOf(maxWidth, maxDockedWidth) else maxWidth
+                    maxW.toPx()
+                }
+                val maxResizeContainerHeightDp = if (isResizeMode) {
+                    val maxHeightFactor = KeyboardLayoutEngine.heightFactorFor(100, isLandscape)
+                    val maxKbHeightPx = remember(
+                        resizeLayoutType,
+                        resizeKeySizePercent,
+                        isSplitMode,
+                        maxHeightFactor,
+                        resizeShowNumberRow,
+                        containerMaxWidthPx
+                    ) {
+                        KeyboardLayoutEngine().also { engine ->
+                            engine.layoutType = resizeLayoutType
+                            engine.keyScale = resizeKeySizePercent / 100f
+                            engine.isSplitMode = isSplitMode
+                            engine.heightFactor = maxHeightFactor
+                            engine.showNumberRow = resizeShowNumberRow
+                        }.getTotalHeight(containerMaxWidthPx, KeyboardLayoutEngine.LayoutMode.ALPHA)
+                    }
+                    46.dp + with(density) { maxKbHeightPx.toDp() } + (80 + navBarBottomDp).dp
+                } else {
+                    Dp.Unspecified
+                }
+
                 Box(
                     modifier = Modifier
                         .then(if (maxDockedWidth != Dp.Unspecified) Modifier.widthIn(max = maxDockedWidth) else Modifier.fillMaxWidth())
-                        .wrapContentHeight()
-                        .clip(glassShape)
+                        .then(
+                            if (isResizeMode && maxResizeContainerHeightDp != Dp.Unspecified) {
+                                Modifier.height(maxResizeContainerHeightDp)
+                            } else {
+                                Modifier.wrapContentHeight()
+                            }
+                        ),
+                    contentAlignment = Alignment.BottomCenter
                 ) {
-                // Capa 1: Registro del Backdrop (Imagen de fondo o Gradiente Ambiental para el tema Glass)
-                val img = blurredBitmap ?: backgroundBitmap
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .layerBackdrop(keyboardBackdrop)
-                ) {
-                    if (img != null && !img.isRecycled) {
-                        Image(
-                            bitmap = img.asImageBitmap(),
-                            contentDescription = null,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .alpha(keyboardTheme.backgroundOpacity),
-                            contentScale = ContentScale.Crop
-                        )
+                    val dockedOverlayBackdrop = rememberLayerBackdrop()
+                    val shouldRecordOverlayBackdrop = isResizeMode || clipboardItemWithOptions != null
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .wrapContentHeight()
+                            .onSizeChanged { size ->
+                                viewModel.updateDockedCardHeightPx(size.height)
+                            }
+                            .clip(glassShape)
+                    ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .wrapContentHeight()
+                            .layerBackdrop(dockedOverlayBackdrop, enabled = shouldRecordOverlayBackdrop)
+                    ) {
+                    // Capa 1: Registro del Backdrop (Imagen de fondo o Gradiente Ambiental para el tema Glass)
+                    val img = blurredBitmap ?: backgroundBitmap
+                    val backgroundImageBitmap = remember(img) {
+                        if (img != null && !img.isRecycled) img.asImageBitmap() else null
+                    }
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .layerBackdrop(keyboardBackdrop)
+                    ) {
+                        if (backgroundImageBitmap != null) {
+                            Image(
+                                bitmap = backgroundImageBitmap,
+                                contentDescription = null,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .alpha(keyboardTheme.backgroundOpacity),
+                                contentScale = ContentScale.Crop
+                            )
                         if (!isGlassTheme && hasBackgroundImage) {
                             Box(
                                 modifier = Modifier
@@ -459,19 +524,29 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                 // Capa 2: Efecto Liquid Glass Muestreando el Backdrop Registrado
                 if (isGlassTheme) {
                     val rimColor = if (isDark) Color.White.copy(alpha = 0.15f) else Color.Black.copy(alpha = 0.08f)
-                    Box(
-                        modifier = Modifier
-                            .matchParentSize()
-                            .liquidGlass(
-                                config = glassConfig.copy(
-                                    surfaceOpacity = if (isDark) 0.12f else 0.18f,
-                                    surfaceTintColor = if (isDark) Color(0xFF1E222A) else Color(0xFFF2F2F7),
-                                    highlightColor = rimColor
-                                ),
-                                shape = glassShape,
-                                applyEdgeEffects = true
-                            )
+                    val sheetConfig = glassConfig.copy(
+                        surfaceOpacity = if (isDark) 0.12f else 0.18f,
+                        surfaceTintColor = if (isDark) Color(0xFF1E222A) else Color(0xFFF2F2F7),
+                        highlightColor = rimColor
                     )
+                    if (glassConfig.globalEnabled) {
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .liquidGlass(
+                                    config = sheetConfig,
+                                    shape = glassShape,
+                                    applyEdgeEffects = true
+                                )
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .clip(glassShape)
+                                .background(sheetConfig.surfaceTintColor.copy(alpha = if (isDark) 0.72f else 0.80f))
+                        )
+                    }
                 }
 
                 val mainSectionAlphaState = animateFloatAsState(
@@ -604,59 +679,64 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                     }
                 }
 
-                val currentLocaleDocked by viewModel.currentLocale.collectAsState()
-                ClipboardOptionsMenuOverlay(
-                    item = clipboardItemWithOptions,
-                    keyboardTheme = keyboardTheme,
-                    currentLocale = currentLocaleDocked,
-                    context = context,
-                    service = service,
-                    scope = scope,
-                    viewModel = viewModel,
-                    isFloating = false,
-                    modifier = Modifier
-                        .matchParentSize()
-                        .clip(glassShape)
-                )
+                }
 
-                val learnedWordToDeleteDocked by viewModel.learnedWordToDelete.collectAsState()
-                DeleteLearnedWordOverlay(
-                    word = learnedWordToDeleteDocked,
-                    keyboardTheme = keyboardTheme,
-                    currentLocale = currentLocaleDocked,
-                    onConfirmDelete = { word ->
-                        viewModel.deleteLearnedWord(word)
-                    },
-                    onDismiss = {
-                        viewModel.setLearnedWordToDelete(null)
-                    },
-                    modifier = Modifier
-                        .matchParentSize()
-                        .clip(glassShape)
-                )
-
-                val isResizeMode by viewModel.isResizeMode.collectAsState()
-                AnimatedVisibility(
-                    visible = isResizeMode,
-                    enter = fadeIn(tween(160, easing = FastOutSlowInEasing)) + scaleIn(
-                        initialScale = 0.96f,
-                        animationSpec = tween(160, easing = FastOutSlowInEasing)
-                    ),
-                    exit = fadeOut(tween(130, easing = FastOutLinearInEasing)) + scaleOut(
-                        targetScale = 0.96f,
-                        animationSpec = tween(130, easing = FastOutLinearInEasing)
-                    ),
-                    modifier = Modifier
-                        .matchParentSize()
-                        .clip(glassShape)
-                ) {
-                    ResizeOverlay(
+                CompositionLocalProvider(LocalAppBackdrop provides dockedOverlayBackdrop) {
+                    val currentLocaleDocked by viewModel.currentLocale.collectAsState()
+                    ClipboardOptionsMenuOverlay(
+                        item = clipboardItemWithOptions,
+                        keyboardTheme = keyboardTheme,
+                        currentLocale = currentLocaleDocked,
+                        context = context,
+                        service = service,
+                        scope = scope,
                         viewModel = viewModel,
-                        theme = keyboardTheme,
-                        navBarBottomDp = navBarBottomDp,
-                        isButtonNav = isButtonNav,
-                        modifier = Modifier.matchParentSize()
+                        isFloating = false,
+                        modifier = Modifier
+                            .matchParentSize()
+                            .clip(glassShape)
                     )
+
+                    val learnedWordToDeleteDocked by viewModel.learnedWordToDelete.collectAsState()
+                    DeleteLearnedWordOverlay(
+                        word = learnedWordToDeleteDocked,
+                        keyboardTheme = keyboardTheme,
+                        currentLocale = currentLocaleDocked,
+                        onConfirmDelete = { word ->
+                            viewModel.deleteLearnedWord(word)
+                        },
+                        onDismiss = {
+                            viewModel.setLearnedWordToDelete(null)
+                        },
+                        modifier = Modifier
+                            .matchParentSize()
+                            .clip(glassShape)
+                    )
+                }
+                }
+
+                CompositionLocalProvider(LocalAppBackdrop provides dockedOverlayBackdrop) {
+                    AnimatedVisibility(
+                        visible = isResizeMode,
+                        enter = fadeIn(tween(160, easing = FastOutSlowInEasing)) + scaleIn(
+                            initialScale = 0.96f,
+                            animationSpec = tween(160, easing = FastOutSlowInEasing)
+                        ),
+                        exit = fadeOut(tween(130, easing = FastOutLinearInEasing)) + scaleOut(
+                            targetScale = 0.96f,
+                            animationSpec = tween(130, easing = FastOutLinearInEasing)
+                        ),
+                        modifier = Modifier.matchParentSize()
+                    ) {
+                        ResizeOverlay(
+                            viewModel = viewModel,
+                            theme = keyboardTheme,
+                            navBarBottomDp = navBarBottomDp,
+                            isButtonNav = isButtonNav,
+                            isDockedHost = true,
+                            modifier = Modifier.matchParentSize()
+                        )
+                    }
                 }
             }
         }
@@ -680,14 +760,42 @@ private fun ClipboardOptionsMenuOverlay(
     if (item != null) lastItem = item
     val activeItem = lastItem ?: return
 
-    val menuBgColor = if (keyboardTheme.id == "glass") {
-        val isDark = Color(keyboardTheme.keyTextColor).luminance() > 0.5f
+    val isGlassTheme = keyboardTheme.id == "glass"
+    val isDark = Color(keyboardTheme.keyTextColor).luminance() > 0.5f
+    val menuBgColor = if (isGlassTheme) {
         if (isDark) Color(0xEE1E222A) else Color(0xF8FFFFFF)
     } else if (keyboardTheme.keysOpacity >= 0.95f) {
         Color(keyboardTheme.keyBackgroundColor).copy(alpha = 1.0f)
     } else {
         Color(keyboardTheme.keyBackgroundColor).copy(alpha = keyboardTheme.keysOpacity.coerceAtLeast(0.85f))
     }
+
+    val baseGlassConfig = LocalGlassEffectConfig.current
+    val menuTint = if (isGlassTheme) {
+        if (isDark) Color(0xFF1E222A) else Color(0xFFFAFAFA)
+    } else {
+        Color(keyboardTheme.keyBackgroundColor)
+    }
+    val menuGlassConfig = remember(baseGlassConfig, menuTint, isGlassTheme, isDark) {
+        baseGlassConfig.copy(
+            surfaceTintColor = menuTint,
+            surfaceOpacity = if (isGlassTheme) {
+                if (isDark) 0.48f else 0.58f
+            } else {
+                baseGlassConfig.surfaceOpacity.coerceAtLeast(0.45f)
+            }
+        )
+    }
+    val behindScrimColor = remember(keyboardTheme) {
+        lerp(keyboardGlassBehindColor(keyboardTheme), Color.Black, 0.55f)
+    }
+    val resolvedMenuTextColor = rememberAdaptiveGlassContentColor(
+        preferredContentColor = Color(keyboardTheme.keyTextColor),
+        tintColor = menuTint,
+        config = menuGlassConfig,
+        behindColor = behindScrimColor
+    )
+    val cardShape = remember { RoundedCornerShape(18.dp) }
 
     AnimatedVisibility(
         visible = item != null,
@@ -731,38 +839,52 @@ private fun ClipboardOptionsMenuOverlay(
                         .height(if (isFloating) 185.dp else 195.dp),
                     horizontalArrangement = Arrangement.spacedBy(if (isFloating) 6.dp else 10.dp)
                 ) {
-                    // Columna Izquierda: Menú de Acciones estilo Gboard
-                    Surface(
+                    // Columna Izquierda: Menú de Acciones estilo Gboard con Liquid Glass
+                    Box(
                         modifier = Modifier
                             .width(if (isFloating) 125.dp else 145.dp)
-                            .fillMaxHeight(),
-                        shape = RoundedCornerShape(18.dp),
-                        color = menuBgColor,
-                        tonalElevation = 6.dp,
-                        shadowElevation = 12.dp,
-                        border = BorderStroke(1.dp, Color(keyboardTheme.keyTextColor).copy(alpha = 0.12f))
+                            .fillMaxHeight()
+                            .liquidGlassSurface(
+                                config = menuGlassConfig,
+                                shape = cardShape,
+                                highlightAlpha = 0.30f,
+                                fallbackColor = menuBgColor
+                            )
+                            .then(
+                                if (!menuGlassConfig.globalEnabled) {
+                                    Modifier.border(
+                                        1.dp,
+                                        Color(keyboardTheme.keyTextColor).copy(alpha = 0.12f),
+                                        cardShape
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
                     ) {
                         Column(
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(cardShape)
                         ) {
                             // Row 1: Pegar
                             ClipboardMenuRow(
                                 icon = Icons.AutoMirrored.Outlined.Assignment,
                                 label = context.getKeyboardString(R.string.menu_paste, currentLocale),
-                                tint = Color(keyboardTheme.keyTextColor)
+                                tint = resolvedMenuTextColor
                             ) {
                                 FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
                                 viewModel.onClipboardItemClick(activeItem)
                                 viewModel.setClipboardItemWithOptions(null)
                             }
 
-                            HorizontalDivider(color = Color(keyboardTheme.keyTextColor).copy(alpha = 0.12f))
+                            HorizontalDivider(color = resolvedMenuTextColor.copy(alpha = 0.14f))
 
                             // Row 2: Fijar / Desfijar
                             ClipboardMenuRow(
                                 icon = if (activeItem.isPinned) Icons.Default.PushPin else Icons.Outlined.PushPin,
                                 label = if (activeItem.isPinned) context.getKeyboardString(R.string.menu_unpin, currentLocale) else context.getKeyboardString(R.string.menu_pin, currentLocale),
-                                tint = Color(keyboardTheme.keyTextColor)
+                                tint = resolvedMenuTextColor
                             ) {
                                 FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.TICK)
                                 scope.launch {
@@ -773,20 +895,20 @@ private fun ClipboardOptionsMenuOverlay(
                             }
 
                             if (!activeItem.isImage) {
-                                HorizontalDivider(color = Color(keyboardTheme.keyTextColor).copy(alpha = 0.12f))
+                                HorizontalDivider(color = resolvedMenuTextColor.copy(alpha = 0.14f))
 
                                 // Row 3: Editar
                                 ClipboardMenuRow(
                                     icon = Icons.Outlined.Edit,
                                     label = context.getKeyboardString(R.string.menu_edit, currentLocale),
-                                    tint = Color(keyboardTheme.keyTextColor)
+                                    tint = resolvedMenuTextColor
                                 ) {
                                     FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.TICK)
                                     viewModel.startClipboardEdit(activeItem)
                                 }
                             }
 
-                            HorizontalDivider(color = Color(keyboardTheme.keyTextColor).copy(alpha = 0.12f))
+                            HorizontalDivider(color = resolvedMenuTextColor.copy(alpha = 0.14f))
 
                             // Row 4: Borrar
                             ClipboardMenuRow(
@@ -807,16 +929,28 @@ private fun ClipboardOptionsMenuOverlay(
                         }
                     }
 
-                    // Columna Derecha: Tarjeta de Vista Previa del Texto / Imagen Copiada
-                    Surface(
+                    // Columna Derecha: Tarjeta de Vista Previa del Texto / Imagen Copiada con Liquid Glass
+                    Box(
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxHeight(),
-                        shape = RoundedCornerShape(18.dp),
-                        color = menuBgColor,
-                        tonalElevation = 6.dp,
-                        shadowElevation = 12.dp,
-                        border = BorderStroke(1.dp, Color(keyboardTheme.keyTextColor).copy(alpha = 0.12f))
+                            .fillMaxHeight()
+                            .liquidGlassSurface(
+                                config = menuGlassConfig,
+                                shape = cardShape,
+                                highlightAlpha = 0.30f,
+                                fallbackColor = menuBgColor
+                            )
+                            .then(
+                                if (!menuGlassConfig.globalEnabled) {
+                                    Modifier.border(
+                                        1.dp,
+                                        Color(keyboardTheme.keyTextColor).copy(alpha = 0.12f),
+                                        cardShape
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
                     ) {
                         Box(
                             modifier = Modifier
@@ -839,7 +973,7 @@ private fun ClipboardOptionsMenuOverlay(
                                     Text(
                                         text = activeItem.text,
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = Color(keyboardTheme.keyTextColor),
+                                        color = resolvedMenuTextColor,
                                         lineHeight = 20.sp
                                     )
                                 }
@@ -861,54 +995,57 @@ fun ClipboardMenuRow(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    val shape = rememberMorphingShape(
-        interactionSource = interactionSource,
-        restCorner = 14.dp,
-        pressedCorner = 8.dp
-    )
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.94f else 1f,
-        animationSpec = spring(
-            dampingRatio = 0.6f,
-            stiffness = 800f
-        ),
-        label = "expressive_menu_row_bounce"
-    )
+    val animationScope = rememberCoroutineScope()
+    val interactiveHighlight = remember(animationScope) {
+        InteractiveHighlight(
+            animationScope = animationScope,
+            sheenAlpha = 0.10f,
+            spotAlpha = 0.22f
+        )
+    }
     val rowBgColor by animateColorAsState(
-        targetValue = if (isPressed) tint.copy(alpha = 0.15f) else Color.Transparent,
+        targetValue = if (isPressed) tint.copy(alpha = 0.12f) else Color.Transparent,
         animationSpec = tween(120),
         label = "expressive_menu_row_bg"
     )
 
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .background(rowBgColor, shape = shape)
+            .graphicsLayer(buildInteractiveLayerBlock(interactiveHighlight, 1.5.dp))
+            .background(rowBgColor)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick
             )
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .then(interactiveHighlight.gestureModifier)
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = tint,
-            modifier = Modifier.size(20.dp)
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .then(interactiveHighlight.modifier)
         )
-        Spacer(Modifier.width(12.dp))
-        Text(
-            text = label,
-            color = tint,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(Modifier.width(12.dp))
+            Text(
+                text = label,
+                color = tint,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
     }
 }
 
@@ -936,6 +1073,33 @@ private fun DeleteLearnedWordOverlay(
 
     val primaryTextColor = Color(keyboardTheme.keyTextColor)
     val accentColor = Color(keyboardTheme.keyboardIconTint)
+    val baseGlassConfig = LocalGlassEffectConfig.current
+    val isDark = primaryTextColor.luminance() > 0.5f
+    val btnShape = remember { RoundedCornerShape(10.dp) }
+    val cancelTint = if (isDark) Color(0xFF2C2C2E) else Color(0xFFFAFAFA)
+    val cancelGlassConfig = remember(baseGlassConfig, cancelTint) {
+        baseGlassConfig.copy(
+            surfaceTintColor = cancelTint,
+            surfaceOpacity = baseGlassConfig.surfaceOpacity.coerceIn(0.20f, 0.55f)
+        )
+    }
+    val cancelTextColor = rememberAdaptiveGlassContentColor(
+        preferredContentColor = primaryTextColor,
+        tintColor = cancelTint,
+        config = cancelGlassConfig,
+        behindColor = menuBgColor
+    )
+    val errorColor = MaterialTheme.colorScheme.error
+    val onErrorColor = MaterialTheme.colorScheme.onError
+    val deleteGlassConfig = remember(baseGlassConfig, errorColor) {
+        baseGlassConfig.copy(surfaceTintColor = errorColor)
+    }
+    val deleteTextColor = rememberAdaptiveGlassContentColor(
+        preferredContentColor = onErrorColor,
+        tintColor = errorColor,
+        config = deleteGlassConfig,
+        behindColor = menuBgColor
+    )
 
     AnimatedVisibility(
         visible = word != null,
@@ -977,77 +1141,99 @@ private fun DeleteLearnedWordOverlay(
                 shadowElevation = 10.dp,
                 border = BorderStroke(1.dp, primaryTextColor.copy(alpha = 0.15f))
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.DeleteOutline,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(17.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (currentLocale == "en") "Delete suggestion?" else "¿Eliminar sugerencia?",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = primaryTextColor
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Text(
-                        text = "\"$activeWord\"",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = accentColor,
-                        maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                val menuBackdrop = rememberLayerBackdrop()
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .layerBackdrop(menuBackdrop)
+                            .background(menuBgColor)
                     )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        OutlinedButton(
-                            onClick = onDismiss,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(30.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, primaryTextColor.copy(alpha = 0.25f))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
                         ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = null,
+                                tint = errorColor,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (currentLocale == "en") "Cancel" else "Cancelar",
-                                color = primaryTextColor,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Medium
+                                text = if (currentLocale == "en") "Delete suggestion?" else "¿Eliminar sugerencia?",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = primaryTextColor
                             )
                         }
-                        Button(
-                            onClick = { onConfirmDelete(activeWord) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(30.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            shape = RoundedCornerShape(8.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.error,
-                                contentColor = MaterialTheme.colorScheme.onError
-                            )
-                        ) {
-                            Text(
-                                text = if (currentLocale == "en") "Delete" else "Eliminar",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = "\"$activeWord\"",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = accentColor,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        CompositionLocalProvider(LocalAppBackdrop provides menuBackdrop) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                LiquidGlassSurfaceBox(
+                                    onClick = onDismiss,
+                                    backdrop = menuBackdrop,
+                                    config = cancelGlassConfig,
+                                    shape = btnShape,
+                                    highlightAlpha = 0.28f,
+                                    pressScaleDp = 1.5.dp,
+                                    fallbackColor = menuBgColor,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(32.dp)
+                                        .then(
+                                            if (!cancelGlassConfig.globalEnabled) {
+                                                Modifier.border(1.dp, primaryTextColor.copy(alpha = 0.25f), btnShape)
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
+                                ) {
+                                    Text(
+                                        text = if (currentLocale == "en") "Cancel" else "Cancelar",
+                                        color = cancelTextColor,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                                LiquidGlassSurfaceBox(
+                                    onClick = { onConfirmDelete(activeWord) },
+                                    backdrop = menuBackdrop,
+                                    config = deleteGlassConfig,
+                                    shape = btnShape,
+                                    highlightAlpha = 0.30f,
+                                    pressScaleDp = 1.5.dp,
+                                    fallbackColor = errorColor,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(32.dp)
+                                ) {
+                                    Text(
+                                        text = if (currentLocale == "en") "Delete" else "Eliminar",
+                                        color = deleteTextColor,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                         }
                     }
                 }

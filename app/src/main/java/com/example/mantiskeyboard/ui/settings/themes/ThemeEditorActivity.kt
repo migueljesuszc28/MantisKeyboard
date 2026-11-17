@@ -13,7 +13,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -38,10 +40,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -57,9 +59,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.shape.CornerBasedShape
+import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
+import com.convx.music.ui.component.backdrop.backdrops.rememberCanvasBackdrop
 import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.repository.KeyboardTheme
 import com.example.mantiskeyboard.data.repository.ThemeUtils
+import com.example.mantiskeyboard.ui.component.LiquidGlassButton
+import com.example.mantiskeyboard.ui.component.LiquidGlassExtendedFloatingActionButton
+import com.example.mantiskeyboard.ui.component.LiquidGlassIconButton
+import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
+import com.example.mantiskeyboard.ui.component.backdrop.backdrops.rememberLayerBackdrop
 import com.example.mantiskeyboard.ui.theme.MantisKeyboardTheme
 import com.example.mantiskeyboard.data.repository.ThemeUtils.enableMaxRefreshRate
 import com.github.skydoves.colorpicker.compose.*
@@ -79,7 +89,7 @@ fun rememberMorphingShape(
     interactionSource: MutableInteractionSource,
     restCorner: Dp,
     pressedCorner: Dp
-): Shape {
+): CornerBasedShape {
     val pressed by interactionSource.collectIsPressedAsState()
     val corner by animateDpAsState(
         targetValue = if (pressed) pressedCorner else restCorner,
@@ -248,21 +258,11 @@ fun ThemeEditorScreen(
         }
     }
 
-    // Expressive Back Button Morphing Shape
     val backInteraction = remember { MutableInteractionSource() }
-    val backShape = rememberMorphingShape(
-        interactionSource = backInteraction,
-        restCorner = 24.dp,
-        pressedCorner = 14.dp
-    )
+    val backShape = CircleShape
 
-    // Expressive FAB Morphing Shape
     val fabInteraction = remember { MutableInteractionSource() }
-    val fabShape = rememberMorphingShape(
-        interactionSource = fabInteraction,
-        restCorner = 28.dp,
-        pressedCorner = 12.dp
-    )
+    val fabShape = RoundedCornerShape(28.dp)
 
     // Máscara de degradado superior (Efecto cristal)
     val surfaceColor = MaterialTheme.colorScheme.surface
@@ -287,6 +287,9 @@ fun ThemeEditorScreen(
         }
     }
 
+    val backdrop = rememberLayerBackdrop()
+
+    CompositionLocalProvider(LocalAppBackdrop provides backdrop) {
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = MaterialTheme.colorScheme.background,
@@ -306,10 +309,10 @@ fun ThemeEditorScreen(
                         )
                     },
                     navigationIcon = {
-                        FilledTonalIconButton(
+                        LiquidGlassIconButton(
                             onClick = onBack,
-                            shape = backShape,
                             interactionSource = backInteraction,
+                            shape = backShape,
                             modifier = Modifier
                                 .padding(start = 4.dp)
                                 .size(48.dp)
@@ -326,7 +329,7 @@ fun ThemeEditorScreen(
             }
         },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
+            LiquidGlassExtendedFloatingActionButton(
                 onClick = {
                     if (currentTheme.name.isBlank()) {
                         Toast.makeText(context, R.string.toast_enter_theme_name, Toast.LENGTH_SHORT).show()
@@ -339,13 +342,17 @@ fun ThemeEditorScreen(
                 },
                 icon = { Icon(Icons.Default.Save, contentDescription = null) },
                 text = { Text(stringResource(R.string.save_theme), fontWeight = FontWeight.Bold) },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
                 shape = fabShape,
                 interactionSource = fabInteraction
             )
         }
     ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .layerBackdrop(backdrop)
+                .background(MaterialTheme.colorScheme.background)
+        ) {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -521,11 +528,24 @@ fun ThemeEditorScreen(
 
                     if (editIndividualKeys && currentTheme.individualKeyColors.isNotEmpty()) {
                         SettingsGap()
-                        Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), contentAlignment = Alignment.CenterEnd) {
-                            TextButton(onClick = { currentTheme = currentTheme.copy(individualKeyColors = emptyMap()) }) {
+                        val resetColorsInteraction = remember { MutableInteractionSource() }
+                        val resetColorsShape = RoundedCornerShape(20.dp)
+                        val cardBgColor = MaterialTheme.colorScheme.surfaceContainer
+                        val resetColorsBackdrop = rememberCanvasBackdrop { drawRect(cardBgColor) }
+                        Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), contentAlignment = Alignment.CenterEnd) {
+                            LiquidGlassButton(
+                                onClick = { currentTheme = currentTheme.copy(individualKeyColors = emptyMap()) },
+                                backdrop = resetColorsBackdrop,
+                                interactionSource = resetColorsInteraction,
+                                shape = resetColorsShape,
+                                tintColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                behindColor = cardBgColor,
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+                            ) {
                                 Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text(stringResource(R.string.theme_editor_reset_colors))
+                                Text(stringResource(R.string.theme_editor_reset_colors), fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -554,12 +574,24 @@ fun ThemeEditorScreen(
                         )
                     }
 
+                    val hasBackgroundImage = currentTheme.backgroundImageUri != null
+
                     SettingsGap()
-                    ExpressiveSliderSetting(stringResource(R.string.theme_editor_bg_opacity), currentTheme.backgroundOpacity, 0f..1f) {
+                    ExpressiveSliderSetting(
+                        label = stringResource(R.string.theme_editor_bg_opacity),
+                        value = currentTheme.backgroundOpacity,
+                        range = 0f..1f,
+                        enabled = hasBackgroundImage
+                    ) {
                         currentTheme = currentTheme.copy(backgroundOpacity = it)
                     }
                     SettingsGap()
-                    ExpressiveSliderSetting(stringResource(R.string.theme_editor_bg_blur), currentTheme.backgroundBlur, 0f..25f) {
+                    ExpressiveSliderSetting(
+                        label = stringResource(R.string.theme_editor_bg_blur),
+                        value = currentTheme.backgroundBlur,
+                        range = 0f..25f,
+                        enabled = hasBackgroundImage
+                    ) {
                         currentTheme = currentTheme.copy(backgroundBlur = it)
                     }
                     SettingsGap()
@@ -577,6 +609,8 @@ fun ThemeEditorScreen(
                 }
             }
         }
+        }
+    }
     }
 
     showColorPickerFor?.let { onSelected ->
@@ -601,14 +635,22 @@ fun SwitchPreferenceItem(
     subtitle: String? = null,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
-    icon: ImageVector? = null
+    icon: ImageVector? = null,
+    enabled: Boolean = true
 ) {
+    val contentAlpha by animateFloatAsState(
+        targetValue = if (enabled) 1f else 0.38f,
+        animationSpec = tween(durationMillis = 180),
+        label = "switchPreferenceItemAlpha"
+    )
+
     ListItem(
         headlineContent = {
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.alpha(contentAlpha)
             )
         },
         supportingContent = subtitle?.let {
@@ -616,7 +658,8 @@ fun SwitchPreferenceItem(
                 Text(
                     text = it,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.alpha(contentAlpha)
                 )
             }
         },
@@ -626,7 +669,9 @@ fun SwitchPreferenceItem(
                     imageVector = it,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier
+                        .size(22.dp)
+                        .alpha(contentAlpha)
                 )
             }
         },
@@ -634,6 +679,7 @@ fun SwitchPreferenceItem(
             Switch(
                 checked = checked,
                 onCheckedChange = null,
+                enabled = enabled,
                 thumbContent = if (checked) {
                     {
                         Icon(
@@ -648,6 +694,7 @@ fun SwitchPreferenceItem(
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier.toggleable(
             value = checked,
+            enabled = enabled,
             role = Role.Switch,
             onValueChange = onCheckedChange
         )
@@ -692,14 +739,24 @@ fun ExpressiveSliderSetting(
     label: String,
     value: Float,
     range: ClosedFloatingPointRange<Float>,
+    enabled: Boolean = true,
     onValueChange: (Float) -> Unit
 ) {
+    val contentAlpha by animateFloatAsState(
+        targetValue = if (enabled) 1f else 0.38f,
+        animationSpec = tween(durationMillis = 180),
+        label = "expressiveSliderAlpha"
+    )
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.alpha(contentAlpha)
+        ) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.bodyLarge,
@@ -724,6 +781,7 @@ fun ExpressiveSliderSetting(
             value = value,
             onValueChange = onValueChange,
             valueRange = range,
+            enabled = enabled,
             modifier = Modifier
                 .padding(top = 2.dp)
                 .fillMaxWidth()

@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -77,6 +78,8 @@ fun FloatingKeyboardContainer(
     theme: KeyboardTheme,
     modifier: Modifier = Modifier,
     backgroundImage: Bitmap? = null,
+    recordOverlayBackdrop: Boolean = false,
+    overlay: @Composable BoxScope.() -> Unit = {},
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
@@ -177,6 +180,7 @@ fun FloatingKeyboardContainer(
 
     val glassConfig = LocalGlassEffectConfig.current
     val backdrop = rememberLayerBackdrop()
+    val overlayBackdrop = rememberLayerBackdrop()
     val scaledWidth = (310f * scale).dp
 
     Box(
@@ -222,135 +226,161 @@ fun FloatingKeyboardContainer(
                 Box(
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    val img = backgroundImage
-                    val hasImg = img != null && !img.isRecycled
-                    val isDark = Color(theme.keyTextColor).luminance() > 0.5f
-
-                    // Capa 1: Registro del Backdrop (imagen, scrim ambiental Glass o color sólido del tema)
                     Box(
                         modifier = Modifier
-                            .matchParentSize()
-                            .clip(cardShape)
-                            .layerBackdrop(backdrop)
+                            .fillMaxWidth()
+                            .layerBackdrop(overlayBackdrop, enabled = recordOverlayBackdrop)
                     ) {
-                        if (hasImg) {
-                            Image(
-                                bitmap = img!!.asImageBitmap(),
-                                contentDescription = null,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clip(cardShape)
-                                    .alpha(theme.backgroundOpacity),
-                                contentScale = ContentScale.Crop
-                            )
-                            if (!isGlassTheme) {
+                        val img = backgroundImage
+                        val hasImg = img != null && !img.isRecycled
+                        val isDark = Color(theme.keyTextColor).luminance() > 0.5f
+
+                        // Capa 1: Registro del Backdrop (imagen, scrim ambiental Glass o color sólido del tema)
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .clip(cardShape)
+                                .layerBackdrop(backdrop)
+                        ) {
+                            if (hasImg) {
+                                Image(
+                                    bitmap = img!!.asImageBitmap(),
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(cardShape)
+                                        .alpha(theme.backgroundOpacity),
+                                    contentScale = ContentScale.Crop
+                                )
+                                if (!isGlassTheme) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(Color(theme.backgroundColor).copy(alpha = 1f - theme.backgroundOpacity))
+                                    )
+                                }
+                            } else if (isGlassTheme) {
+                                // Compensar la ausencia de window blur (60px en modo anclado) manteniendo semitransparencia
+                                val scrimColor = if (isDark) {
+                                    Color(0x88101216)
+                                } else {
+                                    Color(0x88E5E5EA)
+                                }
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .background(Color(theme.backgroundColor).copy(alpha = 1f - theme.backgroundOpacity))
+                                        .background(scrimColor)
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color(theme.backgroundColor))
                                 )
                             }
-                        } else if (isGlassTheme) {
-                            // Compensar la ausencia de window blur (60px en modo anclado) manteniendo semitransparencia
-                            val scrimColor = if (isDark) {
-                                Color(0x88101216)
-                            } else {
-                                Color(0x88E5E5EA)
+                        }
+
+                        CompositionLocalProvider(LocalAppBackdrop provides backdrop) {
+                            // Capa 2: Muestreo del efecto Liquid Glass sobre el backdrop registrado
+                            if (isGlassTheme) {
+                                val rimColor = if (isDark) Color.White.copy(alpha = 0.15f) else Color.Black.copy(alpha = 0.08f)
+                                val sheetConfig = glassConfig.copy(
+                                    surfaceOpacity = if (isDark) 0.22f else 0.28f,
+                                    surfaceTintColor = if (isDark) Color(0xFF1E222A) else Color(0xFFF2F2F7),
+                                    highlightColor = rimColor
+                                )
+                                if (glassConfig.globalEnabled) {
+                                    Box(
+                                        modifier = Modifier
+                                            .matchParentSize()
+                                            .liquidGlass(
+                                                config = sheetConfig,
+                                                shape = cardShape,
+                                                applyEdgeEffects = true
+                                            )
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .matchParentSize()
+                                            .clip(cardShape)
+                                            .background(sheetConfig.surfaceTintColor.copy(alpha = if (isDark) 0.82f else 0.88f))
+                                    )
+                                }
                             }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(scrimColor)
-                            )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(Color(theme.backgroundColor))
-                            )
+
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                // Contenido del teclado (Sugerencias, Teclado, Paneles)
+                                content()
+
+                                // Barra inferior de arrastre (Pill Handle estilo Gboard)
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(28.dp)
+                                        .pointerInput(Unit) {
+                                            detectTapGestures(
+                                                onDoubleTap = {
+                                                    notifyUserInteraction()
+                                                    FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                                    viewModel.resetFloatingPosition(context)
+                                                }
+                                            )
+                                        }
+                                        .pointerInput(Unit) {
+                                            detectDragGestures(
+                                                onDragStart = {
+                                                    isDraggingFloating = true
+                                                    notifyUserInteraction()
+                                                    dragAccumX = offsetX
+                                                    dragAccumY = offsetY
+                                                    FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                                },
+                                                onDrag = { change, dragAmount ->
+                                                    notifyUserInteraction()
+                                                    change.consume()
+                                                    dragAccumX = (dragAccumX + dragAmount.x).coerceIn(minOffsetX, maxOffsetX)
+                                                    dragAccumY = (dragAccumY + dragAmount.y).coerceIn(minOffsetY, maxOffsetY)
+                                                    viewModel.updateFloatingPosition(dragAccumX, dragAccumY)
+                                                },
+                                                onDragEnd = {
+                                                    isDraggingFloating = false
+                                                    notifyUserInteraction()
+                                                    viewModel.updateFloatingPosition(dragAccumX, dragAccumY, context)
+                                                },
+                                                onDragCancel = {
+                                                    isDraggingFloating = false
+                                                }
+                                            )
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(48.dp)
+                                            .height(5.dp)
+                                            .background(
+                                                Color(theme.keyTextColor).copy(alpha = 0.40f),
+                                                CircleShape
+                                            )
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(2.dp))
+                            }
                         }
                     }
 
-                    CompositionLocalProvider(LocalAppBackdrop provides backdrop) {
-                        // Capa 2: Muestreo del efecto Liquid Glass sobre el backdrop registrado
-                        if (isGlassTheme) {
-                            val rimColor = if (isDark) Color.White.copy(alpha = 0.15f) else Color.Black.copy(alpha = 0.08f)
-                            Box(
-                                modifier = Modifier
-                                    .matchParentSize()
-                                    .liquidGlass(
-                                        config = glassConfig.copy(
-                                            surfaceOpacity = if (isDark) 0.22f else 0.28f,
-                                            surfaceTintColor = if (isDark) Color(0xFF1E222A) else Color(0xFFF2F2F7),
-                                            highlightColor = rimColor
-                                        ),
-                                        shape = cardShape,
-                                        applyEdgeEffects = true
-                                    )
-                            )
-                        }
-
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                    CompositionLocalProvider(LocalAppBackdrop provides overlayBackdrop) {
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .clip(cardShape)
                         ) {
-                            // Contenido del teclado (Sugerencias, Teclado, Paneles)
-                            content()
-
-                            // Barra inferior de arrastre (Pill Handle estilo Gboard)
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(28.dp)
-                                    .pointerInput(Unit) {
-                                        detectTapGestures(
-                                            onDoubleTap = {
-                                                notifyUserInteraction()
-                                                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                                viewModel.resetFloatingPosition(context)
-                                            }
-                                        )
-                                    }
-                                    .pointerInput(Unit) {
-                                        detectDragGestures(
-                                            onDragStart = {
-                                                isDraggingFloating = true
-                                                notifyUserInteraction()
-                                                dragAccumX = offsetX
-                                                dragAccumY = offsetY
-                                                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                            },
-                                            onDrag = { change, dragAmount ->
-                                                notifyUserInteraction()
-                                                change.consume()
-                                                dragAccumX = (dragAccumX + dragAmount.x).coerceIn(minOffsetX, maxOffsetX)
-                                                dragAccumY = (dragAccumY + dragAmount.y).coerceIn(minOffsetY, maxOffsetY)
-                                                viewModel.updateFloatingPosition(dragAccumX, dragAccumY)
-                                            },
-                                            onDragEnd = {
-                                                isDraggingFloating = false
-                                                notifyUserInteraction()
-                                                viewModel.updateFloatingPosition(dragAccumX, dragAccumY, context)
-                                            },
-                                            onDragCancel = {
-                                                isDraggingFloating = false
-                                            }
-                                        )
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(48.dp)
-                                        .height(5.dp)
-                                        .background(
-                                            Color(theme.keyTextColor).copy(alpha = 0.40f),
-                                            CircleShape
-                                        )
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(2.dp))
+                            overlay()
                         }
                     }
                 }

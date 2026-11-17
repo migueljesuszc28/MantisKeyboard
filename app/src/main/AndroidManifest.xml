@@ -131,7 +131,7 @@
             android:exported="true"
             android:label="@string/keyboard_service_name"
             android:permission="android.permission.BIND_INPUT_METHOD"
-            android:theme="@style/Theme.MantisKeyboard">
+            android:theme="@style/Theme.MantisKeyboard.Ime">
             <intent-filter>
                 <action android:name="android.view.InputMethod" />
             </intent-filter>

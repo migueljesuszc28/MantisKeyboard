@@ -46,10 +46,17 @@ import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
+import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
+import com.convx.music.ui.component.backdrop.backdrops.rememberCanvasBackdrop
 import com.example.mantiskeyboard.data.model.CredentialItem
 import com.example.mantiskeyboard.data.repository.CredentialsManager
 import com.example.mantiskeyboard.data.repository.ThemeUtils.enableMaxRefreshRate
 import com.example.mantiskeyboard.ui.component.ExpressiveLoadingScreen
+import com.example.mantiskeyboard.ui.component.LiquidGlassButton
+import com.example.mantiskeyboard.ui.component.LiquidGlassFloatingActionButton
+import com.example.mantiskeyboard.ui.component.LiquidGlassIconButton
+import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
+import com.example.mantiskeyboard.ui.component.backdrop.backdrops.rememberLayerBackdrop
 import com.example.mantiskeyboard.ui.theme.MantisKeyboardTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -126,16 +133,16 @@ class CredentialsSettingsActivity : FragmentActivity() {
                 }
 
                 val backInteraction = remember { MutableInteractionSource() }
-                val backShape = rememberMorphingShape(backInteraction, 24.dp, 14.dp)
+                val backShape = CircleShape
 
                 val uploadInteraction = remember { MutableInteractionSource() }
-                val uploadShape = rememberMorphingShape(uploadInteraction, 24.dp, 14.dp)
+                val uploadShape = CircleShape
 
                 val searchInteraction = remember { MutableInteractionSource() }
-                val searchShape = rememberMorphingShape(searchInteraction, 24.dp, 14.dp)
+                val searchShape = CircleShape
 
                 val fabInteraction = remember { MutableInteractionSource() }
-                val fabShape = rememberMorphingShape(fabInteraction, 28.dp, 14.dp)
+                val fabShape = CircleShape
 
                 val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
                 val isAuthenticated = isAuthenticatedState.value
@@ -147,8 +154,12 @@ class CredentialsSettingsActivity : FragmentActivity() {
                     }
                 }
 
+                val backdrop = rememberLayerBackdrop()
+
+                CompositionLocalProvider(LocalAppBackdrop provides backdrop) {
                 Scaffold(
                     modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+                    containerColor = MaterialTheme.colorScheme.background,
                     topBar = {
                         Box(
                             modifier = Modifier
@@ -159,10 +170,10 @@ class CredentialsSettingsActivity : FragmentActivity() {
                                 LargeTopAppBar(
                                     title = { Text(stringResource(R.string.credentials_title), fontWeight = FontWeight.Bold) },
                                     navigationIcon = {
-                                        FilledTonalIconButton(
+                                        LiquidGlassIconButton(
                                             onClick = { finish() },
-                                            shape = backShape,
                                             interactionSource = backInteraction,
+                                            shape = backShape,
                                             modifier = Modifier.padding(start = 4.dp).size(48.dp)
                                         ) {
                                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.btn_back))
@@ -170,24 +181,24 @@ class CredentialsSettingsActivity : FragmentActivity() {
                                     },
                                     actions = {
                                         if (isAuthenticated) {
-                                            FilledTonalIconButton(
+                                            LiquidGlassIconButton(
                                                 onClick = {
                                                     importCsvLauncher.launch(arrayOf("text/comma-separated-values", "text/csv", "application/csv", "text/plain"))
                                                 },
-                                                shape = uploadShape,
                                                 interactionSource = uploadInteraction,
+                                                shape = uploadShape,
                                                 modifier = Modifier.size(48.dp)
                                             ) {
                                                 Icon(Icons.Default.UploadFile, contentDescription = stringResource(R.string.import_csv_desc))
                                             }
                                             Spacer(Modifier.width(8.dp))
-                                            FilledTonalIconButton(
+                                            LiquidGlassIconButton(
                                                 onClick = {
                                                     isSearchActive = !isSearchActive
                                                     if (!isSearchActive) searchQuery = ""
                                                 },
-                                                shape = searchShape,
                                                 interactionSource = searchInteraction,
+                                                shape = searchShape,
                                                 modifier = Modifier.padding(end = 4.dp).size(48.dp)
                                             ) {
                                                 Icon(
@@ -239,10 +250,8 @@ class CredentialsSettingsActivity : FragmentActivity() {
                     },
                     floatingActionButton = {
                         if (isAuthenticated) {
-                            FloatingActionButton(
+                            LiquidGlassFloatingActionButton(
                                 onClick = { showAddDialog = true },
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary,
                                 shape = fabShape,
                                 interactionSource = fabInteraction
                             ) {
@@ -255,6 +264,8 @@ class CredentialsSettingsActivity : FragmentActivity() {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
+                                .layerBackdrop(backdrop)
+                                .background(MaterialTheme.colorScheme.background)
                                 .padding(padding),
                             contentAlignment = Alignment.Center
                         ) {
@@ -291,19 +302,34 @@ class CredentialsSettingsActivity : FragmentActivity() {
                                     textAlign = androidx.compose.ui.text.style.TextAlign.Center
                                 )
                                 Spacer(Modifier.height(24.dp))
-                                Button(
+                                val unlockInteraction = remember { MutableInteractionSource() }
+                                val unlockShape = RoundedCornerShape(20.dp)
+                                val unlockBgColor = MaterialTheme.colorScheme.background
+                                val unlockBackdrop = rememberCanvasBackdrop { drawRect(unlockBgColor) }
+                                LiquidGlassButton(
                                     onClick = { checkAndAuthenticate() },
-                                    shape = RoundedCornerShape(16.dp)
+                                    backdrop = unlockBackdrop,
+                                    interactionSource = unlockInteraction,
+                                    shape = unlockShape,
+                                    tintColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)
                                 ) {
                                     Icon(Icons.Default.Fingerprint, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(8.dp))
-                                    Text(stringResource(R.string.btn_unlock))
+                                    Text(stringResource(R.string.btn_unlock), fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
                     } else {
                         val isLoading = isLoadingState.value
 
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .layerBackdrop(backdrop)
+                                .background(MaterialTheme.colorScheme.background)
+                        ) {
                         AnimatedContent(
                             targetState = isLoading,
                             transitionSpec = {
@@ -391,6 +417,7 @@ class CredentialsSettingsActivity : FragmentActivity() {
                                 }
                             }
                         }
+                        }
                     }
 
                     if (showAddDialog || editingCredential != null) {
@@ -410,6 +437,7 @@ class CredentialsSettingsActivity : FragmentActivity() {
                             }
                         )
                     }
+                }
                 }
             }
         }
@@ -573,9 +601,10 @@ fun CredentialCard(
                             modifier = Modifier.size(20.dp)
                         )
                     }
+                    val passwordLabel = stringResource(R.string.credential_field_password)
                     IconButton(onClick = {
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        val clip = ClipData.newPlainText(context.getString(R.string.credential_field_password), item.password)
+                        val clip = ClipData.newPlainText(passwordLabel, item.password)
                         clipboard.setPrimaryClip(clip)
                         Toast.makeText(context, R.string.toast_password_copied, Toast.LENGTH_SHORT).show()
                     }) {
@@ -642,9 +671,10 @@ fun CredentialDialog(
             }
         },
         confirmButton = {
+            val canSave = title.isNotBlank() && username.isNotBlank() && password.isNotBlank()
             Button(
                 onClick = {
-                    if (title.isNotBlank() && username.isNotBlank() && password.isNotBlank()) {
+                    if (canSave) {
                         onSave(
                             CredentialItem(
                                 id = initialItem?.id ?: UUID.randomUUID().toString(),
@@ -655,6 +685,7 @@ fun CredentialDialog(
                         )
                     }
                 },
+                enabled = canSave,
                 shape = RoundedCornerShape(12.dp)
             ) {
                 Text(stringResource(R.string.btn_save))

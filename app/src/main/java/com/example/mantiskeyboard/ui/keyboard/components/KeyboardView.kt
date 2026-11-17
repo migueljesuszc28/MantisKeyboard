@@ -98,9 +98,13 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
     var layoutType: String = "default"
         set(value) {
             val changed = (field != value) || (engine.layoutType != value)
+            val modeSwitched = (field != value) && isAttachedToWindow && width > 0 && height > 0 && keys.isNotEmpty()
             field = value
             engine.layoutType = value
             if (changed) {
+                if (modeSwitched) {
+                    captureOutgoingLayoutForTransition()
+                }
                 requestLayout()
                 if (width > 0) buildLayout(width.toFloat())
                 invalidateKeysCache()
@@ -348,7 +352,7 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         }
     private var gestureTypingEnabled = true
 
-    private fun applyPrefs(prefs: Preferences) {
+    private fun applyPrefs(prefs: Preferences): Boolean {
         showKeyPopup = prefs[ThemeUtils.SHOW_KEY_POPUP] ?: true
         keyPreviewManager.isEnabled = showKeyPopup
         showLongPressIndicators = prefs[ThemeUtils.SHOW_LONG_PRESS_INDICATORS] ?: true
@@ -356,21 +360,33 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         gestureTypingEnabled = prefs[ThemeUtils.GESTURE_TYPING_ENABLED] ?: true
         val service = context as? KeyboardService
         val numberRowMode = ThemeUtils.getNumberRowMode(prefs)
-        showNumberRow = ThemeUtils.isNumberRowEffective(numberRowMode, service?.isCurrentFieldPassword ?: false)
+        val newShowNumberRow = ThemeUtils.isNumberRowEffective(numberRowMode, service?.isCurrentFieldPassword ?: false)
         hexPopupScale = ThemeUtils.getHexPopupScale(prefs) / 100f
         qwertyPopupScale = ThemeUtils.getQwertyPopupScale(prefs) / 100f
         vibrationEnabled = prefs[ThemeUtils.KEYBOARD_VIBRATION] ?: true
         soundEnabled = prefs[ThemeUtils.KEYBOARD_SOUND] ?: true
         cachedLongPressTimeout = (prefs[ThemeUtils.LONG_PRESS_DURATION] ?: 259).toLong()
-        if (!isResizeMode) {
-            cachedKeyboardHeight = prefs[ThemeUtils.KEYBOARD_HEIGHT] ?: 50
-        }
-        hexKeyScale = ThemeUtils.getHexKeySize(prefs) / 100f
-        qwertyKeyScale = ThemeUtils.getQwertyKeySize(prefs) / 100f
-        hexCornerRounding = ThemeUtils.hexCornerPercentToRounding(ThemeUtils.getHexKeyCornerRadius(prefs))
-        qwertyCornerFactor = ThemeUtils.qwertyCornerPercentToFactor(ThemeUtils.getQwertyKeyCornerRadius(prefs))
-        updateColors()
+        val newHeight = if (!isResizeMode) (prefs[ThemeUtils.KEYBOARD_HEIGHT] ?: 50) else cachedKeyboardHeight
+        val newHexKeyScale = ThemeUtils.getHexKeySize(prefs) / 100f
+        val newQwertyKeyScale = ThemeUtils.getQwertyKeySize(prefs) / 100f
+        val newHexCorner = ThemeUtils.hexCornerPercentToRounding(ThemeUtils.getHexKeyCornerRadius(prefs))
+        val newQwertyCorner = ThemeUtils.qwertyCornerPercentToFactor(ThemeUtils.getQwertyKeyCornerRadius(prefs))
+
+        val geometryChanged = (cachedKeyboardHeight != newHeight) ||
+            (hexKeyScale != newHexKeyScale) ||
+            (qwertyKeyScale != newQwertyKeyScale) ||
+            (hexCornerRounding != newHexCorner) ||
+            (qwertyCornerFactor != newQwertyCorner)
+
+        cachedKeyboardHeight = newHeight
+        hexKeyScale = newHexKeyScale
+        qwertyKeyScale = newQwertyKeyScale
+        hexCornerRounding = newHexCorner
+        qwertyCornerFactor = newQwertyCorner
+        showNumberRow = newShowNumberRow
+
         if (keys.isEmpty() && width > 0) buildLayout(width.toFloat())
+        return geometryChanged
     }
 
     override fun onAttachedToWindow() {
@@ -380,8 +396,10 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         prefsJob?.cancel()
         prefsJob = viewScope.launch {
             ThemeUtils.getDataStore(context).data.collect { prefs ->
-                applyPrefs(prefs)
-                buildLayoutExternally()
+                val geometryChanged = applyPrefs(prefs)
+                if (geometryChanged) {
+                    buildLayoutExternally()
+                }
             }
         }
     }
@@ -397,6 +415,10 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         stopSpringAnimationLoop()
         spaceSwipeAnimator?.cancel()
         spaceSwipeAnimator = null
+        layoutTransitionAnimator?.cancel()
+        layoutTransitionAnimator = null
+        layoutTransitionProgress = 1f
+        recycleOutgoingLayoutBitmap()
         renderer.spaceSwipeProgress = 0f
         releaseRunnables.clear()
         recentlyReleasedKeys.clear()
@@ -617,7 +639,10 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
     }
 
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
-        super.onSizeChanged(w, h, ow, oh); buildLayout(w.toFloat())
+        super.onSizeChanged(w, h, ow, oh)
+        if (w != ow || keys.isEmpty()) {
+            buildLayout(w.toFloat())
+        }
     }
 
     private fun buildLayout(vw: Float) {
@@ -686,7 +711,55 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
 
     private var keysBitmap: Bitmap? = null
     private val keysCanvas = Canvas()
+    private var outgoingLayoutBitmap: Bitmap? = null
+    private var layoutTransitionProgress: Float = 1f
+    private var layoutTransitionAnimator: ValueAnimator? = null
+    private val pTransition = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val transitionDestRect = RectF()
     private var needsRedraw = true
+
+    private fun recycleOutgoingLayoutBitmap() {
+        outgoingLayoutBitmap?.let { bmp ->
+            if (!bmp.isRecycled) bmp.recycle()
+        }
+        outgoingLayoutBitmap = null
+    }
+
+    private fun captureOutgoingLayoutForTransition() {
+        val current = keysBitmap ?: return
+        if (current.isRecycled || current.width <= 0 || current.height <= 0) return
+        layoutTransitionAnimator?.cancel()
+        layoutTransitionAnimator = null
+        outgoingLayoutBitmap?.let { old ->
+            if (old !== current && !old.isRecycled) old.recycle()
+        }
+        outgoingLayoutBitmap = current
+        keysBitmap = null
+        keysCanvas.setBitmap(null)
+        layoutTransitionProgress = 0f
+        layoutTransitionAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 140L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                layoutTransitionProgress = anim.animatedValue as Float
+                postInvalidateOnAnimation()
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                private var canceled = false
+                override fun onAnimationCancel(animation: android.animation.Animator) {
+                    canceled = true
+                }
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (!canceled) {
+                        layoutTransitionProgress = 1f
+                        recycleOutgoingLayoutBitmap()
+                        postInvalidateOnAnimation()
+                    }
+                }
+            })
+            start()
+        }
+    }
     private val cachedActiveKeys = ArrayList<KeyboardLayoutEngine.Key>(8)
     private val currentActiveKeysScratch = ArrayList<KeyboardLayoutEngine.Key>(8)
     private val pClearFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -879,7 +952,39 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         } else {
             syncActiveKeysWithCache(theme)
         }
-        keysBitmap?.let { canvas.drawBitmap(it, 0f, 0f, null) }
+        val outgoing = outgoingLayoutBitmap
+        if (outgoing != null && !outgoing.isRecycled && layoutTransitionProgress < 1f) {
+            val p = layoutTransitionProgress.coerceIn(0f, 1f)
+            val outAlpha = ((1f - p) * 255f).toInt().coerceIn(0, 255)
+            val inAlpha = (p * 255f).toInt().coerceIn(0, 255)
+            val outScale = 1f - 0.03f * p
+            val inScale = 0.97f + 0.03f * p
+
+            if (outAlpha > 0) {
+                pTransition.alpha = outAlpha
+                val outH = outgoing.height.toFloat()
+                val top = (height - outH) * 0.5f
+                transitionDestRect.set(0f, top, width.toFloat(), top + outH)
+                canvas.withSave {
+                    scale(outScale, outScale, width * 0.5f, height * 0.5f)
+                    drawBitmap(outgoing, null, transitionDestRect, pTransition)
+                }
+            }
+            keysBitmap?.let { incoming ->
+                if (inAlpha > 0) {
+                    pTransition.alpha = inAlpha
+                    canvas.withSave {
+                        scale(inScale, inScale, width * 0.5f, incoming.height * 0.5f)
+                        drawBitmap(incoming, 0f, 0f, pTransition)
+                    }
+                }
+            }
+        } else {
+            if (outgoing != null) {
+                recycleOutgoingLayoutBitmap()
+            }
+            keysBitmap?.let { canvas.drawBitmap(it, 0f, 0f, null) }
+        }
         for (i in cachedActiveKeys.indices) {
             drawKey(canvas, cachedActiveKeys[i])
         }

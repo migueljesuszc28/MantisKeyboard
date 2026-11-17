@@ -113,6 +113,11 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     private val _isSplitMode = MutableStateFlow(false)
     val isSplitMode: StateFlow<Boolean> = _isSplitMode.asStateFlow()
 
+    // --- Estado Tipo de Distribución (Hexagonal / QWERTY) ---
+    private val _layoutType = MutableStateFlow("default")
+    val layoutType: StateFlow<String> = _layoutType.asStateFlow()
+    private var lastPersistedLayoutType: String? = null
+
     // --- Estado de Accesos Rápidos (Panel de Funciones + Barra de Sugerencias) ---
     private val _panelQuickActions = MutableStateFlow(QuickActionId.DEFAULT_PANEL_ORDER)
     val panelQuickActions: StateFlow<List<QuickActionId>> = _panelQuickActions.asStateFlow()
@@ -128,8 +133,14 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     private val _tempKeyboardHeight = MutableStateFlow(50)
     val tempKeyboardHeight: StateFlow<Int> = _tempKeyboardHeight.asStateFlow()
 
+    private val _appliedResizeKeyboardHeight = MutableStateFlow(50)
+    val appliedResizeKeyboardHeight: StateFlow<Int> = _appliedResizeKeyboardHeight.asStateFlow()
+
     private val _tempBottomOffset = MutableStateFlow(30)
     val tempBottomOffset: StateFlow<Int> = _tempBottomOffset.asStateFlow()
+
+    private val _dockedCardHeightPx = MutableStateFlow(0)
+    val dockedCardHeightPx: StateFlow<Int> = _dockedCardHeightPx.asStateFlow()
 
     // Layout y tamaño de tecla vigentes al entrar en modo resize. Se cargan antes de activar el modo, de forma que
     // el overlay nunca se compone con un valor por defecto incorrecto.
@@ -209,6 +220,7 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
             _floatingOffsetY.value = prefs[ThemeUtils.FLOATING_KEYBOARD_Y] ?: 0f
             _floatingScale.value = prefs[ThemeUtils.FLOATING_KEYBOARD_SCALE] ?: 0.85f
             _isSplitMode.value = prefs[ThemeUtils.SPLIT_KEYBOARD_ENABLED] ?: false
+            syncPersistedLayoutType(prefs[ThemeUtils.KEYBOARD_LAYOUT_TYPE] ?: "default")
             _panelQuickActions.value = QuickActionId.parsePanelOrder(prefs[ThemeUtils.FUNCTIONS_PANEL_ORDER])
             _barQuickActions.value = QuickActionId.parseBarSlots(prefs[ThemeUtils.SUGGESTIONS_BAR_SHORTCUTS])
         }
@@ -221,9 +233,17 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         val appContext = context.applicationContext
         viewModelScope.launch(Dispatchers.IO) {
             ThemeUtils.getDataStore(appContext).data.collect { prefs ->
+                syncPersistedLayoutType(prefs[ThemeUtils.KEYBOARD_LAYOUT_TYPE] ?: "default")
                 _panelQuickActions.value = QuickActionId.parsePanelOrder(prefs[ThemeUtils.FUNCTIONS_PANEL_ORDER])
                 _barQuickActions.value = QuickActionId.parseBarSlots(prefs[ThemeUtils.SUGGESTIONS_BAR_SHORTCUTS])
             }
+        }
+    }
+
+    fun syncPersistedLayoutType(persistedLayout: String) {
+        if (lastPersistedLayoutType != persistedLayout) {
+            lastPersistedLayoutType = persistedLayout
+            _layoutType.value = persistedLayout
         }
     }
 
@@ -279,23 +299,25 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     }
 
     fun toggleLayoutType(context: Context) {
+        val currentLayout = _layoutType.value
+        val newLayout = if (currentLayout == "qwerty") "default" else "qwerty"
+        _layoutType.value = newLayout
+        setCurrentView("keyboard")
+        val appContext = context.applicationContext
         viewModelScope.launch(Dispatchers.IO) {
-            val dataStore = ThemeUtils.getDataStore(context)
-            val prefs = dataStore.data.first()
-            val currentLayout = prefs[ThemeUtils.KEYBOARD_LAYOUT_TYPE] ?: "default"
-            val newLayout = if (currentLayout == "qwerty") "default" else "qwerty"
-            dataStore.edit { prefs ->
+            ThemeUtils.getDataStore(appContext).edit { prefs ->
                 prefs[ThemeUtils.KEYBOARD_LAYOUT_TYPE] = newLayout
             }
         }
-        setCurrentView("keyboard")
     }
 
     // --- Métodos de Redimensionado (Resize Mode) ---
     fun startResizeMode(context: Context, isButtonNav: Boolean = isButtonNavigation(context)) {
         viewModelScope.launch(Dispatchers.IO) {
             val prefs = ThemeUtils.getDataStore(context).data.first()
-            _tempKeyboardHeight.value = prefs[ThemeUtils.KEYBOARD_HEIGHT] ?: 50
+            val initialHeight = prefs[ThemeUtils.KEYBOARD_HEIGHT] ?: 50
+            _tempKeyboardHeight.value = initialHeight
+            _appliedResizeKeyboardHeight.value = initialHeight
             val defaultOffset = if (isButtonNav) 0 else 30
             val savedOffset = prefs[ThemeUtils.KEYBOARD_BOTTOM_OFFSET]
             _tempBottomOffset.value = if (isButtonNav && savedOffset == 30) 0 else (savedOffset ?: defaultOffset)
@@ -314,8 +336,19 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         _tempBottomOffset.value = bottomOffset.coerceIn(0, 100)
     }
 
+    fun commitResizeHeightPreview() {
+        _appliedResizeKeyboardHeight.value = _tempKeyboardHeight.value
+    }
+
+    fun updateDockedCardHeightPx(heightPx: Int) {
+        if (_dockedCardHeightPx.value != heightPx) {
+            _dockedCardHeightPx.value = heightPx
+        }
+    }
+
     fun resetResizeToDefaults(isButtonNav: Boolean = false) {
         _tempKeyboardHeight.value = 50
+        _appliedResizeKeyboardHeight.value = 50
         _tempBottomOffset.value = if (isButtonNav) 0 else 30
     }
 

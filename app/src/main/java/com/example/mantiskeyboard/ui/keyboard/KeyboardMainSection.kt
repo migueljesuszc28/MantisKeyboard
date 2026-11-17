@@ -76,9 +76,8 @@ fun KeyboardMainSection(
     
     val fontPathFlow = remember { dataStore.data.map { it[stringPreferencesKey("custom_font_path")] ?: "system" } }
     val fontPath by fontPathFlow.collectAsState("system")
-    
-    val layoutTypeFlow = remember { dataStore.data.map { it[ThemeUtils.KEYBOARD_LAYOUT_TYPE] ?: "default" } }
-    val layoutType by layoutTypeFlow.collectAsState("default")
+
+    val layoutType by viewModel.layoutType.collectAsState()
 
     val numberRowModeFlow = remember { dataStore.data.map { ThemeUtils.getNumberRowMode(it) } }
     val numberRowMode by numberRowModeFlow.collectAsState(ThemeUtils.DEFAULT_NUMBER_ROW_MODE)
@@ -89,7 +88,7 @@ fun KeyboardMainSection(
     }
 
     val isResizeMode by viewModel.isResizeMode.collectAsState()
-    val tempKeyboardHeight by viewModel.tempKeyboardHeight.collectAsState()
+    val appliedResizeKeyboardHeight by viewModel.appliedResizeKeyboardHeight.collectAsState()
 
     val nunitoTypeface = remember(fontPath) {
         when (fontPath) {
@@ -215,7 +214,7 @@ fun KeyboardMainSection(
             view.showNumberRow = showNumberRow
             view.isSplitMode = isSplitMode
             if (isResizeMode) {
-                view.setCustomKeyboardHeight(tempKeyboardHeight)
+                view.setCustomKeyboardHeight(appliedResizeKeyboardHeight)
             }
             view.visibility = if (shouldShowKeyboardView) View.VISIBLE else View.INVISIBLE
 

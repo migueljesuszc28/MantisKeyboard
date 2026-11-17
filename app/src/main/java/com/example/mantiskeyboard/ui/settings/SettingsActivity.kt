@@ -14,7 +14,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -37,10 +39,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -55,14 +57,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.core.os.LocaleListCompat
 import androidx.datastore.preferences.core.*
+import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
+import com.convx.music.ui.component.backdrop.backdrops.rememberCanvasBackdrop
 import com.example.mantiskeyboard.data.repository.BackupManager
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.data.repository.ThemeUtils.enableMaxRefreshRate
 import com.example.mantiskeyboard.service.KeyboardService
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import com.example.mantiskeyboard.ui.component.LiquidGlassButton
+import com.example.mantiskeyboard.ui.component.LiquidGlassIconButton
+import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
+import com.example.mantiskeyboard.ui.component.backdrop.backdrops.rememberLayerBackdrop
 import com.example.mantiskeyboard.ui.settings.fontselector.FontSelectorActivity
 import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.ui.settings.themes.ThemeSettingsActivity
@@ -142,7 +151,7 @@ fun rememberMorphingShape(
     interactionSource: MutableInteractionSource,
     restCorner: Dp,
     pressedCorner: Dp
-): Shape {
+): CornerBasedShape {
     val pressed by interactionSource.collectIsPressedAsState()
     val corner by animateDpAsState(
         targetValue = if (pressed) pressedCorner else restCorner,
@@ -158,6 +167,11 @@ fun SettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val dataStore = ThemeUtils.getDataStore(context)
+    val prefs by dataStore.data.collectAsState(initial = null)
+    val soundEnabled = prefs?.get(ThemeUtils.KEYBOARD_SOUND) ?: true
+    val vibrationEnabled = prefs?.get(ThemeUtils.KEYBOARD_VIBRATION) ?: true
+    val autoCorrectEnabled = prefs?.get(ThemeUtils.AUTO_CORRECT) ?: true
+    val autoDeleteEnabled = prefs?.get(ThemeUtils.CLIPBOARD_AUTO_DELETE) ?: true
 
     var isBackupExporting by remember { mutableStateOf(false) }
     var isBackupImporting by remember { mutableStateOf(false) }
@@ -224,11 +238,7 @@ fun SettingsScreen(onBack: () -> Unit) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     val backInteraction = remember { MutableInteractionSource() }
-    val backShape = rememberMorphingShape(
-        interactionSource = backInteraction,
-        restCorner = 24.dp,
-        pressedCorner = 14.dp
-    )
+    val backShape = CircleShape
 
     // Máscara de sombreado: el contenido pasa por debajo de la barra y de la barra de estado
     val surfaceColor = MaterialTheme.colorScheme.surface
@@ -254,6 +264,9 @@ fun SettingsScreen(onBack: () -> Unit) {
         }
     }
 
+    val backdrop = rememberLayerBackdrop()
+
+    CompositionLocalProvider(LocalAppBackdrop provides backdrop) {
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = MaterialTheme.colorScheme.background,
@@ -273,10 +286,10 @@ fun SettingsScreen(onBack: () -> Unit) {
                         )
                     },
                     navigationIcon = {
-                        FilledTonalIconButton(
+                        LiquidGlassIconButton(
                             onClick = onBack,
-                            shape = backShape,
                             interactionSource = backInteraction,
+                            shape = backShape,
                             modifier = Modifier
                                 .padding(start = 4.dp)
                                 .size(48.dp)
@@ -296,6 +309,12 @@ fun SettingsScreen(onBack: () -> Unit) {
             }
         }
     ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .layerBackdrop(backdrop)
+                .background(MaterialTheme.colorScheme.background)
+        ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
@@ -664,6 +683,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                         defaultValue = 50,
                         min = 0,
                         max = 100,
+                        enabled = soundEnabled,
                         context = context
                     )
                     SettingsGap()
@@ -682,6 +702,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                         defaultValue = 30,
                         min = 0,
                         max = 100,
+                        enabled = vibrationEnabled,
                         context = context
                     )
                 }
@@ -714,6 +735,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                         subtitle = stringResource(R.string.setting_undo_correction_summary),
                         key = ThemeUtils.UNDO_CORRECTION_ON_BACKSPACE,
                         defaultValue = true,
+                        enabled = autoCorrectEnabled,
                         context = context
                     )
                     SettingsGap()
@@ -805,7 +827,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                         title = stringResource(R.string.setting_auto_copy_screenshots),
                         subtitle = stringResource(R.string.setting_auto_copy_screenshots_summary),
                         key = ThemeUtils.AUTO_COPY_SCREENSHOTS,
-                        defaultValue = true,
+                        defaultValue = false,
                         icon = Icons.Default.CameraAlt,
                         context = context,
                         onCheckedChange = { enabled ->
@@ -839,6 +861,12 @@ fun SettingsScreen(onBack: () -> Unit) {
                         "24" to stringResource(R.string.expiry_24h)
                     )
 
+                    val expiryAlpha by animateFloatAsState(
+                        targetValue = if (autoDeleteEnabled) 1f else 0.38f,
+                        animationSpec = tween(durationMillis = 180),
+                        label = "clipboardExpiryAlpha"
+                    )
+
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.setting_clipboard_expiry), fontWeight = FontWeight.SemiBold) },
                         supportingContent = {
@@ -846,7 +874,9 @@ fun SettingsScreen(onBack: () -> Unit) {
                             Text(expiryEntries[index].second)
                         },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        modifier = Modifier.clickable { showExpiryDialog = true }
+                        modifier = Modifier
+                            .alpha(expiryAlpha)
+                            .clickable(enabled = autoDeleteEnabled) { showExpiryDialog = true }
                     )
 
                     if (showExpiryDialog) {
@@ -873,11 +903,10 @@ fun SettingsScreen(onBack: () -> Unit) {
                 var showResetDialog by remember { mutableStateOf(false) }
 
                 val resetInteraction = remember { MutableInteractionSource() }
-                val resetShape = rememberMorphingShape(
-                    interactionSource = resetInteraction,
-                    restCorner = 28.dp,
-                    pressedCorner = 14.dp
-                )
+                val resetShape = RoundedCornerShape(28.dp)
+
+                val resetBgColor = MaterialTheme.colorScheme.background
+                val resetBackdrop = rememberCanvasBackdrop { drawRect(resetBgColor) }
 
                 Box(
                     modifier = Modifier
@@ -885,14 +914,13 @@ fun SettingsScreen(onBack: () -> Unit) {
                         .padding(horizontal = 16.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    FilledTonalButton(
+                    LiquidGlassButton(
                         onClick = { showResetDialog = true },
-                        shape = resetShape,
+                        backdrop = resetBackdrop,
                         interactionSource = resetInteraction,
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                            contentColor = MaterialTheme.colorScheme.onErrorContainer
-                        ),
+                        shape = resetShape,
+                        tintColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(56.dp)
@@ -937,19 +965,41 @@ fun SettingsScreen(onBack: () -> Unit) {
             // --- COPIA DE SEGURIDAD Y RESTAURACIÓN ---
             item { CategoryHeader(stringResource(R.string.section_backup_title), Icons.Default.Backup) }
             item {
+                val backupIdle = !isBackupExporting && !isBackupImporting
+                val backupActionAlpha by animateFloatAsState(
+                    targetValue = if (backupIdle) 1f else 0.38f,
+                    animationSpec = tween(durationMillis = 180),
+                    label = "backupActionAlpha"
+                )
                 SettingsCardContainer {
                     ListItem(
-                        headlineContent = { Text(stringResource(R.string.backup_export_title), fontWeight = FontWeight.SemiBold) },
-                        supportingContent = { Text(stringResource(R.string.backup_export_summary)) },
+                        headlineContent = {
+                            Text(
+                                stringResource(R.string.backup_export_title),
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.alpha(backupActionAlpha)
+                            )
+                        },
+                        supportingContent = {
+                            Text(
+                                stringResource(R.string.backup_export_summary),
+                                modifier = Modifier.alpha(backupActionAlpha)
+                            )
+                        },
                         leadingContent = {
                             if (isBackupExporting) {
                                 CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
                             } else {
-                                Icon(Icons.Default.CloudUpload, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Icon(
+                                    Icons.Default.CloudUpload,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.alpha(backupActionAlpha)
+                                )
                             }
                         },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        modifier = Modifier.clickable(enabled = !isBackupExporting && !isBackupImporting) {
+                        modifier = Modifier.clickable(enabled = backupIdle) {
                             val defaultFilename = "Mantis_Backup_${System.currentTimeMillis() / 1000}.mantisdata"
                             exportLauncher.launch(defaultFilename)
                         }
@@ -958,22 +1008,39 @@ fun SettingsScreen(onBack: () -> Unit) {
                     SettingsGap()
 
                     ListItem(
-                        headlineContent = { Text(stringResource(R.string.backup_import_title), fontWeight = FontWeight.SemiBold) },
-                        supportingContent = { Text(stringResource(R.string.backup_import_summary)) },
+                        headlineContent = {
+                            Text(
+                                stringResource(R.string.backup_import_title),
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.alpha(backupActionAlpha)
+                            )
+                        },
+                        supportingContent = {
+                            Text(
+                                stringResource(R.string.backup_import_summary),
+                                modifier = Modifier.alpha(backupActionAlpha)
+                            )
+                        },
                         leadingContent = {
                             if (isBackupImporting) {
                                 CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
                             } else {
-                                Icon(Icons.Default.CloudDownload, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Icon(
+                                    Icons.Default.CloudDownload,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.alpha(backupActionAlpha)
+                                )
                             }
                         },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        modifier = Modifier.clickable(enabled = !isBackupExporting && !isBackupImporting) {
+                        modifier = Modifier.clickable(enabled = backupIdle) {
                             importLauncher.launch(arrayOf("*/*", "application/zip", "application/octet-stream"))
                         }
                     )
                 }
             }
+        }
         }
 
         if (backupResultDialogMessage != null) {
@@ -989,6 +1056,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                 }
             )
         }
+    }
     }
 }
 
@@ -1126,6 +1194,7 @@ fun SliderPreference(
     max: Int,
     unit: String = "",
     icon: ImageVector? = null,
+    enabled: Boolean = true,
     context: Context
 ) {
     val dataStore = ThemeUtils.getDataStore(context)
@@ -1139,13 +1208,21 @@ fun SliderPreference(
     }
 
     val value = prefs!![key] ?: defaultValue
+    val contentAlpha by animateFloatAsState(
+        targetValue = if (enabled) 1f else 0.38f,
+        animationSpec = tween(durationMillis = 180),
+        label = "sliderPrefAlpha"
+    )
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.alpha(contentAlpha)
+        ) {
             if (icon != null) {
                 Icon(
                     imageVector = icon,
@@ -1193,6 +1270,7 @@ fun SliderPreference(
                     dataStore.edit { it[key] = newValue.toInt() }
                 }
             },
+            enabled = enabled,
             valueRange = min.toFloat()..max.toFloat(),
             modifier = Modifier
                 .padding(start = 38.dp, top = 2.dp)
@@ -1208,6 +1286,7 @@ fun SwitchPreference(
     key: Preferences.Key<Boolean>,
     defaultValue: Boolean,
     icon: ImageVector? = null,
+    enabled: Boolean = true,
     context: Context,
     onCheckedChange: ((Boolean) -> Unit)? = null
 ) {
@@ -1223,6 +1302,11 @@ fun SwitchPreference(
     }
 
     val checked = if (isPreview) defaultValue else (prefs?.get(key) ?: defaultValue)
+    val contentAlpha by animateFloatAsState(
+        targetValue = if (enabled) 1f else 0.38f,
+        animationSpec = tween(durationMillis = 180),
+        label = "switchPrefAlpha"
+    )
 
     val onToggle: (Boolean) -> Unit = { newValue ->
         scope.launch {
@@ -1236,7 +1320,8 @@ fun SwitchPreference(
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.alpha(contentAlpha)
             )
         },
         supportingContent = subtitle?.let {
@@ -1244,7 +1329,8 @@ fun SwitchPreference(
                 Text(
                     text = it,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.alpha(contentAlpha)
                 )
             }
         },
@@ -1254,7 +1340,9 @@ fun SwitchPreference(
                     imageVector = it,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier
+                        .size(22.dp)
+                        .alpha(contentAlpha)
                 )
             }
         },
@@ -1262,6 +1350,7 @@ fun SwitchPreference(
             Switch(
                 checked = checked,
                 onCheckedChange = null,
+                enabled = enabled,
                 thumbContent = if (checked) {
                     {
                         Icon(
@@ -1276,6 +1365,7 @@ fun SwitchPreference(
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier.toggleable(
             value = checked,
+            enabled = enabled,
             role = Role.Switch,
             onValueChange = onToggle
         )

@@ -2,6 +2,7 @@ package com.example.mantiskeyboard.ui.keyboard.panels
 
 import android.content.Intent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -27,6 +28,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.convx.music.ui.component.backdrop.Backdrop
 import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
 import com.convx.music.ui.component.backdrop.backdrops.rememberCombinedBackdrop
 import com.example.mantiskeyboard.ui.component.backdrop.backdrops.rememberLayerBackdrop
@@ -34,16 +36,17 @@ import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.model.CredentialItem
 import com.example.mantiskeyboard.data.repository.CredentialsManager
 import com.example.mantiskeyboard.data.repository.KeyboardTheme
-import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.data.repository.ThemeUtils.getKeyboardString
 import com.example.mantiskeyboard.logic.managers.FeedbackManager
-import com.example.mantiskeyboard.ui.component.GlassEffectConfig
+import com.example.mantiskeyboard.ui.component.LiquidGlassSurfaceBox
 import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
 import com.example.mantiskeyboard.ui.component.LocalGlassEffectConfig
+import com.example.mantiskeyboard.ui.component.rememberAdaptiveGlassContentColor
+import com.example.mantiskeyboard.ui.component.rememberSavedGlassEffectConfig
 import com.example.mantiskeyboard.ui.keyboard.components.CredentialsSearchBar
 import com.example.mantiskeyboard.ui.keyboard.components.PanelHeader
+import com.example.mantiskeyboard.ui.keyboard.components.keyboardGlassBehindColor
 import com.example.mantiskeyboard.ui.keyboard.components.rememberKeyBorderStroke
-import com.example.mantiskeyboard.ui.keyboard.components.rememberMorphingShape
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -80,8 +83,7 @@ fun CredentialsPanel(
     val parentBackdrop = LocalAppBackdrop.current
     val scrollBackdrop = rememberLayerBackdrop()
     val combinedBackdrop = rememberCombinedBackdrop(parentBackdrop, scrollBackdrop)
-    val savedGlassConfigFlow = remember { ThemeUtils.getGlassEffectConfigFlow(context) }
-    val savedGlassConfig by savedGlassConfigFlow.collectAsState(initial = GlassEffectConfig())
+    val savedGlassConfig = rememberSavedGlassEffectConfig()
     val isGlassTheme = theme.id == "glass"
     val isDark = Color(theme.keyTextColor).luminance() > 0.5f
     val glassConfig = remember(theme, savedGlassConfig) {
@@ -201,23 +203,48 @@ fun CredentialsPanel(
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
                             )
                             Spacer(Modifier.height(10.dp))
-                            Button(
+                            val unlockTint = if (isGlassTheme) glassConfig.surfaceTintColor else Color(theme.keyBackgroundColor)
+                            val unlockConfig = remember(glassConfig, unlockTint) {
+                                glassConfig.copy(surfaceTintColor = unlockTint)
+                            }
+                            val unlockContentColor = rememberAdaptiveGlassContentColor(
+                                preferredContentColor = Color(theme.keyTextColor),
+                                tintColor = unlockTint,
+                                config = unlockConfig,
+                                behindColor = keyboardGlassBehindColor(theme)
+                            )
+                            LiquidGlassSurfaceBox(
                                 onClick = {
                                     val intent = Intent(context, com.example.mantiskeyboard.ui.settings.BiometricAuthActivity::class.java).apply {
                                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                     }
                                     context.startActivity(intent)
                                 },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color(theme.keyTextColor).copy(alpha = 0.18f),
-                                    contentColor = Color(theme.keyTextColor)
-                                ),
+                                backdrop = parentBackdrop,
+                                config = unlockConfig,
                                 shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
+                                highlightAlpha = 0.30f,
+                                pressScaleDp = 1.5.dp,
+                                fallbackColor = Color(theme.keyTextColor).copy(alpha = 0.18f),
                             ) {
-                                Icon(Icons.Default.Fingerprint, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(context.getKeyboardString(R.string.btn_unlock, currentLocale), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Default.Fingerprint,
+                                        contentDescription = null,
+                                        tint = unlockContentColor,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        context.getKeyboardString(R.string.btn_unlock, currentLocale),
+                                        color = unlockContentColor,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
                     }
@@ -265,7 +292,12 @@ fun CredentialsPanel(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(filteredCredentials, key = { it.id }) { item ->
-                            CredentialKeyboardCard(item = item, theme = theme, onInsert = onInsertText)
+                            CredentialKeyboardCard(
+                                item = item,
+                                theme = theme,
+                                backdrop = parentBackdrop,
+                                onInsert = onInsertText
+                            )
                         }
                     }
                 }
@@ -328,24 +360,16 @@ fun CredentialsPanel(
 fun CredentialKeyboardCard(
     item: CredentialItem,
     theme: KeyboardTheme,
+    backdrop: Backdrop = LocalAppBackdrop.current,
     onInsert: (String) -> Unit
 ) {
     val context = LocalContext.current
     var showPassword by remember { mutableStateOf(false) }
 
-    val userBtnInteraction = remember { MutableInteractionSource() }
-    val userBtnShape = rememberMorphingShape(
-        interactionSource = userBtnInteraction,
-        restCorner = 12.dp,
-        pressedCorner = 6.dp
-    )
-
-    val passBtnInteraction = remember { MutableInteractionSource() }
-    val passBtnShape = rememberMorphingShape(
-        interactionSource = passBtnInteraction,
-        restCorner = 12.dp,
-        pressedCorner = 6.dp
-    )
+    val btnShape = remember { RoundedCornerShape(12.dp) }
+    val baseGlassConfig = LocalGlassEffectConfig.current
+    val isGlassTheme = theme.id == "glass"
+    val isDark = Color(theme.keyTextColor).luminance() > 0.5f
 
     val baseKeyBg = Color(theme.keyBackgroundColor)
     val cardBgColor = if (baseKeyBg.alpha == 0f || baseKeyBg == Color.Transparent) {
@@ -353,14 +377,37 @@ fun CredentialKeyboardCard(
     } else {
         baseKeyBg.copy(alpha = (baseKeyBg.alpha * theme.keysOpacity).coerceIn(0f, 1f))
     }
-    val buttonBgColor = if (theme.id == "glass") {
-        val isDark = Color(theme.keyTextColor).luminance() > 0.5f
+    val buttonBgColor = if (isGlassTheme) {
         if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
     } else if (theme.keysOpacity >= 0.95f) {
         Color(theme.backgroundColor)
     } else {
         Color(theme.keyTextColor).copy(alpha = 0.12f)
     }
+
+    val btnTint = when {
+        isGlassTheme -> if (isDark) Color(0xFF3A3A3C) else Color(0xFFE5E5EA)
+        theme.keysOpacity >= 0.95f -> Color(theme.backgroundColor)
+        else -> Color(theme.keyTextColor)
+    }
+    val btnOpacity = when {
+        isGlassTheme -> if (isDark) 0.35f else 0.45f
+        theme.keysOpacity >= 0.95f -> baseGlassConfig.surfaceOpacity
+        else -> (baseGlassConfig.surfaceOpacity * 0.30f).coerceIn(0.12f, 0.45f)
+    }
+    val btnGlassConfig = remember(baseGlassConfig, btnTint, btnOpacity) {
+        baseGlassConfig.copy(
+            surfaceTintColor = btnTint,
+            surfaceOpacity = btnOpacity
+        )
+    }
+    val behindColor = if (cardBgColor.alpha > 0.2f) cardBgColor else keyboardGlassBehindColor(theme)
+    val resolvedBtnContentColor = rememberAdaptiveGlassContentColor(
+        preferredContentColor = Color(theme.keyTextColor),
+        tintColor = btnTint,
+        config = btnGlassConfig,
+        behindColor = behindColor
+    )
     val borderStroke = rememberKeyBorderStroke(theme)
 
     Surface(
@@ -368,7 +415,7 @@ fun CredentialKeyboardCard(
         color = cardBgColor,
         shape = RoundedCornerShape(16.dp),
         border = borderStroke,
-        tonalElevation = if (theme.id == "glass") 0.dp else 2.dp
+        tonalElevation = if (isGlassTheme) 0.dp else 2.dp
     ) {
         Column(
             modifier = Modifier
@@ -387,47 +434,95 @@ fun CredentialKeyboardCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 // Botón Usuario / Correo
-                Button(
+                LiquidGlassSurfaceBox(
                     onClick = {
                         FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
                         onInsert(item.username)
                     },
-                    interactionSource = userBtnInteraction,
-                    shape = userBtnShape,
+                    backdrop = backdrop,
+                    config = btnGlassConfig,
+                    shape = btnShape,
+                    highlightAlpha = 0.28f,
+                    pressScaleDp = 1.5.dp,
+                    fallbackColor = buttonBgColor,
                     modifier = Modifier
                         .weight(1f)
-                        .height(34.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = buttonBgColor,
-                        contentColor = Color(theme.keyTextColor)
-                    ),
-                    contentPadding = PaddingValues(horizontal = 8.dp)
+                        .height(34.dp)
+                        .then(
+                            if (!btnGlassConfig.globalEnabled) {
+                                Modifier.border(1.dp, Color(theme.keyTextColor).copy(alpha = 0.14f), btnShape)
+                            } else {
+                                Modifier
+                            }
+                        )
                 ) {
-                    Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(text = item.username, fontSize = 12.sp, maxLines = 1)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            Icons.Default.Person,
+                            contentDescription = null,
+                            tint = resolvedBtnContentColor,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = item.username,
+                            color = resolvedBtnContentColor,
+                            fontSize = 12.sp,
+                            maxLines = 1
+                        )
+                    }
                 }
 
                 // Botón Contraseña
-                Button(
+                LiquidGlassSurfaceBox(
                     onClick = {
                         FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
                         onInsert(item.password)
                     },
-                    interactionSource = passBtnInteraction,
-                    shape = passBtnShape,
+                    backdrop = backdrop,
+                    config = btnGlassConfig,
+                    shape = btnShape,
+                    highlightAlpha = 0.28f,
+                    pressScaleDp = 1.5.dp,
+                    fallbackColor = buttonBgColor,
                     modifier = Modifier
                         .weight(1f)
-                        .height(34.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = buttonBgColor,
-                        contentColor = Color(theme.keyTextColor)
-                    ),
-                    contentPadding = PaddingValues(horizontal = 8.dp)
+                        .height(34.dp)
+                        .then(
+                            if (!btnGlassConfig.globalEnabled) {
+                                Modifier.border(1.dp, Color(theme.keyTextColor).copy(alpha = 0.14f), btnShape)
+                            } else {
+                                Modifier
+                            }
+                        )
                 ) {
-                    Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(text = if (showPassword) item.password else "••••••••", fontSize = 12.sp, maxLines = 1)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            Icons.Default.Key,
+                            contentDescription = null,
+                            tint = resolvedBtnContentColor,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = if (showPassword) item.password else "••••••••",
+                            color = resolvedBtnContentColor,
+                            fontSize = 12.sp,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }

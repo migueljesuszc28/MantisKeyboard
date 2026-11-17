@@ -27,16 +27,18 @@ import com.example.mantiskeyboard.ui.component.backdrop.backdrops.LayerBackdrop
  */
 fun Modifier.layerBackdrop(
     backdrop: LayerBackdrop,
+    enabled: Boolean = true,
     frozen: () -> Boolean = { false }
-): Modifier = this then LayerBackdropElement(backdrop, frozen)
+): Modifier = this then LayerBackdropElement(backdrop, enabled, frozen)
 
 private class LayerBackdropElement(
     val backdrop: LayerBackdrop,
+    val enabled: Boolean,
     val frozen: () -> Boolean
 ) : ModifierNodeElement<LayerBackdropNode>() {
 
     override fun create(): LayerBackdropNode {
-        return LayerBackdropNode(backdrop, frozen)
+        return LayerBackdropNode(backdrop, enabled, frozen)
     }
 
     override fun update(node: LayerBackdropNode) {
@@ -44,6 +46,7 @@ private class LayerBackdropElement(
             node.backdrop.layerCoordinates = null
             node.backdrop = backdrop
         }
+        node.enabled = enabled
         node.frozen = frozen
         node.invalidateDraw()
     }
@@ -51,6 +54,7 @@ private class LayerBackdropElement(
     override fun InspectorInfo.inspectableProperties() {
         name = "layerBackdrop"
         properties["backdrop"] = backdrop
+        properties["enabled"] = enabled
     }
 
     override fun equals(other: Any?): Boolean {
@@ -58,22 +62,32 @@ private class LayerBackdropElement(
         if (other !is LayerBackdropElement) return false
 
         if (backdrop != other.backdrop) return false
+        if (enabled != other.enabled) return false
         if (frozen != other.frozen) return false
 
         return true
     }
 
     override fun hashCode(): Int {
-        return 31 * backdrop.hashCode() + frozen.hashCode()
+        var result = backdrop.hashCode()
+        result = 31 * result + enabled.hashCode()
+        result = 31 * result + frozen.hashCode()
+        return result
     }
 }
 
 private class LayerBackdropNode(
     var backdrop: LayerBackdrop,
+    var enabled: Boolean,
     var frozen: () -> Boolean
 ) : DrawModifierNode, GlobalPositionAwareModifierNode, Modifier.Node() {
 
     override fun ContentDrawScope.draw() {
+        if (!enabled) {
+            drawContent()
+            return
+        }
+
         // Cleared every generation, before children (backdropStaticRegion among
         // them) redraw and repopulate it below — see LayerBackdrop.staticRegions.
         backdrop.staticRegions.clear()

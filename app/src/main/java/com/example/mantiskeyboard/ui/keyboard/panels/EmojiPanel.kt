@@ -55,13 +55,17 @@ import com.example.mantiskeyboard.data.repository.KeyboardTheme
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.logic.managers.FeedbackManager
 import com.example.mantiskeyboard.service.KeyboardService
+import com.convx.music.ui.component.backdrop.catalog.utils.InteractiveHighlight
 import com.example.mantiskeyboard.ui.component.GlassEffectConfig
+import com.example.mantiskeyboard.ui.component.LiquidGlassSurfaceBox
 import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
 import com.example.mantiskeyboard.ui.component.LocalGlassEffectConfig
+import com.example.mantiskeyboard.ui.component.buildInteractiveLayerBlock
 import com.example.mantiskeyboard.ui.component.glassContentColorFor
-import com.example.mantiskeyboard.ui.component.liquidGlass
+import com.example.mantiskeyboard.ui.component.liquidGlassSurface
+import com.example.mantiskeyboard.ui.component.rememberSavedGlassEffectConfig
 import com.example.mantiskeyboard.ui.keyboard.components.EmojiSearchBar
-import com.example.mantiskeyboard.ui.keyboard.components.bounceClick
+import com.example.mantiskeyboard.ui.keyboard.components.keyboardGlassButtonFallbackColor
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -89,8 +93,7 @@ fun EmojiPanel(
     val parentBackdrop = LocalAppBackdrop.current
     val scrollBackdrop = rememberLayerBackdrop()
     val combinedBackdrop = rememberCombinedBackdrop(parentBackdrop, scrollBackdrop)
-    val savedGlassConfigFlow = remember { ThemeUtils.getGlassEffectConfigFlow(context) }
-    val savedGlassConfig by savedGlassConfigFlow.collectAsState(initial = GlassEffectConfig())
+    val savedGlassConfig = rememberSavedGlassEffectConfig()
     val isGlassTheme = theme.id == "glass"
     val isDark = Color(theme.keyTextColor).luminance() > 0.5f
     val glassConfig = remember(theme, savedGlassConfig) {
@@ -363,21 +366,17 @@ fun EmojiBackButton(
         )
     }
 
-    Box(
-        modifier = Modifier
-            .size(45.dp)
-            .bounceClick(
-                onClick = {
-                    FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                    onBack()
-                }
-            )
-            .liquidGlass(
-                config = glassConfig,
-                shape = buttonShape,
-                highlightAlpha = 0.3f
-            ),
-        contentAlignment = Alignment.Center
+    LiquidGlassSurfaceBox(
+        onClick = {
+            FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+            onBack()
+        },
+        modifier = Modifier.size(45.dp),
+        config = glassConfig,
+        shape = buttonShape,
+        highlightAlpha = 0.3f,
+        pressScaleDp = 3.5.dp,
+        fallbackColor = keyboardGlassButtonFallbackColor(theme, glassConfig),
     ) {
         Icon(
             imageVector = Icons.Default.Keyboard,
@@ -455,60 +454,79 @@ fun EmojiCategoryTabs(
         Color(theme.keyboardIconTint).copy(alpha = 0.5f)
     }
     val categoryShape = remember { RoundedCornerShape(20.dp) }
+    val animationScope = rememberCoroutineScope()
+    val interactiveHighlight = remember(animationScope) {
+        InteractiveHighlight(
+            animationScope = animationScope,
+            sheenAlpha = 0.10f,
+            spotAlpha = 0.22f,
+        )
+    }
 
     Surface(
         modifier = modifier
             .height(38.dp)
-            .liquidGlass(
+            .liquidGlassSurface(
                 config = glassConfig,
                 shape = categoryShape,
-                highlightAlpha = 0.3f
-            ),
+                highlightAlpha = 0.3f,
+                layerBlock = buildInteractiveLayerBlock(interactiveHighlight, 1.5.dp),
+                fallbackColor = keyboardGlassButtonFallbackColor(theme, glassConfig),
+            )
+            .then(interactiveHighlight.gestureModifier),
         color = Color.Transparent,
         shape = categoryShape,
         shadowElevation = 0.dp
     ) {
-        @OptIn(ExperimentalMaterial3Api::class)
-        CompositionLocalProvider(LocalRippleConfiguration provides null) {
-            SecondaryScrollableTabRow(
-                selectedTabIndex = selectedTabIndex,
-                containerColor = Color.Transparent,
-                contentColor = activeColor,
-                edgePadding = 4.dp,
-                modifier = Modifier.fillMaxWidth(),
-                divider = {},
-                indicator = {}
-            ) {
-                EmojiProvider.categories.forEachIndexed { index, category ->
-                    val isSelected = index == selectedTabIndex
-                    val tint = if (isSelected) activeColor else unselectedColor
-                    Tab(
-                        selected = isSelected,
-                        onClick = {
-                            FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                            onCategoryClick(category.name)
-                        },
-                        unselectedContentColor = unselectedColor,
-                        selectedContentColor = activeColor,
-                        icon = {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .then(
-                                        if (isSelected) Modifier.background(activeColor.copy(alpha = 0.18f))
-                                        else Modifier
-                                    )
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                when (val iconData = categoryIcons[category.name]) {
-                                    is ImageVector -> Icon(imageVector = iconData, contentDescription = null, modifier = Modifier.size(20.dp), tint = tint)
-                                    is Int -> Icon(painter = painterResource(iconData), contentDescription = null, modifier = Modifier.size(20.dp), tint = tint)
-                                    else -> Text(category.icon, fontSize = 18.sp, color = tint)
+        Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clip(categoryShape)
+                    .then(interactiveHighlight.modifier)
+            )
+            @OptIn(ExperimentalMaterial3Api::class)
+            CompositionLocalProvider(LocalRippleConfiguration provides null) {
+                SecondaryScrollableTabRow(
+                    selectedTabIndex = selectedTabIndex,
+                    containerColor = Color.Transparent,
+                    contentColor = activeColor,
+                    edgePadding = 4.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                    divider = {},
+                    indicator = {}
+                ) {
+                    EmojiProvider.categories.forEachIndexed { index, category ->
+                        val isSelected = index == selectedTabIndex
+                        val tint = if (isSelected) activeColor else unselectedColor
+                        Tab(
+                            selected = isSelected,
+                            onClick = {
+                                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                onCategoryClick(category.name)
+                            },
+                            unselectedContentColor = unselectedColor,
+                            selectedContentColor = activeColor,
+                            icon = {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .then(
+                                            if (isSelected) Modifier.background(activeColor.copy(alpha = 0.18f))
+                                            else Modifier
+                                        )
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    when (val iconData = categoryIcons[category.name]) {
+                                        is ImageVector -> Icon(imageVector = iconData, contentDescription = null, modifier = Modifier.size(20.dp), tint = tint)
+                                        is Int -> Icon(painter = painterResource(iconData), contentDescription = null, modifier = Modifier.size(20.dp), tint = tint)
+                                        else -> Text(category.icon, fontSize = 18.sp, color = tint)
+                                    }
                                 }
                             }
-                        }
-                    )
+                        )
+                    }
                 }
             }
         }
@@ -523,11 +541,6 @@ fun EmojiDeleteButton(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.85f else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessHigh),
-        label = "delete_bounce"
-    )
 
     LaunchedEffect(isPressed) {
         if (isPressed) {
@@ -559,21 +572,15 @@ fun EmojiDeleteButton(
     }
     val iconColor = if (isPressed) Color.Red else defaultIconColor
 
-    Box(
-        modifier = Modifier
-            .size(45.dp)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .liquidGlass(
-                config = glassConfig,
-                shape = buttonShape,
-                highlightAlpha = 0.3f
-            )
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onDelete
-            ),
-        contentAlignment = Alignment.Center
+    LiquidGlassSurfaceBox(
+        onClick = onDelete,
+        modifier = Modifier.size(45.dp),
+        config = glassConfig,
+        interactionSource = interactionSource,
+        shape = buttonShape,
+        highlightAlpha = 0.3f,
+        pressScaleDp = 3.5.dp,
+        fallbackColor = keyboardGlassButtonFallbackColor(theme, glassConfig),
     ) {
         Icon(
             imageVector = if (isPressed) Icons.AutoMirrored.Filled.Backspace else Icons.AutoMirrored.Outlined.Backspace,

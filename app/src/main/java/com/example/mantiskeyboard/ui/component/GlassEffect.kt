@@ -22,10 +22,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -249,14 +251,17 @@ fun Modifier.liquidGlass(
     frozen: () -> Boolean = LocalAppBackdropFrozen.current,
     loopBucket: (() -> Int)? = LocalBackdropLoopBucket.current,
     outerShadow: Boolean = true,
+    backdrop: Backdrop? = null,
+    layerBlock: (GraphicsLayerScope.() -> Unit)? = null,
 ): Modifier {
     val glassAllowed = isGlassAllowed()
     val pool = LocalPooledGlass.current
-    val usePool = pool != null &&
+    val usePool = backdrop == null &&
+            pool != null &&
             blurRadiusDp == pool.blurRadiusDp &&
             config.vibrancy == pool.vibrancy &&
             !config.chromaticAberration
-    val backdrop = if (usePool) pool.backdrop else if (glassAllowed) LocalAppBackdrop.current else null
+    val resolvedBackdrop = backdrop ?: if (usePool) pool.backdrop else if (glassAllowed) LocalAppBackdrop.current else null
     val density = LocalDensity.current
     val resolutionScale = if (usePool) 1f else backdropScale.coerceIn(0.05f, 1f)
     val blurPx = with(density) { blurRadiusDp.dp.toPx() } * resolutionScale
@@ -274,9 +279,10 @@ fun Modifier.liquidGlass(
         Color(0xFFFAFAFA)
     }
 
-    if (!glassAllowed || shouldUseTranslucentGlassFallback(config.style, isRenderEffectSupported()) || backdrop == null) {
+    if (!glassAllowed || shouldUseTranslucentGlassFallback(config.style, isRenderEffectSupported()) || resolvedBackdrop == null) {
         val fallbackColor = if (config.surfaceTintColor.isSpecified) config.surfaceTintColor else baseSurfaceColor
         return this
+            .then(if (layerBlock != null) Modifier.graphicsLayer(layerBlock) else Modifier)
             .clip(shape)
             .background(fallbackColor.copy(alpha = config.surfaceOpacity.coerceIn(0.1f, 1f)))
     }
@@ -368,11 +374,12 @@ fun Modifier.liquidGlass(
     }
 
     return drawBackdrop(
-        backdrop = backdrop,
+        backdrop = resolvedBackdrop,
         shape = shapeBlock,
         effects = effectsBlock,
         highlight = highlightBlock,
         shadow = shadowBlock,
+        layerBlock = layerBlock,
         onDrawSurface = surfaceBlock,
         backdropScale = resolutionScale,
         frozen = frozen,
