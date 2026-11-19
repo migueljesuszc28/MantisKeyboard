@@ -19,6 +19,7 @@ import androidx.core.graphics.toColorInt
 import androidx.core.graphics.withTranslation
 import com.example.mantiskeyboard.data.repository.KeyboardTheme
 import kotlin.math.min
+import kotlin.math.roundToInt
 import androidx.core.graphics.drawable.toDrawable
 
 /**
@@ -83,6 +84,18 @@ class KeyPreviewManager(private val context: Context) {
     private var popupShadowColor: Int = "#40000000".toColorInt()
     private var typeface: Typeface = Typeface.DEFAULT
 
+    private fun dp(value: Float): Float = value * context.resources.displayMetrics.density
+
+    private fun minPopupYInWindow(parentView: View): Int {
+        val root = parentView.rootView ?: parentView
+        val winLoc = IntArray(2)
+        val screenLoc = IntArray(2)
+        root.getLocationInWindow(winLoc)
+        root.getLocationOnScreen(screenLoc)
+        val windowTopOnScreen = screenLoc[1] - winLoc[1]
+        return dp(6f).roundToInt() - windowTopOnScreen
+    }
+
     fun updateTheme(renderer: KeyboardRenderer, theme: KeyboardTheme?) {
         this.keyboardRenderer = renderer
         val bg = if (renderer.colorPopupBg != 0) renderer.colorPopupBg else (theme?.popupBackgroundColor ?: Color.WHITE)
@@ -144,18 +157,23 @@ class KeyPreviewManager(private val context: Context) {
 
         val wasShowing = holder.popupWindow?.isShowing == true
 
-        val prx = (key.rx * 1.35f * popupScale).coerceAtLeast(36f)
-        val pry = (key.ry * 1.35f * popupScale).coerceAtLeast(36f)
+        val prx = (key.rx * 1.32f * popupScale).coerceIn(dp(17f), dp(29f))
+        val pry = (key.ry * 1.24f * popupScale).coerceIn(dp(20f), dp(29f))
+        val gapAboveKey = dp(5f)
 
-        val w = (prx * 2.2f).toInt()
-        val h = (pry * 2.2f).toInt()
+        val w = (prx * 2.2f).roundToInt()
+        val h = (pry * 2.2f).roundToInt()
 
-        var x = (keyWindowX - w / 2f).toInt()
-        val y = (keyWindowY - key.ry * (0.2f + 0.8f * popupScale) - h).toInt()
+        var x = (keyWindowX - w / 2f).roundToInt()
+        val bubbleBottomInWindow = keyWindowY - key.ry - gapAboveKey
+        val drawnBottomOffset = h * 0.5f + pry
+        val minY = minPopupYInWindow(parentView)
+        val y = (bubbleBottomInWindow - drawnBottomOffset).roundToInt().coerceAtLeast(minY)
 
         val screenWidth = context.resources.displayMetrics.widthPixels
-        if (x < 8) x = 8
-        if (x + w > screenWidth - 8) x = screenWidth - w - 8
+        val edgeMargin = dp(8f).roundToInt()
+        if (x < edgeMargin) x = edgeMargin
+        if (x + w > screenWidth - edgeMargin) x = (screenWidth - w - edgeMargin).coerceAtLeast(edgeMargin)
 
         if (holder.popupWindow == null) {
             val v = KeyPreviewView(context)

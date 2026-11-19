@@ -57,6 +57,7 @@ class LiquidGlassSettingsActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        registerSettingsChildTransitions()
         enableMaxRefreshRate()
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
@@ -68,6 +69,11 @@ class LiquidGlassSettingsActivity : ComponentActivity() {
                 LiquidGlassSettingsScreen(onBack = { finish() })
             }
         }
+    }
+
+    override fun finish() {
+        super.finish()
+        applyPendingCloseSlideTransition()
     }
 }
 

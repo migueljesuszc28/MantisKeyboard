@@ -1,7 +1,9 @@
 package com.example.mantiskeyboard.ui.keyboard.components
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import kotlinx.coroutines.launch
@@ -38,6 +40,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -174,6 +177,15 @@ fun FloatingKeyboardContainer(
         }
     }
 
+    var isResizingCorners by remember { mutableStateOf(false) }
+    val enterProgress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        enterProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = spring(dampingRatio = 0.84f, stiffness = 540f)
+        )
+    }
+
     val cardShape = remember { RoundedCornerShape(20.dp) }
     val isGlassTheme = theme.id == "glass"
     val accentBlue = Color(0xFF1A73E8) // Azul de tiradores estilo Gboard
@@ -181,7 +193,11 @@ fun FloatingKeyboardContainer(
     val glassConfig = LocalGlassEffectConfig.current
     val backdrop = rememberLayerBackdrop()
     val overlayBackdrop = rememberLayerBackdrop()
-    val scaledWidth = (310f * scale).dp
+    val scaledWidth by animateDpAsState(
+        targetValue = (310f * scale).dp,
+        animationSpec = if (isResizingCorners) snap() else spring(dampingRatio = 0.84f, stiffness = 500f),
+        label = "floating_scaled_width"
+    )
 
     Box(
         modifier = modifier
@@ -193,6 +209,13 @@ fun FloatingKeyboardContainer(
         Box(
             modifier = Modifier
                 .offset { IntOffset(animOffsetX.value.roundToInt(), animOffsetY.value.roundToInt()) }
+                .graphicsLayer {
+                    val p = enterProgress.value.coerceIn(0f, 1.05f)
+                    alpha = enterProgress.value.coerceIn(0f, 1f)
+                    val s = 0.92f + 0.08f * p
+                    scaleX = s
+                    scaleY = s
+                }
                 .width(scaledWidth)
                 .wrapContentHeight()
                 .padding(4.dp)
@@ -390,10 +413,16 @@ fun FloatingKeyboardContainer(
             if (handleAlpha > 0f) {
                 CornerHandlesOverlay(
                     accentColor = accentBlue,
+                    onResizeActiveChange = { active ->
+                        isResizingCorners = active
+                        if (!active) {
+                            viewModel.updateFloatingScale(viewModel.floatingScale.value, context)
+                        }
+                    },
                     onResizeScaleDelta = { scaleDelta ->
                         notifyUserInteraction()
-                        val newScale = (scale + scaleDelta).coerceIn(0.60f, 1.20f)
-                        viewModel.updateFloatingScale(newScale, context)
+                        val newScale = (viewModel.floatingScale.value + scaleDelta).coerceIn(0.60f, 1.25f)
+                        viewModel.updateFloatingScale(newScale, context = null)
                     },
                     modifier = Modifier
                         .matchParentSize()
@@ -411,11 +440,14 @@ fun FloatingKeyboardContainer(
 @Composable
 private fun CornerHandlesOverlay(
     accentColor: Color,
+    onResizeActiveChange: (Boolean) -> Unit,
     onResizeScaleDelta: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val strokeWidthPx = with(LocalDensity.current) { 3.5.dp.toPx() }
     val cornerSizePx = with(LocalDensity.current) { 16.dp.toPx() }
+    val currentOnResizeActiveChange by rememberUpdatedState(onResizeActiveChange)
+    val currentOnResizeScaleDelta by rememberUpdatedState(onResizeScaleDelta)
 
     Box(
         modifier = modifier
@@ -427,9 +459,13 @@ private fun CornerHandlesOverlay(
                 .offset(x = (-12).dp, y = 12.dp)
                 .size(24.dp)
                 .pointerInput(Unit) {
-                    detectDragGestures { change, dragAmount ->
+                    detectDragGestures(
+                        onDragStart = { currentOnResizeActiveChange(true) },
+                        onDragEnd = { currentOnResizeActiveChange(false) },
+                        onDragCancel = { currentOnResizeActiveChange(false) }
+                    ) { change, dragAmount ->
                         change.consume()
-                        onResizeScaleDelta((-dragAmount.x + dragAmount.y) * 0.002f)
+                        currentOnResizeScaleDelta((-dragAmount.x + dragAmount.y) * 0.002f)
                     }
                 }
         ) {
@@ -455,9 +491,13 @@ private fun CornerHandlesOverlay(
                 .offset(x = 12.dp, y = 12.dp)
                 .size(24.dp)
                 .pointerInput(Unit) {
-                    detectDragGestures { change, dragAmount ->
+                    detectDragGestures(
+                        onDragStart = { currentOnResizeActiveChange(true) },
+                        onDragEnd = { currentOnResizeActiveChange(false) },
+                        onDragCancel = { currentOnResizeActiveChange(false) }
+                    ) { change, dragAmount ->
                         change.consume()
-                        onResizeScaleDelta((dragAmount.x + dragAmount.y) * 0.002f)
+                        currentOnResizeScaleDelta((dragAmount.x + dragAmount.y) * 0.002f)
                     }
                 }
         ) {
@@ -482,9 +522,13 @@ private fun CornerHandlesOverlay(
                 .offset(x = (-12).dp, y = (-12).dp)
                 .size(24.dp)
                 .pointerInput(Unit) {
-                    detectDragGestures { change, dragAmount ->
+                    detectDragGestures(
+                        onDragStart = { currentOnResizeActiveChange(true) },
+                        onDragEnd = { currentOnResizeActiveChange(false) },
+                        onDragCancel = { currentOnResizeActiveChange(false) }
+                    ) { change, dragAmount ->
                         change.consume()
-                        onResizeScaleDelta((-dragAmount.x - dragAmount.y) * 0.002f)
+                        currentOnResizeScaleDelta((-dragAmount.x - dragAmount.y) * 0.002f)
                     }
                 }
         ) {
@@ -510,9 +554,13 @@ private fun CornerHandlesOverlay(
                 .offset(x = 12.dp, y = (-12).dp)
                 .size(24.dp)
                 .pointerInput(Unit) {
-                    detectDragGestures { change, dragAmount ->
+                    detectDragGestures(
+                        onDragStart = { currentOnResizeActiveChange(true) },
+                        onDragEnd = { currentOnResizeActiveChange(false) },
+                        onDragCancel = { currentOnResizeActiveChange(false) }
+                    ) { change, dragAmount ->
                         change.consume()
-                        onResizeScaleDelta((dragAmount.x - dragAmount.y) * 0.002f)
+                        currentOnResizeScaleDelta((dragAmount.x - dragAmount.y) * 0.002f)
                     }
                 }
         ) {

@@ -90,6 +90,12 @@ object ThemeUtils {
     val SECONDARY_LANGUAGE = stringPreferencesKey("secondary_language")
     val MULTILINGUAL_ENABLED = booleanPreferencesKey("multilingual_enabled")
     val KEYBOARD_LAYOUT_TYPE = stringPreferencesKey("keyboard_layout_type")
+    const val LAYOUT_HEXAGONAL = "default"
+    const val LAYOUT_QWERTY = "qwerty"
+    const val DEFAULT_LAYOUT_TYPE = LAYOUT_QWERTY
+
+    fun getLayoutType(prefs: Preferences): String =
+        prefs[KEYBOARD_LAYOUT_TYPE] ?: DEFAULT_LAYOUT_TYPE
     val SHOW_NUMBER_ROW = booleanPreferencesKey("show_number_row")
     val NUMBER_ROW_MODE = stringPreferencesKey("number_row_mode")
     const val NUMBER_ROW_OFF = "off"
@@ -902,7 +908,7 @@ object ThemeUtils {
     suspend fun getKeyboardAspectRatio(context: Context): Float = withContext(Dispatchers.IO) {
         val prefs = context.dataStore.data.first()
         val hPref = prefs[KEYBOARD_HEIGHT] ?: 50
-        val layoutType = prefs[KEYBOARD_LAYOUT_TYPE] ?: "default"
+        val layoutType = getLayoutType(prefs)
         val ksPref = getKeySizeForLayout(prefs, layoutType)
         val boPref = prefs[KEYBOARD_BOTTOM_OFFSET] ?: 0
         computeKeyboardAspectRatio(context, hPref, ksPref, boPref)

@@ -111,7 +111,8 @@ fun ResizeOverlay(
         InteractiveHighlight(
             animationScope = moveHighlightScope,
             sheenAlpha = 0.10f,
-            spotAlpha = 0.22f
+            spotAlpha = 0.22f,
+            stopOnConsumed = false
         )
     }
 
@@ -126,12 +127,6 @@ fun ResizeOverlay(
     val isSplitMode by viewModel.isSplitMode.collectAsState()
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val heightFactor = KeyboardLayoutEngine.heightFactorFor(tempHeight, isLandscape)
-
-    var dragHeightStart by remember { mutableIntStateOf(tempHeight) }
-    var dragHeightAccumulatedY by remember { mutableFloatStateOf(0f) }
-
-    var dragOffsetStart by remember { mutableIntStateOf(tempOffset) }
-    var dragOffsetAccumulatedY by remember { mutableFloatStateOf(0f) }
 
     BoxWithConstraints(
         modifier = modifier.fillMaxSize(),
@@ -181,11 +176,13 @@ fun ResizeOverlay(
                     .align(Alignment.TopCenter)
                     .padding(top = 4.dp)
                     .size(width = 96.dp, height = 40.dp)
-                    .pointerInput(Unit) {
+                    .pointerInput(viewModel) {
+                        var dragHeightStart = 50
+                        var dragHeightAccumulatedY = 0f
                         detectVerticalDragGestures(
                             onDragStart = {
                                 dragHeightAccumulatedY = 0f
-                                dragHeightStart = tempHeight
+                                dragHeightStart = viewModel.tempKeyboardHeight.value
                             },
                             onDragEnd = {
                                 viewModel.commitResizeHeightPreview()
@@ -198,7 +195,7 @@ fun ResizeOverlay(
                                 dragHeightAccumulatedY += dragAmount
                                 val deltaSteps = ((-dragHeightAccumulatedY / density.density) / 2.5f).toInt()
                                 val newHeight = (dragHeightStart + deltaSteps).coerceIn(30, 100)
-                                viewModel.updateTempResizeValues(newHeight, tempOffset)
+                                viewModel.updateTempHeight(newHeight)
                             }
                         )
                     }
@@ -254,18 +251,20 @@ fun ResizeOverlay(
                             layerBlock = buildInteractiveLayerBlock(moveHighlight, 3.dp),
                             fallbackColor = controlContainerColor
                         )
-                        .pointerInput(Unit) {
+                        .pointerInput(viewModel) {
+                            var dragOffsetStart = 0
+                            var dragOffsetAccumulatedY = 0f
                             detectVerticalDragGestures(
                                 onDragStart = {
                                     dragOffsetAccumulatedY = 0f
-                                    dragOffsetStart = tempOffset
+                                    dragOffsetStart = viewModel.tempBottomOffset.value
                                 },
                                 onVerticalDrag = { change, dragAmount ->
                                     change.consume()
                                     dragOffsetAccumulatedY += dragAmount
                                     val deltaOffset = ((-dragOffsetAccumulatedY / density.density) / 2.5f).toInt()
                                     val newOffset = (dragOffsetStart + deltaOffset).coerceIn(0, 80)
-                                    viewModel.updateTempResizeValues(tempHeight, newOffset)
+                                    viewModel.updateTempBottomOffset(newOffset)
                                 }
                             )
                         }

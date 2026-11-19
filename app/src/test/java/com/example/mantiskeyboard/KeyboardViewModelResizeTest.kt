@@ -131,4 +131,55 @@ class KeyboardViewModelResizeTest {
         assertEquals(ThemeUtils.DEFAULT_HEX_KEY_CORNER_RADIUS, ThemeUtils.getHexKeyCornerRadius(prefs))
         assertEquals(ThemeUtils.DEFAULT_QWERTY_KEY_CORNER_RADIUS, ThemeUtils.getQwertyKeyCornerRadius(prefs))
     }
+
+    @Test
+    fun updateTempHeightAndOffset_doNotClobberEachOther() {
+        val viewModel = KeyboardViewModel()
+        viewModel.updateTempHeight(72)
+        viewModel.updateTempBottomOffset(45)
+        assertEquals(72, viewModel.tempKeyboardHeight.value)
+        assertEquals(72, viewModel.appliedResizeKeyboardHeight.value)
+        assertEquals(45, viewModel.tempBottomOffset.value)
+
+        viewModel.updateTempHeight(64)
+        assertEquals(64, viewModel.tempKeyboardHeight.value)
+        assertEquals(64, viewModel.appliedResizeKeyboardHeight.value)
+        assertEquals(45, viewModel.tempBottomOffset.value)
+    }
+
+    @Test
+    fun startResizeMode_locksCardHeightAndSaveResizePersistsImmediately() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dataStore = ThemeUtils.getDataStore(context)
+        dataStore.edit { prefs ->
+            prefs[ThemeUtils.KEYBOARD_HEIGHT] = 50
+            prefs[ThemeUtils.KEYBOARD_BOTTOM_OFFSET] = 20
+        }
+
+        val viewModel = KeyboardViewModel()
+        viewModel.updateDockedCardHeightPx(920)
+        viewModel.startResizeMode(context, isButtonNav = false)
+        withTimeout(10_000) { viewModel.isResizeMode.first { it } }
+
+        assertEquals(920, viewModel.lockedResizeCardHeightPx.value)
+        viewModel.updateDockedCardHeightPx(1040)
+        assertEquals(920, viewModel.lockedResizeCardHeightPx.value)
+
+        viewModel.updateTempHeight(78)
+        viewModel.updateTempBottomOffset(54)
+        viewModel.saveResizeAndExit(context)
+
+        assertEquals(false, viewModel.isResizeMode.value)
+        assertEquals(0, viewModel.lockedResizeCardHeightPx.value)
+        assertEquals(78, viewModel.appliedResizeKeyboardHeight.value)
+
+        withTimeout(10_000) {
+            dataStore.data.first { prefs ->
+                prefs[ThemeUtils.KEYBOARD_HEIGHT] == 78 &&
+                    prefs[ThemeUtils.KEYBOARD_BOTTOM_OFFSET] == 54
+            }
+        }
+        withTimeout(10_000) { viewModel.committedKeyboardHeight.first { it == null } }
+        withTimeout(10_000) { viewModel.committedBottomOffset.first { it == null } }
+    }
 }

@@ -1,12 +1,21 @@
 package com.example.mantiskeyboard.ui.keyboard.panels
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
@@ -37,12 +46,14 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.res.painterResource
 import com.example.mantiskeyboard.ui.keyboard.components.keyboardStringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -61,11 +72,11 @@ import com.example.mantiskeyboard.ui.component.LiquidGlassSurfaceBox
 import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
 import com.example.mantiskeyboard.ui.component.LocalGlassEffectConfig
 import com.example.mantiskeyboard.ui.component.buildInteractiveLayerBlock
-import com.example.mantiskeyboard.ui.component.glassContentColorFor
 import com.example.mantiskeyboard.ui.component.liquidGlassSurface
-import com.example.mantiskeyboard.ui.component.rememberSavedGlassEffectConfig
+import com.example.mantiskeyboard.ui.component.wcagContrastRatio
 import com.example.mantiskeyboard.ui.keyboard.components.EmojiSearchBar
 import com.example.mantiskeyboard.ui.keyboard.components.keyboardGlassButtonFallbackColor
+import com.example.mantiskeyboard.ui.keyboard.components.rememberKeyboardPanelIconColor
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -86,17 +97,17 @@ fun EmojiPanel(
     val searchQuery by (viewModel?.emojiSearchQuery ?: MutableStateFlow("")).collectAsState()
     val isEmojiSearchActive by (viewModel?.isEmojiSearchActive ?: MutableStateFlow(false)).collectAsState()
     val effectiveInlineSearch = isEmojiSearchActive || isInlineSlot
-    val skinTone by (viewModel?.selectedSkinTone ?: MutableStateFlow("")).collectAsState()
-    val genderIndex by (viewModel?.selectedGenderIndex ?: MutableStateFlow(0)).collectAsState()
+    val stickyVariants by (viewModel?.stickyEmojiVariants ?: MutableStateFlow(emptyMap())).collectAsState()
     val emojiList by (viewModel?.filteredEmojiList ?: MutableStateFlow(emptyList())).collectAsState()
+    var isEmojiLongPressActive by remember { mutableStateOf(false) }
 
     val parentBackdrop = LocalAppBackdrop.current
     val scrollBackdrop = rememberLayerBackdrop()
     val combinedBackdrop = rememberCombinedBackdrop(parentBackdrop, scrollBackdrop)
-    val savedGlassConfig = rememberSavedGlassEffectConfig()
+    val baseGlassConfig = LocalGlassEffectConfig.current
     val isGlassTheme = theme.id == "glass"
     val isDark = Color(theme.keyTextColor).luminance() > 0.5f
-    val glassConfig = remember(theme, savedGlassConfig) {
+    val glassConfig = remember(theme, baseGlassConfig) {
         val glassTint = if (theme.id == "m3_dynamic") {
             Color(theme.backgroundColor)
         } else if (isGlassTheme) {
@@ -107,9 +118,9 @@ fun EmojiPanel(
         val targetOpacity = if (isGlassTheme) {
             if (isDark) 0.28f else 0.40f
         } else {
-            savedGlassConfig.surfaceOpacity
+            baseGlassConfig.surfaceOpacity
         }
-        savedGlassConfig.copy(
+        baseGlassConfig.copy(
             surfaceTintColor = glassTint,
             surfaceOpacity = targetOpacity,
             textColor = Color(theme.keyboardIconTint)
@@ -182,6 +193,17 @@ fun EmojiPanel(
             }
         }
     }
+    var pendingCategoryIndex by remember { mutableStateOf<Int?>(null) }
+    var categoryScrollJob by remember { mutableStateOf<Job?>(null) }
+    var categoryScrollToken by remember { mutableIntStateOf(0) }
+    val selectedCategoryTabIndex = pendingCategoryIndex ?: currentCategoryIndex
+
+    LaunchedEffect(searchQuery) {
+        if (searchQuery.isNotEmpty()) {
+            categoryScrollJob?.cancel()
+            pendingCategoryIndex = null
+        }
+    }
 
     LaunchedEffect(currentCategoryIndex) {
         viewModel?.commitPendingRecentEmojis()
@@ -199,30 +221,12 @@ fun EmojiPanel(
                     .fillMaxSize()
                     .layerBackdrop(scrollBackdrop)
             ) {
-                if (searchQuery.isNotEmpty() && emojiList.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                imageVector = Icons.Default.SearchOff,
-                                contentDescription = null,
-                                modifier = Modifier.size(48.dp),
-                                tint = Color(theme.keyTextColor)
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = keyboardStringResource(R.string.emoji_no_results),
-                                color = Color(theme.keyTextColor),
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                        }
-                    }
-                }
-
                 val topPadding = 52.dp
                 val bottomPadding = if (effectiveInlineSearch) 8.dp else (70 + bottomOffset + navBarBottomDp).dp
                 LazyVerticalGrid(
                     state = gridState,
                     columns = GridCells.Adaptive(minSize = 44.dp),
+                    userScrollEnabled = !isEmojiLongPressActive,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(top = topPadding, bottom = bottomPadding)
                 ) {
@@ -240,20 +244,47 @@ fun EmojiPanel(
                         when (item) {
                             is EmojiProvider.EmojiGridItem.Header -> EmojiHeader(name = item.name, theme = theme)
                             is EmojiProvider.EmojiGridItem.Emoji -> {
+                                val stickyVariant = stickyVariants[item.canonical]
+                                val displayEmoji = if (item.category == "Recientes") {
+                                    stickyVariant ?: item.code
+                                } else {
+                                    stickyVariant ?: item.canonical
+                                }
                                 EmojiItem(
                                     canonical = item.canonical,
-                                    family = item.family,
-                                    skinTone = skinTone,
-                                    genderIndex = genderIndex,
+                                    displayEmoji = displayEmoji,
+                                    onLongPressActiveChange = { active -> isEmojiLongPressActive = active },
                                     onEmojiSelected = { finalEmoji ->
-                                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
                                         viewModel?.saveRecentEmoji(context, finalEmoji)
                                         onEmojiSelected(finalEmoji)
                                     },
-                                    theme = theme,
-                                    viewModel = viewModel
+                                    theme = theme
                                 )
                             }
+                        }
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = searchQuery.isNotEmpty() && emojiList.isEmpty(),
+                    enter = fadeIn(tween(160, easing = FastOutSlowInEasing)) +
+                        scaleIn(initialScale = 0.94f, animationSpec = tween(160, easing = FastOutSlowInEasing)),
+                    exit = fadeOut(tween(110)) + scaleOut(targetScale = 0.94f, animationSpec = tween(110))
+                ) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = Icons.Default.SearchOff,
+                                contentDescription = null,
+                                modifier = Modifier.size(48.dp),
+                                tint = Color(theme.keyTextColor)
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = keyboardStringResource(R.string.emoji_no_results),
+                                color = Color(theme.keyTextColor),
+                                style = MaterialTheme.typography.bodyMedium
+                            )
                         }
                     }
                 }
@@ -315,15 +346,35 @@ fun EmojiPanel(
 
                     EmojiCategoryTabs(
                         modifier = Modifier.weight(1f),
-                        selectedTabIndex = currentCategoryIndex,
+                        selectedTabIndex = selectedCategoryTabIndex,
                         onCategoryClick = { categoryName ->
                             viewModel?.commitPendingRecentEmojis()
                             val updatedList = viewModel?.filteredEmojiList?.value ?: emojiList
                             val index = updatedList.indexOfFirst { it is EmojiProvider.EmojiGridItem.Header && it.name == categoryName }
                             if (index >= 0) {
-                                scope.launch {
-                                    withFrameNanos { }
-                                    gridState.scrollToItem(index)
+                                val targetCategoryIndex = (updatedList[index] as? EmojiProvider.EmojiGridItem.Header)?.categoryIndex
+                                    ?: EmojiProvider.categoriesFlow.value.indexOfFirst { it.name == categoryName }.coerceAtLeast(0)
+                                val token = ++categoryScrollToken
+                                pendingCategoryIndex = targetCategoryIndex
+                                categoryScrollJob?.cancel()
+                                categoryScrollJob = scope.launch {
+                                    try {
+                                        val currentFirst = gridState.firstVisibleItemIndex
+                                        val distance = kotlin.math.abs(currentFirst - index)
+                                        if (distance > 42) {
+                                            val preJump = if (index > currentFirst) {
+                                                (index - 24).coerceAtLeast(0)
+                                            } else {
+                                                (index + 24).coerceAtMost((updatedList.size - 1).coerceAtLeast(0))
+                                            }
+                                            gridState.scrollToItem(preJump)
+                                        }
+                                        gridState.animateScrollToItem(index)
+                                    } finally {
+                                        if (categoryScrollToken == token) {
+                                            pendingCategoryIndex = null
+                                        }
+                                    }
                                 }
                             }
                         },
@@ -355,16 +406,7 @@ fun EmojiBackButton(
 ) {
     val context = LocalContext.current
     val buttonShape = CircleShape
-    val isDark = Color(theme.keyTextColor).luminance() > 0.5f
-    val iconColor = if (theme.id == "glass") {
-        if (isDark) Color.White else Color(0xFF1C1C1E)
-    } else {
-        glassContentColorFor(
-            behind = Color(theme.backgroundColor),
-            tint = glassConfig.surfaceTintColor,
-            opacity = glassConfig.surfaceOpacity
-        )
-    }
+    val iconColor = rememberKeyboardPanelIconColor(theme = theme, glassConfig = glassConfig)
 
     LiquidGlassSurfaceBox(
         onClick = {
@@ -434,43 +476,56 @@ fun EmojiCategoryTabs(
     }
 
     val isDark = Color(theme.keyTextColor).luminance() > 0.5f
-    val activeColor = remember(theme) {
-        val shiftColor = theme.keyShiftActiveColor
-        if (shiftColor != null && shiftColor != theme.keyboardIconTint) {
-            Color(shiftColor)
-        } else if (theme.id == "glass") {
-            if (isDark) Color(0xFF64B5F6) else Color(0xFF007AFF)
-        } else if (theme.keyTextColor != theme.keyboardIconTint) {
-            Color(theme.keyTextColor)
-        } else if (theme.id.contains("dark") || theme.id == "terminal") {
-            Color(0xFF4285F4)
+    val selectedPillBg = remember(theme, isDark) {
+        val raw = when {
+            theme.id == "glass" -> if (isDark) Color(0xFF64B5F6) else Color(0xFF007AFF)
+            theme.keyShiftActiveColor != null && theme.keyShiftActiveColor != theme.keyboardIconTint -> Color(theme.keyShiftActiveColor)
+            theme.individualKeyColors["ENTER"] != null -> Color(theme.individualKeyColors["ENTER"]!!)
+            theme.keyTextColor != theme.keyboardIconTint -> Color(theme.keyTextColor)
+            isDark || theme.id == "terminal" -> Color(0xFF4285F4)
+            else -> Color(0xFF1A73E8)
+        }
+        raw.copy(alpha = 1f)
+    }
+    val selectedIconTint = remember(theme, selectedPillBg) {
+        val shiftText = theme.keyShiftActiveTextColor
+        if (shiftText != null && theme.keyShiftActiveColor != null &&
+            Color(theme.keyShiftActiveColor).copy(alpha = 1f) == selectedPillBg &&
+            wcagContrastRatio(Color(shiftText), selectedPillBg) >= 3.0f
+        ) {
+            Color(shiftText)
+        } else if (wcagContrastRatio(Color.White, selectedPillBg) >= 3.0f) {
+            Color.White
         } else {
-            Color(0xFF1A73E8)
+            Color(0xFF1A1A1A)
         }
     }
-    val unselectedColor = if (theme.id == "glass") {
-        if (isDark) Color.White.copy(alpha = 0.55f) else Color(0xFF1C1C1E).copy(alpha = 0.55f)
-    } else {
-        Color(theme.keyboardIconTint).copy(alpha = 0.5f)
-    }
-    val categoryShape = remember { RoundedCornerShape(20.dp) }
+    val adaptivePanelIconColor = rememberKeyboardPanelIconColor(theme = theme, glassConfig = glassConfig)
+    val unselectedColor = adaptivePanelIconColor.copy(alpha = 0.85f)
+    val categoryShape = remember { CircleShape }
     val animationScope = rememberCoroutineScope()
     val interactiveHighlight = remember(animationScope) {
         InteractiveHighlight(
             animationScope = animationScope,
             sheenAlpha = 0.10f,
             spotAlpha = 0.22f,
+            stopOnConsumed = false,
+            pressProgressAnimationSpec = spring(0.75f, 650f, 0.001f),
         )
     }
 
     Surface(
         modifier = modifier
-            .height(38.dp)
+            .height(44.dp)
             .liquidGlassSurface(
                 config = glassConfig,
                 shape = categoryShape,
                 highlightAlpha = 0.3f,
-                layerBlock = buildInteractiveLayerBlock(interactiveHighlight, 1.5.dp),
+                layerBlock = buildInteractiveLayerBlock(
+                    interactiveHighlight = interactiveHighlight,
+                    pressScaleDp = 1.5.dp,
+                    applyTranslation = false,
+                ),
                 fallbackColor = keyboardGlassButtonFallbackColor(theme, glassConfig),
             )
             .then(interactiveHighlight.gestureModifier),
@@ -485,37 +540,56 @@ fun EmojiCategoryTabs(
                     .clip(categoryShape)
                     .then(interactiveHighlight.modifier)
             )
-            @OptIn(ExperimentalMaterial3Api::class)
-            CompositionLocalProvider(LocalRippleConfiguration provides null) {
-                SecondaryScrollableTabRow(
-                    selectedTabIndex = selectedTabIndex,
-                    containerColor = Color.Transparent,
-                    contentColor = activeColor,
-                    edgePadding = 4.dp,
-                    modifier = Modifier.fillMaxWidth(),
-                    divider = {},
-                    indicator = {}
-                ) {
-                    EmojiProvider.categories.forEachIndexed { index, category ->
-                        val isSelected = index == selectedTabIndex
-                        val tint = if (isSelected) activeColor else unselectedColor
+            val categories by EmojiProvider.categoriesFlow.collectAsState()
+            if (categories.isNotEmpty()) {
+                val safeSelectedTabIndex = selectedTabIndex.coerceIn(0, categories.lastIndex)
+                @OptIn(ExperimentalMaterial3Api::class)
+                CompositionLocalProvider(LocalRippleConfiguration provides null) {
+                    SecondaryScrollableTabRow(
+                        selectedTabIndex = safeSelectedTabIndex,
+                        containerColor = Color.Transparent,
+                        contentColor = selectedIconTint,
+                        edgePadding = 4.dp,
+                        modifier = Modifier.fillMaxSize(),
+                        divider = {},
+                        indicator = {}
+                    ) {
+                        categories.forEachIndexed { index, category ->
+                            val isSelected = index == safeSelectedTabIndex
+                        val tint by animateColorAsState(
+                            targetValue = if (isSelected) selectedIconTint else unselectedColor,
+                            animationSpec = tween(durationMillis = 90, easing = FastOutSlowInEasing),
+                            label = "emoji_tab_tint"
+                        )
+                        val pillBgColor by animateColorAsState(
+                            targetValue = if (isSelected) selectedPillBg else Color.Transparent,
+                            animationSpec = tween(durationMillis = 90, easing = FastOutSlowInEasing),
+                            label = "emoji_tab_bg"
+                        )
+                        val tabScale by animateFloatAsState(
+                            targetValue = if (isSelected) 1.0f else 0.96f,
+                            animationSpec = spring(dampingRatio = 0.82f, stiffness = 820f),
+                            label = "emoji_tab_scale"
+                        )
                         Tab(
                             selected = isSelected,
                             onClick = {
                                 FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
                                 onCategoryClick(category.name)
                             },
+                            modifier = Modifier.height(44.dp),
                             unselectedContentColor = unselectedColor,
-                            selectedContentColor = activeColor,
+                            selectedContentColor = selectedIconTint,
                             icon = {
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .then(
-                                            if (isSelected) Modifier.background(activeColor.copy(alpha = 0.18f))
-                                            else Modifier
-                                        )
-                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                        .graphicsLayer {
+                                            scaleX = tabScale
+                                            scaleY = tabScale
+                                        }
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(pillBgColor)
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     when (val iconData = categoryIcons[category.name]) {
@@ -528,6 +602,7 @@ fun EmojiCategoryTabs(
                         )
                     }
                 }
+            }
             }
         }
     }
@@ -560,16 +635,7 @@ fun EmojiDeleteButton(
     }
 
     val buttonShape = CircleShape
-    val isDark = Color(theme.keyTextColor).luminance() > 0.5f
-    val defaultIconColor = if (theme.id == "glass") {
-        if (isDark) Color.White else Color(0xFF1C1C1E)
-    } else {
-        glassContentColorFor(
-            behind = Color(theme.backgroundColor),
-            tint = glassConfig.surfaceTintColor,
-            opacity = glassConfig.surfaceOpacity
-        )
-    }
+    val defaultIconColor = rememberKeyboardPanelIconColor(theme = theme, glassConfig = glassConfig)
     val iconColor = if (isPressed) Color.Red else defaultIconColor
 
     LiquidGlassSurfaceBox(
@@ -594,36 +660,30 @@ fun EmojiDeleteButton(
 @Composable
 fun EmojiItem(
     canonical: String,
-    family: EmojiProvider.EmojiFamily,
-    skinTone: String,
-    genderIndex: Int,
+    displayEmoji: String,
+    onLongPressActiveChange: (Boolean) -> Unit,
     onEmojiSelected: (String) -> Unit,
-    theme: KeyboardTheme,
-    viewModel: KeyboardViewModel? = null
+    theme: KeyboardTheme
 ) {
     val context = LocalContext.current
+    val hostView = LocalView.current
     val service = context as? KeyboardService
     val scope = rememberCoroutineScope()
     val viewConfiguration = LocalViewConfiguration.current
+    val currentDisplayEmoji by rememberUpdatedState(displayEmoji)
     val currentOnEmojiSelected by rememberUpdatedState(onEmojiSelected)
+    val currentOnLongPressActiveChange by rememberUpdatedState(onLongPressActiveChange)
 
     val longPressTimeoutFlow = remember {
         ThemeUtils.getDataStore(context).data.map { it[ThemeUtils.LONG_PRESS_DURATION] ?: 259 }
     }
     val longPressTimeoutMs by longPressTimeoutFlow.collectAsState(259)
 
-    val displayEmoji = remember(canonical, skinTone, genderIndex) {
-        val gendered = when (genderIndex) {
-            1 -> family.male ?: family.neutral ?: family.female
-            2 -> family.female ?: family.neutral ?: family.male
-            else -> family.neutral ?: family.male ?: family.female
-        } ?: canonical
-        EmojiProvider.applySkinTone(gendered, skinTone)
-    }
-
     val variationGrid = remember(canonical) { EmojiProvider.getEmojiVariationGrid(canonical) }
-    val hasVariations = remember(canonical) { EmojiProvider.hasVariations(canonical) }
-    val flatVariations = remember(variationGrid) { variationGrid.flatten() }
+    val hasVariations = remember(variationGrid) {
+        variationGrid.isNotEmpty() && variationGrid.sumOf { it.size } > 1
+    }
+    val currentVariationGrid by rememberUpdatedState(variationGrid)
 
     var currentCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
@@ -637,26 +697,28 @@ fun EmojiItem(
     Box(
         modifier = Modifier
             .aspectRatio(1f)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
             .onGloballyPositioned { coordinates ->
                 currentCoordinates = coordinates
             }
             .clip(RoundedCornerShape(12.dp))
-            .pointerInput(displayEmoji, hasVariations, longPressTimeoutMs) {
+            .pointerInput(canonical, hasVariations, longPressTimeoutMs) {
                 awaitPointerEventScope {
                     while (true) {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         if (down.isConsumed) continue
 
-                        service?.mKeyboardView?.hidePopup()
+                        val kbView = service?.mKeyboardView
+                        // Si había un popup sticky abierto o recién cerrado al tocar fuera, solo lo cerramos sin disparar este emoji
+                        if (kbView?.isLongPressPopupShowing == true || kbView?.wasPopupRecentlyDismissedByOutsideTouch() == true) {
+                            kbView.hidePopup(immediate = true)
+                            down.consume()
+                            waitForUpOrCancellation()
+                            continue
+                        }
 
                         isPressed = true
-                        val downTime = System.currentTimeMillis()
                         val downPos = down.position
-
+                        var lastLocalPos = downPos
                         var isLongPressActive = false
 
                         val longPressJob = scope.launch {
@@ -665,28 +727,28 @@ fun EmojiItem(
                                 val keyboardView = service?.mKeyboardView
                                 val cellCoords = currentCoordinates
                                 if (keyboardView != null && cellCoords != null && cellCoords.isAttached) {
+                                    currentOnLongPressActiveChange(true)
                                     FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.LONG_PRESS)
 
                                     val boundsInWin = cellCoords.boundsInWindow()
-                                    val cellW = boundsInWin.width
-                                    val cellH = boundsInWin.height
+                                    val fingerInWin = cellCoords.localToWindow(lastLocalPos)
 
-                                    val screenX = boundsInWin.center.x
-                                    val screenY = boundsInWin.center.y
-
-                                    keyboardView.showPopupForAlternatives(
-                                        screenX = screenX,
-                                        screenY = screenY,
-                                        rx = cellW / 2f,
-                                        ry = cellH / 2f,
-                                        mainSymbol = displayEmoji,
-                                        alternatives = flatVariations
-                                    ) { pickedVariant ->
-                                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                        service.saveStickyVariant(canonical, pickedVariant)
-                                        viewModel?.saveRecentEmoji(context, pickedVariant)
-                                        currentOnEmojiSelected(pickedVariant)
-                                    }
+                                    keyboardView.showEmojiVariationPopup(
+                                        anchorView = hostView,
+                                        variationRows = currentVariationGrid,
+                                        currentVariant = currentDisplayEmoji,
+                                        cellWindowCenterX = boundsInWin.center.x,
+                                        cellWindowCenterY = boundsInWin.center.y,
+                                        cellWidthPx = boundsInWin.width,
+                                        cellHeightPx = boundsInWin.height,
+                                        fingerWindowX = fingerInWin.x,
+                                        fingerWindowY = fingerInWin.y,
+                                        onSelect = { pickedVariant ->
+                                            FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                            service.saveStickyVariant(canonical, pickedVariant)
+                                            currentOnEmojiSelected(pickedVariant)
+                                        }
+                                    )
                                     isLongPressActive = true
                                 }
                             }
@@ -702,6 +764,7 @@ fun EmojiItem(
                                 if (change == null) break
 
                                 if (change.pressed) {
+                                    lastLocalPos = change.position
                                     if (!isLongPressActive) {
                                         val dist = (change.position - downPos).getDistance()
                                         if (dist > viewConfiguration.touchSlop) {
@@ -709,15 +772,10 @@ fun EmojiItem(
                                         }
                                     } else {
                                         change.consume()
-                                        val dist = (change.position - downPos).getDistance()
-                                        if (dist > viewConfiguration.touchSlop) {
-                                            val cellCoords = currentCoordinates
-                                            if (cellCoords != null && cellCoords.isAttached) {
-                                                val boundsInWin = cellCoords.boundsInWindow()
-                                                val screenX = boundsInWin.left + change.position.x
-                                                val screenY = boundsInWin.top + change.position.y
-                                                service?.mKeyboardView?.onLongPressDrag(screenX, screenY)
-                                            }
+                                        val cellCoords = currentCoordinates
+                                        if (cellCoords != null && cellCoords.isAttached) {
+                                            val winPos = cellCoords.localToWindow(change.position)
+                                            service?.mKeyboardView?.onLongPressDrag(winPos.x, winPos.y)
                                         }
                                     }
                                 } else {
@@ -727,12 +785,10 @@ fun EmojiItem(
                                         change.consume()
                                         service?.mKeyboardView?.onLongPressRelease()
                                     } else {
-                                        val duration = System.currentTimeMillis() - downTime
                                         val dist = (change.position - downPos).getDistance()
-                                        if (duration < longPressTimeoutMs && dist <= viewConfiguration.touchSlop) {
+                                        if (!change.isConsumed && dist <= viewConfiguration.touchSlop) {
                                             FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                            viewModel?.saveRecentEmoji(context, displayEmoji)
-                                            currentOnEmojiSelected(displayEmoji)
+                                            currentOnEmojiSelected(currentDisplayEmoji)
                                         }
                                     }
                                 }
@@ -740,9 +796,16 @@ fun EmojiItem(
                         } finally {
                             isPressed = false
                             longPressJob.cancel()
+                            if (isLongPressActive) {
+                                currentOnLongPressActiveChange(false)
+                            }
                         }
                     }
                 }
+            }
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
             },
         contentAlignment = Alignment.Center
     ) {

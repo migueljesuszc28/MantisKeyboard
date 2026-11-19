@@ -8,10 +8,13 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -25,10 +28,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -42,22 +47,35 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.shape.CornerBasedShape
 import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
@@ -70,13 +88,19 @@ import com.example.mantiskeyboard.ui.component.LiquidGlassExtendedFloatingAction
 import com.example.mantiskeyboard.ui.component.LiquidGlassIconButton
 import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
 import com.example.mantiskeyboard.ui.component.backdrop.backdrops.rememberLayerBackdrop
+import com.example.mantiskeyboard.ui.settings.applyPendingCloseSlideTransition
+import com.example.mantiskeyboard.ui.settings.registerSettingsChildTransitions
+import com.example.mantiskeyboard.ui.settings.settingsSlideEnterOptions
 import com.example.mantiskeyboard.ui.theme.MantisKeyboardTheme
 import com.example.mantiskeyboard.data.repository.ThemeUtils.enableMaxRefreshRate
 import com.github.skydoves.colorpicker.compose.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import kotlin.math.roundToInt
+import kotlin.time.Duration.Companion.milliseconds
 
 // ---------------------------------------------------------------------------
 // Material 3 Expressive Utils
@@ -100,15 +124,81 @@ fun rememberMorphingShape(
 }
 
 @Composable
-fun SettingsCardContainer(content: @Composable ColumnScope.() -> Unit) {
+fun SettingsCardContainer(
+    shadowElevation: Dp = 0.dp,
+    content: @Composable ColumnScope.() -> Unit
+) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
         shape = RoundedCornerShape(GroupCornerRadius),
-        color = MaterialTheme.colorScheme.surfaceContainer
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shadowElevation = shadowElevation
     ) {
         Column(content = content)
+    }
+}
+
+private fun lerpFloat(start: Float, stop: Float, fraction: Float): Float =
+    start + ((stop - start) * fraction)
+
+@Composable
+private fun ThemeNameCard(
+    value: TextFieldValue,
+    onValueChange: (TextFieldValue) -> Unit,
+    isEditable: Boolean,
+    showDoneAction: Boolean,
+    shadowElevation: Dp = 0.dp,
+    focusRequester: FocusRequester? = null,
+    onStartEditing: (() -> Unit)? = null,
+    onDone: (() -> Unit)? = null
+) {
+    SettingsCardContainer(shadowElevation = shadowElevation) {
+        Box(modifier = Modifier.padding(16.dp)) {
+            OutlinedTextField(
+                value = value,
+                onValueChange = onValueChange,
+                readOnly = !isEditable,
+                label = { Text(stringResource(R.string.theme_name_label)) },
+                placeholder = { Text(stringResource(R.string.theme_name_placeholder)) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Words,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = { onDone?.invoke() }
+                ),
+                trailingIcon = if (showDoneAction) {
+                    {
+                        IconButton(onClick = { onDone?.invoke() }) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = stringResource(R.string.status_completed),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                } else null,
+                shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    unfocusedContainerColor = Color.Transparent,
+                    focusedContainerColor = Color.Transparent
+                )
+            )
+            if (!isEditable && onStartEditing != null) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(onClick = onStartEditing)
+                )
+            }
+        }
     }
 }
 
@@ -163,6 +253,7 @@ class ThemeEditorActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3ExpressiveApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        registerSettingsChildTransitions()
         enableMaxRefreshRate()
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
@@ -185,9 +276,14 @@ class ThemeEditorActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun finish() {
+        super.finish()
+        applyPendingCloseSlideTransition()
+    }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ThemeEditorScreen(
     initialThemeId: String?,
@@ -195,14 +291,184 @@ fun ThemeEditorScreen(
     onSave: () -> Unit
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val listState = rememberLazyListState()
+    val nameFocusRequester = remember { FocusRequester() }
+
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val imeTargetBottomPx = WindowInsets.imeAnimationTarget.getBottom(density)
+    val navBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat()
+    val statusTopPx = WindowInsets.statusBars.getTop(density).toFloat()
+    val isImeVisible = imeBottomPx > 0
+    val imeDetectionThresholdPx = with(density) { 80.dp.toPx() }
 
     var currentTheme by remember {
         mutableStateOf(KeyboardTheme().copy(
             id = "custom_" + UUID.randomUUID().toString(),
             name = ""
         ))
+    }
+
+    var isEditingName by remember { mutableStateOf(false) }
+    var showOverlay by remember { mutableStateOf(false) }
+    var wasImeTargetActive by remember { mutableStateOf(false) }
+    var wasImeVisibleWhileEditingName by remember { mutableStateOf(false) }
+    var imeWaitTimedOut by remember { mutableStateOf(false) }
+    var nameTextFieldValue by remember { mutableStateOf(TextFieldValue("")) }
+
+    var rootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var rootHeightPx by remember { mutableFloatStateOf(0f) }
+    var inlineTopPx by remember { mutableFloatStateOf(0f) }
+    var inlineHeightPx by remember { mutableFloatStateOf(0f) }
+    var hasInlineLayout by remember { mutableStateOf(false) }
+
+    var startTopPx by remember { mutableFloatStateOf(0f) }
+    var closingFromTopPx by remember { mutableFloatStateOf(0f) }
+    var closingStartProgress by remember { mutableFloatStateOf(1f) }
+    var overlayHeightPx by remember { mutableFloatStateOf(0f) }
+    var openedFromInline by remember { mutableStateOf(true) }
+    val overlayProgress = remember { Animatable(0f) }
+
+    var knownImeBottomPx by remember { mutableFloatStateOf(0f) }
+    val defaultEstimatedImePx = with(density) { 295.dp.toPx() }
+
+    val cardHeight = when {
+        overlayHeightPx > 0f -> overlayHeightPx
+        inlineHeightPx > 0f -> inlineHeightPx
+        else -> with(density) { 92.dp.toPx() }
+    }
+
+    val estimatedImePx = if (knownImeBottomPx > 0f) knownImeBottomPx else defaultEstimatedImePx
+    val rawTargetBottomPx = when {
+        !isEditingName -> maxOf(estimatedImePx, navBottomPx)
+        imeTargetBottomPx.toFloat() > navBottomPx -> maxOf(imeTargetBottomPx.toFloat(), navBottomPx)
+        imeBottomPx.toFloat() > navBottomPx -> maxOf(imeBottomPx.toFloat(), navBottomPx)
+        !imeWaitTimedOut -> maxOf(estimatedImePx, navBottomPx)
+        else -> navBottomPx
+    }
+    val animatedTargetBottomPx by animateFloatAsState(
+        targetValue = rawTargetBottomPx,
+        animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+        label = "themeNameImeBottom"
+    )
+
+    val minTopPx = statusTopPx + with(density) { 12.dp.toPx() }
+    val targetAboveImeTopPx = (rootHeightPx - animatedTargetBottomPx - cardHeight - with(density) { 8.dp.toPx() })
+        .coerceAtLeast(minTopPx)
+
+    val isInlineVisible = hasInlineLayout &&
+        inlineHeightPx > 0f &&
+        inlineTopPx >= -inlineHeightPx * 0.5f &&
+        inlineTopPx <= rootHeightPx
+    val fallbackTopPx = (rootHeightPx - navBottomPx - cardHeight - with(density) { 16.dp.toPx() })
+        .coerceAtLeast(minTopPx)
+    val returnTopPx = if (isInlineVisible) inlineTopPx else fallbackTopPx
+
+    val currentTopPx = if (isEditingName) {
+        lerpFloat(startTopPx, targetAboveImeTopPx, overlayProgress.value)
+    } else {
+        val closeFraction = (overlayProgress.value / closingStartProgress).coerceIn(0f, 1f)
+        lerpFloat(returnTopPx, closingFromTopPx, closeFraction)
+    }
+
+    fun startEditingName() {
+        if (isEditingName) return
+        nameTextFieldValue = TextFieldValue(
+            text = currentTheme.name,
+            selection = TextRange(currentTheme.name.length)
+        )
+        startTopPx = when {
+            showOverlay -> currentTopPx
+            isInlineVisible -> inlineTopPx
+            else -> fallbackTopPx
+        }
+        openedFromInline = showOverlay || isInlineVisible
+        wasImeTargetActive = false
+        wasImeVisibleWhileEditingName = false
+        imeWaitTimedOut = false
+        showOverlay = true
+        isEditingName = true
+    }
+
+    fun finishEditingName() {
+        if (!isEditingName) return
+        closingFromTopPx = currentTopPx
+        closingStartProgress = overlayProgress.value.coerceAtLeast(0.01f)
+        isEditingName = false
+        focusManager.clearFocus()
+        keyboardController?.hide()
+    }
+
+    BackHandler(enabled = isEditingName) {
+        finishEditingName()
+    }
+
+    LaunchedEffect(isEditingName) {
+        if (isEditingName) {
+            overlayProgress.snapTo(0f)
+            overlayProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
+            )
+        } else if (showOverlay) {
+            overlayProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
+            )
+            showOverlay = false
+        }
+    }
+
+    LaunchedEffect(isEditingName) {
+        if (isEditingName) {
+            imeWaitTimedOut = false
+            delay(320.milliseconds)
+            imeWaitTimedOut = true
+        } else {
+            imeWaitTimedOut = false
+        }
+    }
+
+    LaunchedEffect(isEditingName, imeTargetBottomPx, imeBottomPx) {
+        if (isEditingName) {
+            val measuredTarget = imeTargetBottomPx.toFloat()
+            if (measuredTarget > navBottomPx + imeDetectionThresholdPx) {
+                knownImeBottomPx = measuredTarget
+            } else if (imeBottomPx.toFloat() > navBottomPx + imeDetectionThresholdPx && measuredTarget > 0f) {
+                delay(180.milliseconds)
+                knownImeBottomPx = imeBottomPx.toFloat()
+            }
+        }
+    }
+
+    LaunchedEffect(isEditingName, imeTargetBottomPx, isImeVisible) {
+        if (!isEditingName) {
+            wasImeTargetActive = false
+            wasImeVisibleWhileEditingName = false
+        } else {
+            val targetAboveThreshold = imeTargetBottomPx.toFloat() > navBottomPx + imeDetectionThresholdPx
+            if (targetAboveThreshold) {
+                wasImeTargetActive = true
+            }
+
+            if (wasImeTargetActive && imeTargetBottomPx == 0) {
+                wasImeTargetActive = false
+                wasImeVisibleWhileEditingName = false
+                finishEditingName()
+            } else {
+                if (isImeVisible && (targetAboveThreshold || (imeBottomPx.toFloat() > navBottomPx + imeDetectionThresholdPx && imeTargetBottomPx > 0))) {
+                    wasImeVisibleWhileEditingName = true
+                } else if (wasImeVisibleWhileEditingName && !isImeVisible) {
+                    wasImeVisibleWhileEditingName = false
+                    wasImeTargetActive = false
+                    finishEditingName()
+                }
+            }
+        }
     }
 
     LaunchedEffect(initialThemeId) {
@@ -254,7 +520,7 @@ fun ThemeEditorScreen(
                 putExtra("image_uri", it.toString())
                 putExtra("current_theme", ThemeUtils.json.encodeToString(currentTheme))
             }
-            cropLauncher.launch(intent)
+            cropLauncher.launch(intent, context.settingsSlideEnterOptions())
         }
     }
 
@@ -263,6 +529,22 @@ fun ThemeEditorScreen(
 
     val fabInteraction = remember { MutableInteractionSource() }
     val fabShape = RoundedCornerShape(28.dp)
+
+    val scrimAlpha by animateFloatAsState(
+        targetValue = if (isEditingName) 0.28f else 0f,
+        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+        label = "themeNameScrimAlpha"
+    )
+    val fabProgress by animateFloatAsState(
+        targetValue = if (isEditingName) 0f else 1f,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "saveFabProgress"
+    )
+    val overlayShadow by animateDpAsState(
+        targetValue = if (isEditingName) 10.dp else 0.dp,
+        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+        label = "themeNameOverlayShadow"
+    )
 
     // Máscara de degradado superior (Efecto cristal)
     val surfaceColor = MaterialTheme.colorScheme.surface
@@ -290,8 +572,18 @@ fun ThemeEditorScreen(
     val backdrop = rememberLayerBackdrop()
 
     CompositionLocalProvider(LocalAppBackdrop provides backdrop) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { coords ->
+                rootCoords = coords
+                rootHeightPx = coords.size.height.toFloat()
+            }
+    ) {
     Scaffold(
-        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        modifier = Modifier
+            .fillMaxSize()
+            .nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             Box(
@@ -327,24 +619,6 @@ fun ThemeEditorScreen(
                     scrollBehavior = scrollBehavior
                 )
             }
-        },
-        floatingActionButton = {
-            LiquidGlassExtendedFloatingActionButton(
-                onClick = {
-                    if (currentTheme.name.isBlank()) {
-                        Toast.makeText(context, R.string.toast_enter_theme_name, Toast.LENGTH_SHORT).show()
-                    } else {
-                        scope.launch {
-                            ThemeUtils.saveCustomTheme(context, currentTheme)
-                            onSave()
-                        }
-                    }
-                },
-                icon = { Icon(Icons.Default.Save, contentDescription = null) },
-                text = { Text(stringResource(R.string.save_theme), fontWeight = FontWeight.Bold) },
-                shape = fabShape,
-                interactionSource = fabInteraction
-            )
         }
     ) { padding ->
         Box(
@@ -354,6 +628,7 @@ fun ThemeEditorScreen(
                 .background(MaterialTheme.colorScheme.background)
         ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(top = padding.calculateTopPadding()),
@@ -362,7 +637,7 @@ fun ThemeEditorScreen(
             )
         ) {
             // Live Preview (Hero Section)
-            stickyHeader {
+            stickyHeader(key = "live_preview") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -413,20 +688,25 @@ fun ThemeEditorScreen(
             // Section 1: Information
             item { CategoryHeader(stringResource(R.string.theme_editor_info), Icons.Default.Edit) }
             item {
-                SettingsCardContainer {
-                    Box(modifier = Modifier.padding(16.dp)) {
-                        OutlinedTextField(
-                            value = currentTheme.name,
-                            onValueChange = { currentTheme = currentTheme.copy(name = it) },
-                            label = { Text(stringResource(R.string.theme_name_label)) },
-                            placeholder = { Text(stringResource(R.string.theme_name_placeholder)) },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            shape = RoundedCornerShape(16.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                unfocusedContainerColor = Color.Transparent,
-                                focusedContainerColor = Color.Transparent
-                            )
+                Box(modifier = Modifier.padding(bottom = 8.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .onGloballyPositioned { coords ->
+                                val root = rootCoords
+                                if (root != null && root.isAttached && coords.isAttached) {
+                                    inlineTopPx = root.localPositionOf(coords, Offset.Zero).y
+                                    inlineHeightPx = coords.size.height.toFloat()
+                                    hasInlineLayout = true
+                                }
+                            }
+                            .alpha(if (showOverlay) 0f else 1f)
+                    ) {
+                        ThemeNameCard(
+                            value = TextFieldValue(currentTheme.name),
+                            onValueChange = {},
+                            isEditable = false,
+                            showDoneAction = false,
+                            onStartEditing = { startEditingName() }
                         )
                     }
                 }
@@ -610,6 +890,106 @@ fun ThemeEditorScreen(
             }
         }
         }
+    }
+
+    if (showOverlay || scrimAlpha > 0.01f) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = scrimAlpha))
+                .then(
+                    if (isEditingName) {
+                        Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            finishEditingName()
+                        }
+                    } else {
+                        Modifier
+                    }
+                )
+        )
+    }
+
+    if (showOverlay) {
+        LaunchedEffect(isEditingName) {
+            if (isEditingName) {
+                try {
+                    nameFocusRequester.requestFocus()
+                } catch (_: Exception) {}
+                keyboardController?.show()
+            }
+        }
+
+        val closeAlpha = if (isEditingName || isInlineVisible || openedFromInline) {
+            1f
+        } else {
+            (overlayProgress.value / closingStartProgress).coerceIn(0f, 1f)
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .offset { IntOffset(0, currentTopPx.roundToInt()) }
+                .onGloballyPositioned { coords ->
+                    overlayHeightPx = coords.size.height.toFloat()
+                }
+                .graphicsLayer {
+                    alpha = closeAlpha
+                }
+        ) {
+            ThemeNameCard(
+                value = nameTextFieldValue,
+                onValueChange = { newValue ->
+                    nameTextFieldValue = newValue
+                    currentTheme = currentTheme.copy(name = newValue.text)
+                },
+                isEditable = isEditingName,
+                showDoneAction = isEditingName,
+                shadowElevation = overlayShadow,
+                focusRequester = nameFocusRequester,
+                onStartEditing = { startEditingName() },
+                onDone = { finishEditingName() }
+            )
+        }
+    }
+
+    if (fabProgress > 0.01f) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(16.dp)
+                .graphicsLayer {
+                    alpha = fabProgress
+                    val scale = 0.85f + 0.15f * fabProgress
+                    scaleX = scale
+                    scaleY = scale
+                    translationY = (1f - fabProgress) * with(density) { 28.dp.toPx() }
+                }
+        ) {
+            LiquidGlassExtendedFloatingActionButton(
+                onClick = {
+                    if (!isEditingName) {
+                        if (currentTheme.name.isBlank()) {
+                            Toast.makeText(context, R.string.toast_enter_theme_name, Toast.LENGTH_SHORT).show()
+                            startEditingName()
+                        } else {
+                            scope.launch {
+                                ThemeUtils.saveCustomTheme(context, currentTheme)
+                                onSave()
+                            }
+                        }
+                    }
+                },
+                icon = { Icon(Icons.Default.Save, contentDescription = null) },
+                text = { Text(stringResource(R.string.save_theme), fontWeight = FontWeight.Bold) },
+                shape = fabShape,
+                interactionSource = fabInteraction
+            )
+        }
+    }
     }
     }
 

@@ -68,7 +68,7 @@ import androidx.compose.ui.graphics.isSpecified
 import com.example.mantiskeyboard.ui.component.GlassEffectConfig
 import com.example.mantiskeyboard.ui.component.LiquidGlassSurfaceBox
 import com.example.mantiskeyboard.ui.component.LocalGlassEffectConfig
-import com.example.mantiskeyboard.ui.component.glassContentColorFor
+import com.example.mantiskeyboard.ui.component.rememberAdaptiveGlassContentColor
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
 import kotlinx.coroutines.launch
 
@@ -111,6 +111,27 @@ fun keyboardGlassBehindColor(theme: KeyboardTheme): Color {
     } else {
         bg
     }
+}
+
+@Composable
+fun rememberKeyboardPanelIconColor(
+    theme: KeyboardTheme,
+    glassConfig: GlassEffectConfig = LocalGlassEffectConfig.current,
+): Color {
+    val isGlassTheme = theme.id == "glass"
+    val isDark = Color(theme.keyTextColor).luminance() > 0.5f
+    val preferredIconTint = if (isGlassTheme) {
+        if (isDark) Color.White else Color(0xFF1C1C1E)
+    } else {
+        Color(theme.keyboardIconTint)
+    }
+    val behindColor = remember(theme) { keyboardGlassBehindColor(theme) }
+    return rememberAdaptiveGlassContentColor(
+        preferredContentColor = preferredIconTint,
+        tintColor = glassConfig.surfaceTintColor,
+        config = glassConfig,
+        behindColor = behindColor,
+    )
 }
 
 /**
@@ -308,15 +329,7 @@ private fun ActiveSearchBarRow(
     val textColor = Color(theme.keyTextColor)
     val isGlassTheme = theme.id == "glass"
     val isDark = textColor.luminance() > 0.5f
-    val iconColor = if (isGlassTheme) {
-        if (isDark) Color.White else Color(0xFF1C1C1E)
-    } else {
-        glassContentColorFor(
-            behind = Color(theme.backgroundColor),
-            tint = glassConfig.surfaceTintColor,
-            opacity = glassConfig.surfaceOpacity
-        )
-    }
+    val iconColor = rememberKeyboardPanelIconColor(theme = theme, glassConfig = glassConfig)
     val accentColor = remember(theme, iconColor) {
         val shift = theme.keyShiftActiveColor
         if (shift != null && shift != theme.keyboardIconTint) {
@@ -537,17 +550,7 @@ fun PanelHeader(
 ) {
     val context = LocalContext.current
     val textColor = Color(theme.keyTextColor)
-    val isGlassTheme = theme.id == "glass"
-    val isDark = Color(theme.keyTextColor).luminance() > 0.5f
-    val iconColor = if (isGlassTheme) {
-        if (isDark) Color.White else Color(0xFF1C1C1E)
-    } else {
-        glassContentColorFor(
-            behind = Color(theme.backgroundColor),
-            tint = glassConfig.surfaceTintColor,
-            opacity = glassConfig.surfaceOpacity
-        )
-    }
+    val iconColor = rememberKeyboardPanelIconColor(theme = theme, glassConfig = glassConfig)
 
     Row(
         modifier = modifier
@@ -596,17 +599,7 @@ fun ClipboardEditBar(
 ) {
     val context = LocalContext.current
     val textColor = Color(theme.keyTextColor)
-    val isGlassTheme = theme.id == "glass"
-    val isDark = textColor.luminance() > 0.5f
-    val iconColor = if (isGlassTheme) {
-        if (isDark) Color.White else Color(0xFF1C1C1E)
-    } else {
-        glassContentColorFor(
-            behind = Color(theme.backgroundColor),
-            tint = glassConfig.surfaceTintColor,
-            opacity = glassConfig.surfaceOpacity
-        )
-    }
+    val iconColor = rememberKeyboardPanelIconColor(theme = theme, glassConfig = glassConfig)
 
     Row(
         modifier = modifier

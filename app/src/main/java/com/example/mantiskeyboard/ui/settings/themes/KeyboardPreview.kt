@@ -5,6 +5,8 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import android.view.ViewGroup
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -34,10 +36,20 @@ fun KeyboardPreview(
 ) {
     val context = LocalContext.current
     val prefs by ThemeUtils.getDataStore(context).data.collectAsState(initial = emptyPreferences())
-    val layoutType = prefs[ThemeUtils.KEYBOARD_LAYOUT_TYPE] ?: "default"
+    val layoutType = ThemeUtils.getLayoutType(prefs)
     val numberRowMode = ThemeUtils.getNumberRowMode(prefs)
     val showNumberRow = (numberRowMode == ThemeUtils.NUMBER_ROW_ALWAYS)
     val bottomOffset = prefs[ThemeUtils.KEYBOARD_BOTTOM_OFFSET] ?: 0
+    val animatedBgColor by animateColorAsState(
+        targetValue = androidx.compose.ui.graphics.Color(theme.backgroundColor),
+        animationSpec = tween(180),
+        label = "keyboard_preview_bg"
+    )
+    val animatedTextColor by animateColorAsState(
+        targetValue = androidx.compose.ui.graphics.Color(theme.keyTextColor).copy(alpha = 0.6f),
+        animationSpec = tween(180),
+        label = "keyboard_preview_label"
+    )
 
     var backgroundImage by remember(theme.backgroundImageUri) { mutableStateOf<Bitmap?>(null) }
     var backgroundBlurImage by remember(theme.backgroundImageUri, theme.backgroundBlur) { mutableStateOf<Bitmap?>(null) }
@@ -64,7 +76,7 @@ fun KeyboardPreview(
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-            .background(androidx.compose.ui.graphics.Color(theme.backgroundColor))
+            .background(animatedBgColor)
     ) {
         // Continuous Background Image Layer (GBoard style)
         val img = backgroundBlurImage ?: backgroundImage
@@ -92,9 +104,9 @@ fun KeyboardPreview(
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Mantis", color = androidx.compose.ui.graphics.Color(theme.keyTextColor).copy(alpha = 0.6f))
-                    Text("Keyboard", color = androidx.compose.ui.graphics.Color(theme.keyTextColor).copy(alpha = 0.6f))
-                    Text("Preview", color = androidx.compose.ui.graphics.Color(theme.keyTextColor).copy(alpha = 0.6f))
+                    Text("Mantis", color = animatedTextColor)
+                    Text("Keyboard", color = animatedTextColor)
+                    Text("Preview", color = animatedTextColor)
                 }
             }
 
@@ -121,7 +133,7 @@ fun KeyboardPreview(
                     }
                 },
                 update = { view ->
-                    if (view.keyboardTheme != theme) {
+                    if (view.keyboardTheme?.copy(name = theme.name) != theme) {
                         view.keyboardTheme = theme
                         view.drawBackground = false
                     }

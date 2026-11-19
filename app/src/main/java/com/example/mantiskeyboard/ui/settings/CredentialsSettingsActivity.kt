@@ -13,6 +13,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -73,6 +74,7 @@ class CredentialsSettingsActivity : FragmentActivity() {
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        registerSettingsChildTransitions()
         enableMaxRefreshRate()
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
@@ -402,16 +404,25 @@ class CredentialsSettingsActivity : FragmentActivity() {
                                         }
                                     } else {
                                         items(filteredList, key = { it.id }) { item ->
-                                            CredentialCard(
-                                                item = item,
-                                                onEdit = { editingCredential = item },
-                                                onDelete = {
-                                                    lifecycleScope.launch {
-                                                        CredentialsManager.deleteCredential(this@CredentialsSettingsActivity, item.id)
-                                                        loadCredentials()
+                                            Box(
+                                                modifier = Modifier.animateItem(
+                                                    placementSpec = spring(
+                                                        dampingRatio = 0.80f,
+                                                        stiffness = 500f
+                                                    )
+                                                )
+                                            ) {
+                                                CredentialCard(
+                                                    item = item,
+                                                    onEdit = { editingCredential = item },
+                                                    onDelete = {
+                                                        lifecycleScope.launch {
+                                                            CredentialsManager.deleteCredential(this@CredentialsSettingsActivity, item.id)
+                                                            loadCredentials()
+                                                        }
                                                     }
-                                                }
-                                            )
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -496,6 +507,11 @@ class CredentialsSettingsActivity : FragmentActivity() {
             credentialsState.value = list
             isLoadingState.value = false
         }
+    }
+
+    override fun finish() {
+        super.finish()
+        applyPendingCloseSlideTransition()
     }
 }
 

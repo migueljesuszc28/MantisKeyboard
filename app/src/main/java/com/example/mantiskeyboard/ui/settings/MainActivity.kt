@@ -11,6 +11,16 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -24,6 +34,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -40,10 +51,16 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
 import com.convx.music.ui.component.backdrop.backdrops.rememberCanvasBackdrop
 import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.repository.ThemeUtils.enableMaxRefreshRate
 import com.example.mantiskeyboard.ui.component.LiquidGlassButton
+import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
+import com.example.mantiskeyboard.ui.component.backdrop.backdrops.rememberLayerBackdrop
+import com.example.mantiskeyboard.ui.component.liquidGlass
+import com.example.mantiskeyboard.ui.component.rememberAdaptiveGlassContentColor
+import com.example.mantiskeyboard.ui.component.rememberAppButtonGlassConfig
 import com.example.mantiskeyboard.ui.theme.MantisKeyboardTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -70,7 +87,7 @@ class MainActivity : ComponentActivity() {
                         imm.showInputMethodPicker()
                     },
                     onSettingsClick = {
-                        startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
+                        startActivityWithSlide(Intent(this@MainActivity, SettingsActivity::class.java))
                     }
                 )
             }
@@ -158,9 +175,24 @@ fun MainScreen(
     }
 
     var textState by remember { mutableStateOf("") }
+    val backdrop = rememberLayerBackdrop()
+    val testBoxShape = remember { RoundedCornerShape(28.dp) }
+    val testBoxTintColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    val testBoxGlassConfig = rememberAppButtonGlassConfig(tintColor = testBoxTintColor)
+    val testBoxTitleColor = rememberAdaptiveGlassContentColor(
+        preferredContentColor = MaterialTheme.colorScheme.onSurface,
+        tintColor = testBoxTintColor,
+        config = testBoxGlassConfig
+    )
+    val testBoxAccentColor = rememberAdaptiveGlassContentColor(
+        preferredContentColor = MaterialTheme.colorScheme.primary,
+        tintColor = testBoxTintColor,
+        config = testBoxGlassConfig
+    )
 
+    CompositionLocalProvider(LocalAppBackdrop provides backdrop) {
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = Color.Transparent,
         bottomBar = {
             Box(
                 modifier = Modifier
@@ -169,12 +201,24 @@ fun MainScreen(
                     .imePadding()
                     .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(28.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    tonalElevation = 4.dp,
-                    shadowElevation = 6.dp
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (testBoxGlassConfig.globalEnabled) {
+                                Modifier.liquidGlass(
+                                    config = testBoxGlassConfig,
+                                    shape = testBoxShape,
+                                    highlightAlpha = 0.35f,
+                                    outerShadow = true,
+                                    backdrop = backdrop
+                                )
+                            } else {
+                                Modifier
+                                    .clip(testBoxShape)
+                                    .background(testBoxTintColor)
+                            }
+                        )
                 ) {
                     Column(
                         modifier = Modifier
@@ -188,7 +232,7 @@ fun MainScreen(
                             Icon(
                                 imageVector = Icons.Default.Keyboard,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = testBoxAccentColor,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
@@ -196,7 +240,7 @@ fun MainScreen(
                                 text = stringResource(R.string.test_keyboard_title),
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = testBoxTitleColor
                             )
                         }
 
@@ -218,12 +262,16 @@ fun MainScreen(
                                 Icon(
                                     imageVector = Icons.Default.Edit,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = testBoxAccentColor,
                                     modifier = Modifier.size(20.dp)
                                 )
                             },
                             trailingIcon = {
-                                if (textState.isNotEmpty()) {
+                                AnimatedVisibility(
+                                    visible = textState.isNotEmpty(),
+                                    enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.75f, animationSpec = tween(140)),
+                                    exit = fadeOut(tween(110)) + scaleOut(targetScale = 0.75f, animationSpec = tween(110))
+                                ) {
                                     IconButton(onClick = { textState = "" }) {
                                         Icon(
                                             imageVector = Icons.Default.Clear,
@@ -236,8 +284,8 @@ fun MainScreen(
                             colors = OutlinedTextFieldDefaults.colors(
                                 unfocusedBorderColor = Color.Transparent,
                                 focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                unfocusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
-                                focusedContainerColor = MaterialTheme.colorScheme.surface
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.28f),
+                                focusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.42f)
                             )
                         )
                     }
@@ -248,90 +296,129 @@ fun MainScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
+                .layerBackdrop(backdrop)
+                .background(MaterialTheme.colorScheme.background)
         ) {
+            var cardsVisible by remember { mutableStateOf(isPreview) }
+            LaunchedEffect(Unit) {
+                cardsVisible = true
+            }
+
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 16.dp,
-                    bottom = 16.dp
+                    bottom = innerPadding.calculateBottomPadding() + 16.dp
                 )
             ) {
                 // --- HEROCARD / CABECERA EXPRESIVA DE BIENVENIDA ---
                 item {
-                    SettingsCardContainer {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                modifier = Modifier.size(72.dp)
+                    AnimatedVisibility(
+                        visible = cardsVisible,
+                        enter = fadeIn(tween(260)) + slideInVertically(
+                            initialOffsetY = { 24 },
+                            animationSpec = tween(260)
+                        )
+                    ) {
+                        SettingsCardContainer {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        painter = painterResource(id = R.mipmap.ic_launcher_monochrome),
-                                        contentDescription = "Mantis Keyboard Logo",
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.size(80.dp)
-                                    )
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.height(14.dp))
-
-                            Text(
-                                text = "Mantis Keyboard",
-                                style = MaterialTheme.typography.headlineMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                textAlign = TextAlign.Center
-                            )
-
-                            Spacer(modifier = Modifier.height(4.dp))
-
-                            Text(
-                                text = stringResource(R.string.main_subtitle),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center
-                            )
-
-                            Spacer(modifier = Modifier.height(14.dp))
-
-                            // Badge con estado dinámico
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isImeEnabled && isImeSelected) {
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f)
-                                } else {
-                                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f)
-                                }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    modifier = Modifier.size(72.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = if (isImeEnabled && isImeSelected) Icons.Default.CheckCircle else Icons.Default.Warning,
-                                        contentDescription = null,
-                                        tint = if (isImeEnabled && isImeSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = if (isImeEnabled && isImeSelected) {
-                                            stringResource(R.string.ime_status_ready)
-                                        } else {
-                                            stringResource(R.string.ime_status_setup_required)
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            painter = painterResource(id = R.drawable.ic_launcher_monochrome),
+                                            contentDescription = "Mantis Keyboard Logo",
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(80.dp)
+                                        )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(14.dp))
+
+                                Text(
+                                    text = "Mantis Keyboard",
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    textAlign = TextAlign.Center
+                                )
+
+                                Spacer(modifier = Modifier.height(4.dp))
+
+                                Text(
+                                    text = stringResource(R.string.main_subtitle),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+
+                                Spacer(modifier = Modifier.height(14.dp))
+
+                                // Badge con estado dinámico
+                                val isImeReady = isImeEnabled && isImeSelected
+                                val badgeContainerColor by animateColorAsState(
+                                    targetValue = if (isImeReady) {
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f)
+                                    } else {
+                                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f)
+                                    },
+                                    animationSpec = tween(240),
+                                    label = "ime_badge_bg"
+                                )
+                                val badgeContentColor by animateColorAsState(
+                                    targetValue = if (isImeReady) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    },
+                                    animationSpec = tween(240),
+                                    label = "ime_badge_content"
+                                )
+
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = badgeContainerColor
+                                ) {
+                                    AnimatedContent(
+                                        targetState = isImeReady,
+                                        transitionSpec = {
+                                            (fadeIn(tween(180)) + scaleIn(initialScale = 0.94f, animationSpec = tween(180)))
+                                                .togetherWith(fadeOut(tween(120)) + scaleOut(targetScale = 0.94f, animationSpec = tween(120)))
                                         },
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isImeEnabled && isImeSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer
-                                    )
+                                        label = "ime_status_badge"
+                                    ) { ready ->
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = if (ready) Icons.Default.CheckCircle else Icons.Default.Warning,
+                                                contentDescription = null,
+                                                tint = badgeContentColor,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = if (ready) {
+                                                    stringResource(R.string.ime_status_ready)
+                                                } else {
+                                                    stringResource(R.string.ime_status_setup_required)
+                                                },
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = badgeContentColor
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -339,50 +426,68 @@ fun MainScreen(
                 }
 
                 // --- CONFIGURACIÓN RÁPIDA ---
-                item { CategoryHeader(stringResource(R.string.quick_setup_title), Icons.Default.Tune) }
                 item {
-                    SettingsCardContainer {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            SetupStepButton(
-                                stepNumber = "1",
-                                text = stringResource(R.string.step_enable_title),
-                                subtitle = if (isImeEnabled) {
-                                    stringResource(R.string.step_enable_done)
-                                } else {
-                                    stringResource(R.string.step_enable_pending)
-                                },
-                                icon = Icons.Default.Settings,
-                                isCompleted = isImeEnabled,
-                                isTonal = true,
-                                onClick = onEnableClick
-                            )
+                    AnimatedVisibility(
+                        visible = cardsVisible,
+                        enter = fadeIn(tween(260, delayMillis = 55)) + slideInVertically(
+                            initialOffsetY = { 24 },
+                            animationSpec = tween(260, delayMillis = 55)
+                        )
+                    ) {
+                        CategoryHeader(stringResource(R.string.quick_setup_title), Icons.Default.Tune)
+                    }
+                }
+                item {
+                    AnimatedVisibility(
+                        visible = cardsVisible,
+                        enter = fadeIn(tween(280, delayMillis = 85)) + slideInVertically(
+                            initialOffsetY = { 28 },
+                            animationSpec = tween(280, delayMillis = 85)
+                        )
+                    ) {
+                        SettingsCardContainer {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                SetupStepButton(
+                                    stepNumber = "1",
+                                    text = stringResource(R.string.step_enable_title),
+                                    subtitle = if (isImeEnabled) {
+                                        stringResource(R.string.step_enable_done)
+                                    } else {
+                                        stringResource(R.string.step_enable_pending)
+                                    },
+                                    icon = Icons.Default.Settings,
+                                    isCompleted = isImeEnabled,
+                                    isTonal = true,
+                                    onClick = onEnableClick
+                                )
 
-                            SetupStepButton(
-                                stepNumber = "2",
-                                text = stringResource(R.string.step_select_title),
-                                subtitle = if (isImeSelected) {
-                                    stringResource(R.string.step_select_done)
-                                } else {
-                                    stringResource(R.string.step_select_pending)
-                                },
-                                icon = Icons.Default.Keyboard,
-                                isCompleted = isImeSelected,
-                                isTonal = true,
-                                onClick = onSelectClick
-                            )
+                                SetupStepButton(
+                                    stepNumber = "2",
+                                    text = stringResource(R.string.step_select_title),
+                                    subtitle = if (isImeSelected) {
+                                        stringResource(R.string.step_select_done)
+                                    } else {
+                                        stringResource(R.string.step_select_pending)
+                                    },
+                                    icon = Icons.Default.Keyboard,
+                                    isCompleted = isImeSelected,
+                                    isTonal = true,
+                                    onClick = onSelectClick
+                                )
 
-                            SetupStepButton(
-                                stepNumber = "3",
-                                text = stringResource(R.string.step_customize_title),
-                                subtitle = stringResource(R.string.step_customize_subtitle),
-                                icon = Icons.Outlined.Palette,
-                                isCompleted = false,
-                                isTonal = false,
-                                onClick = onSettingsClick
-                            )
+                                SetupStepButton(
+                                    stepNumber = "3",
+                                    text = stringResource(R.string.step_customize_title),
+                                    subtitle = stringResource(R.string.step_customize_subtitle),
+                                    icon = Icons.Outlined.Palette,
+                                    isCompleted = false,
+                                    isTonal = false,
+                                    onClick = onSettingsClick
+                                )
+                            }
                         }
                     }
                 }
@@ -396,6 +501,7 @@ fun MainScreen(
                     .background(brush = topBarMaskBrush)
             )
         }
+    }
     }
 }
 
@@ -444,29 +550,44 @@ fun StepButtonContent(
     icon: ImageVector,
     isCompleted: Boolean
 ) {
+    val stepCircleColor by animateColorAsState(
+        targetValue = if (isCompleted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface.copy(alpha = 0.3f),
+        animationSpec = tween(220),
+        label = "step_circle_bg"
+    )
+
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth()
     ) {
         Surface(
             shape = CircleShape,
-            color = if (isCompleted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface.copy(alpha = 0.3f),
+            color = stepCircleColor,
             modifier = Modifier.size(32.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
-                if (isCompleted) {
-                    Icon(
-                        imageVector = Icons.Default.Check,
-                        contentDescription = stringResource(R.string.status_completed),
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                } else {
-                    Text(
-                        text = stepNumber,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold
-                    )
+                AnimatedContent(
+                    targetState = isCompleted,
+                    transitionSpec = {
+                        (fadeIn(tween(180)) + scaleIn(initialScale = 0.65f, animationSpec = tween(180)))
+                            .togetherWith(fadeOut(tween(120)) + scaleOut(targetScale = 0.65f, animationSpec = tween(120)))
+                    },
+                    label = "step_check_icon"
+                ) { completed ->
+                    if (completed) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = stringResource(R.string.status_completed),
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    } else {
+                        Text(
+                            text = stepNumber,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }

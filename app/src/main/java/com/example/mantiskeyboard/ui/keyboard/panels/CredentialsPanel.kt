@@ -1,6 +1,14 @@
 package com.example.mantiskeyboard.ui.keyboard.panels
 
 import android.content.Intent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -42,7 +50,6 @@ import com.example.mantiskeyboard.ui.component.LiquidGlassSurfaceBox
 import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
 import com.example.mantiskeyboard.ui.component.LocalGlassEffectConfig
 import com.example.mantiskeyboard.ui.component.rememberAdaptiveGlassContentColor
-import com.example.mantiskeyboard.ui.component.rememberSavedGlassEffectConfig
 import com.example.mantiskeyboard.ui.keyboard.components.CredentialsSearchBar
 import com.example.mantiskeyboard.ui.keyboard.components.PanelHeader
 import com.example.mantiskeyboard.ui.keyboard.components.keyboardGlassBehindColor
@@ -83,10 +90,10 @@ fun CredentialsPanel(
     val parentBackdrop = LocalAppBackdrop.current
     val scrollBackdrop = rememberLayerBackdrop()
     val combinedBackdrop = rememberCombinedBackdrop(parentBackdrop, scrollBackdrop)
-    val savedGlassConfig = rememberSavedGlassEffectConfig()
+    val baseGlassConfig = LocalGlassEffectConfig.current
     val isGlassTheme = theme.id == "glass"
     val isDark = Color(theme.keyTextColor).luminance() > 0.5f
-    val glassConfig = remember(theme, savedGlassConfig) {
+    val glassConfig = remember(theme, baseGlassConfig) {
         val glassTint = if (theme.id == "m3_dynamic") {
             Color(theme.backgroundColor)
         } else if (isGlassTheme) {
@@ -97,9 +104,9 @@ fun CredentialsPanel(
         val targetOpacity = if (isGlassTheme) {
             if (isDark) 0.28f else 0.40f
         } else {
-            savedGlassConfig.surfaceOpacity
+            baseGlassConfig.surfaceOpacity
         }
-        savedGlassConfig.copy(
+        baseGlassConfig.copy(
             surfaceTintColor = glassTint,
             surfaceOpacity = targetOpacity,
             textColor = Color(theme.keyboardIconTint)
@@ -160,144 +167,169 @@ fun CredentialsPanel(
                     .fillMaxSize()
                     .layerBackdrop(scrollBackdrop)
             ) {
-                if (isLocked) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(top = 44.dp, bottom = (bottomOffset + navBarBottomDp + 8).dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp)
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = Color(theme.keyTextColor).copy(alpha = 0.12f),
-                                modifier = Modifier.size(42.dp)
+                val credentialsUiState = when {
+                    isLocked -> CredentialsPanelState.LOCKED
+                    filteredCredentials.isEmpty() -> CredentialsPanelState.EMPTY
+                    else -> CredentialsPanelState.LIST
+                }
+                AnimatedContent(
+                    targetState = credentialsUiState,
+                    transitionSpec = {
+                        (fadeIn(tween(180, easing = FastOutSlowInEasing)) +
+                            scaleIn(initialScale = 0.96f, animationSpec = tween(180, easing = FastOutSlowInEasing)))
+                            .togetherWith(fadeOut(tween(120)))
+                    },
+                    label = "credentials_panel_state"
+                ) { panelState ->
+                    when (panelState) {
+                        CredentialsPanelState.LOCKED -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(top = 44.dp, bottom = (bottomOffset + navBarBottomDp + 8).dp),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        Icons.Default.Lock,
-                                        contentDescription = null,
-                                        tint = Color(theme.keyTextColor),
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                text = context.getKeyboardString(R.string.credentials_locked_title, currentLocale),
-                                color = Color(theme.keyTextColor),
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = context.getKeyboardString(R.string.credentials_locked_subtitle, currentLocale),
-                                color = Color(theme.keyTextColor).copy(alpha = 0.7f),
-                                fontSize = 12.sp,
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            val unlockTint = if (isGlassTheme) glassConfig.surfaceTintColor else Color(theme.keyBackgroundColor)
-                            val unlockConfig = remember(glassConfig, unlockTint) {
-                                glassConfig.copy(surfaceTintColor = unlockTint)
-                            }
-                            val unlockContentColor = rememberAdaptiveGlassContentColor(
-                                preferredContentColor = Color(theme.keyTextColor),
-                                tintColor = unlockTint,
-                                config = unlockConfig,
-                                behindColor = keyboardGlassBehindColor(theme)
-                            )
-                            LiquidGlassSurfaceBox(
-                                onClick = {
-                                    val intent = Intent(context, com.example.mantiskeyboard.ui.settings.BiometricAuthActivity::class.java).apply {
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    }
-                                    context.startActivity(intent)
-                                },
-                                backdrop = parentBackdrop,
-                                config = unlockConfig,
-                                shape = RoundedCornerShape(12.dp),
-                                highlightAlpha = 0.30f,
-                                pressScaleDp = 1.5.dp,
-                                fallbackColor = Color(theme.keyTextColor).copy(alpha = 0.18f),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp)
                                 ) {
-                                    Icon(
-                                        Icons.Default.Fingerprint,
-                                        contentDescription = null,
-                                        tint = unlockContentColor,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(Modifier.width(6.dp))
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color(theme.keyTextColor).copy(alpha = 0.12f),
+                                        modifier = Modifier.size(42.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                Icons.Default.Lock,
+                                                contentDescription = null,
+                                                tint = Color(theme.keyTextColor),
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(8.dp))
                                     Text(
-                                        context.getKeyboardString(R.string.btn_unlock, currentLocale),
-                                        color = unlockContentColor,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold
+                                        text = context.getKeyboardString(R.string.credentials_locked_title, currentLocale),
+                                        color = Color(theme.keyTextColor),
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = context.getKeyboardString(R.string.credentials_locked_subtitle, currentLocale),
+                                        color = Color(theme.keyTextColor).copy(alpha = 0.7f),
+                                        fontSize = 12.sp,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                    val unlockTint = if (isGlassTheme) glassConfig.surfaceTintColor else Color(theme.keyBackgroundColor)
+                                    val unlockConfig = remember(glassConfig, unlockTint) {
+                                        glassConfig.copy(surfaceTintColor = unlockTint)
+                                    }
+                                    val unlockContentColor = rememberAdaptiveGlassContentColor(
+                                        preferredContentColor = Color(theme.keyTextColor),
+                                        tintColor = unlockTint,
+                                        config = unlockConfig,
+                                        behindColor = keyboardGlassBehindColor(theme)
+                                    )
+                                    LiquidGlassSurfaceBox(
+                                        onClick = {
+                                            val intent = Intent(context, com.example.mantiskeyboard.ui.settings.BiometricAuthActivity::class.java).apply {
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                            context.startActivity(intent)
+                                        },
+                                        backdrop = parentBackdrop,
+                                        config = unlockConfig,
+                                        shape = RoundedCornerShape(12.dp),
+                                        highlightAlpha = 0.30f,
+                                        pressScaleDp = 1.5.dp,
+                                        fallbackColor = Color(theme.keyTextColor).copy(alpha = 0.18f),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Fingerprint,
+                                                contentDescription = null,
+                                                tint = unlockContentColor,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                context.getKeyboardString(R.string.btn_unlock, currentLocale),
+                                                color = unlockContentColor,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        CredentialsPanelState.EMPTY -> {
+                            val emptyBottomPadding = if (effectiveInlineSearch) 8.dp else (70 + bottomOffset + navBarBottomDp).dp
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(top = 52.dp, bottom = emptyBottomPadding),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    if (searchQuery.isNotEmpty()) {
+                                        Icon(
+                                            imageVector = Icons.Default.SearchOff,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(38.dp),
+                                            tint = Color(theme.keyTextColor).copy(alpha = 0.7f)
+                                        )
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                    }
+                                    Text(
+                                        text = if (searchQuery.isNotEmpty()) {
+                                            context.getKeyboardString(R.string.cred_search_empty, currentLocale)
+                                        } else {
+                                            context.getKeyboardString(R.string.cred_empty, currentLocale)
+                                        },
+                                        color = Color(theme.keyTextColor).copy(alpha = 0.7f),
+                                        style = MaterialTheme.typography.bodyMedium
                                     )
                                 }
                             }
                         }
-                    }
-                } else if (filteredCredentials.isEmpty()) {
-                    val emptyBottomPadding = if (effectiveInlineSearch) 8.dp else (70 + bottomOffset + navBarBottomDp).dp
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(top = 52.dp, bottom = emptyBottomPadding),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            if (searchQuery.isNotEmpty()) {
-                                Icon(
-                                    imageVector = Icons.Default.SearchOff,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(38.dp),
-                                    tint = Color(theme.keyTextColor).copy(alpha = 0.7f)
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                            }
-                            Text(
-                                text = if (searchQuery.isNotEmpty()) {
-                                    context.getKeyboardString(R.string.cred_search_empty, currentLocale)
-                                } else {
-                                    context.getKeyboardString(R.string.cred_empty, currentLocale)
-                                },
-                                color = Color(theme.keyTextColor).copy(alpha = 0.7f),
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                        }
-                    }
-                } else {
-                    val bottomPadding = if (effectiveInlineSearch) 8.dp else (70 + bottomOffset + navBarBottomDp).dp
+                        CredentialsPanelState.LIST -> {
+                            val bottomPadding = if (effectiveInlineSearch) 8.dp else (70 + bottomOffset + navBarBottomDp).dp
 
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            start = 12.dp,
-                            end = 12.dp,
-                            top = 52.dp,
-                            bottom = bottomPadding
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(filteredCredentials, key = { it.id }) { item ->
-                            CredentialKeyboardCard(
-                                item = item,
-                                theme = theme,
-                                backdrop = parentBackdrop,
-                                onInsert = onInsertText
-                            )
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(
+                                    start = 12.dp,
+                                    end = 12.dp,
+                                    top = 52.dp,
+                                    bottom = bottomPadding
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                items(filteredCredentials, key = { it.id }) { item ->
+                                    CredentialKeyboardCard(
+                                        item = item,
+                                        theme = theme,
+                                        backdrop = parentBackdrop,
+                                        modifier = Modifier.animateItem(
+                                            placementSpec = spring(
+                                                dampingRatio = 0.80f,
+                                                stiffness = 500f
+                                            )
+                                        ),
+                                        onInsert = onInsertText
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -330,36 +362,48 @@ fun CredentialsPanel(
 
             // Encabezado flotante: PanelHeader al estar bloqueado, CredentialsSearchBar al estar desbloqueado
             if (viewModel != null) {
-                if (isLocked) {
-                    PanelHeader(
-                        title = context.getKeyboardString(R.string.panel_title_credentials, currentLocale),
-                        theme = theme,
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(start = 8.dp, end = 8.dp, top = 4.dp),
-                        glassConfig = glassConfig,
-                        onBack = { viewModel.setCurrentView("keyboard") }
-                    )
-                } else {
-                    CredentialsSearchBar(
-                        viewModel = viewModel,
-                        theme = theme,
-                        query = searchQuery,
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(start = 8.dp, end = 8.dp, top = 4.dp),
-                        glassConfig = glassConfig
-                    )
+                AnimatedContent(
+                    targetState = isLocked,
+                    transitionSpec = {
+                        fadeIn(tween(150)).togetherWith(fadeOut(tween(110)))
+                    },
+                    label = "credentials_header_transition",
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(start = 8.dp, end = 8.dp, top = 4.dp)
+                ) { locked ->
+                    if (locked) {
+                        PanelHeader(
+                            title = context.getKeyboardString(R.string.panel_title_credentials, currentLocale),
+                            theme = theme,
+                            glassConfig = glassConfig,
+                            onBack = { viewModel.setCurrentView("keyboard") }
+                        )
+                    } else {
+                        CredentialsSearchBar(
+                            viewModel = viewModel,
+                            theme = theme,
+                            query = searchQuery,
+                            glassConfig = glassConfig
+                        )
+                    }
                 }
             }
         }
     }
 }
 
+private enum class CredentialsPanelState {
+    LOCKED,
+    EMPTY,
+    LIST
+}
+
 @Composable
 fun CredentialKeyboardCard(
     item: CredentialItem,
     theme: KeyboardTheme,
+    modifier: Modifier = Modifier,
     backdrop: Backdrop = LocalAppBackdrop.current,
     onInsert: (String) -> Unit
 ) {
@@ -411,7 +455,7 @@ fun CredentialKeyboardCard(
     val borderStroke = rememberKeyBorderStroke(theme)
 
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         color = cardBgColor,
         shape = RoundedCornerShape(16.dp),
         border = borderStroke,

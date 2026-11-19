@@ -1,10 +1,13 @@
 package com.example.mantiskeyboard.ui.keyboard.panels
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -85,7 +88,6 @@ import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
 import com.example.mantiskeyboard.ui.component.LocalGlassEffectConfig
 import com.example.mantiskeyboard.ui.component.liquidGlassSurface
 import com.example.mantiskeyboard.ui.component.rememberAdaptiveGlassContentColor
-import com.example.mantiskeyboard.ui.component.rememberSavedGlassEffectConfig
 import com.example.mantiskeyboard.ui.component.backdrop.backdrops.rememberLayerBackdrop
 import com.example.mantiskeyboard.ui.keyboard.components.PanelHeader
 import com.example.mantiskeyboard.ui.keyboard.components.keyboardGlassBehindColor
@@ -131,9 +133,9 @@ fun FunctionsPanel(
 
     val dataStore = remember { ThemeUtils.getDataStore(context) }
     val layoutTypeFlow = remember(viewModel) {
-        viewModel?.layoutType ?: dataStore.data.map { it[ThemeUtils.KEYBOARD_LAYOUT_TYPE] ?: "default" }
+        viewModel?.layoutType ?: dataStore.data.map { ThemeUtils.getLayoutType(it) }
     }
-    val layoutType by layoutTypeFlow.collectAsState("default")
+    val layoutType by layoutTypeFlow.collectAsState(ThemeUtils.DEFAULT_LAYOUT_TYPE)
     val isQwerty = layoutType == "qwerty"
 
     // --- Estado interactivo Drag & Drop ---
@@ -166,8 +168,8 @@ fun FunctionsPanel(
     val combinedBackdrop = rememberCombinedBackdrop(parentBackdrop, scrollBackdrop)
     val isGlassTheme = theme.id == "glass"
     val isDark = Color(theme.keyTextColor).luminance() > 0.5f
-    val savedGlassConfig = rememberSavedGlassEffectConfig()
-    val glassConfig = remember(theme, savedGlassConfig) {
+    val baseGlassConfig = LocalGlassEffectConfig.current
+    val glassConfig = remember(theme, baseGlassConfig) {
         val glassTint = if (theme.id == "m3_dynamic") {
             Color(theme.backgroundColor)
         } else if (isGlassTheme) {
@@ -178,9 +180,9 @@ fun FunctionsPanel(
         val targetOpacity = if (isGlassTheme) {
             if (isDark) 0.28f else 0.40f
         } else {
-            savedGlassConfig.surfaceOpacity
+            baseGlassConfig.surfaceOpacity
         }
-        savedGlassConfig.copy(
+        baseGlassConfig.copy(
             surfaceTintColor = glassTint,
             surfaceOpacity = targetOpacity,
             textColor = Color(theme.keyboardIconTint),
@@ -491,21 +493,54 @@ fun FunctionsPanel(
                 }
             }
 
-            // Vista flotante del botón arrastrado siguiendo el dedo
+            // Vista flotante del botón arrastrado siguiendo el dedo (con fade+scale suave al soltar)
+            var lastDraggedAction by remember { mutableStateOf<QuickActionId?>(null) }
+            var lastGhostCenter by remember { mutableStateOf(Offset.Zero) }
+            val ghostExitAlpha = remember { Animatable(0f) }
+            val ghostExitScale = remember { Animatable(1.12f) }
+
             val activeDragged = draggedAction
             if (activeDragged != null) {
-                val draggedVisuals = activeDragged.resolveVisuals(
+                lastDraggedAction = activeDragged
+                lastGhostCenter = dragPointerInRoot - dragTouchOffsetInItem
+            }
+
+            LaunchedEffect(activeDragged) {
+                if (activeDragged != null) {
+                    ghostExitAlpha.snapTo(1f)
+                    ghostExitScale.snapTo(1.12f)
+                } else if (lastDraggedAction != null) {
+                    coroutineScope {
+                        launch {
+                            ghostExitScale.animateTo(0.86f, tween(110, easing = FastOutSlowInEasing))
+                        }
+                        launch {
+                            ghostExitAlpha.animateTo(0f, tween(95))
+                        }
+                    }
+                    lastDraggedAction = null
+                }
+            }
+
+            val visibleGhostAction = activeDragged ?: if (ghostExitAlpha.value > 0.01f) lastDraggedAction else null
+            if (visibleGhostAction != null) {
+                val draggedVisuals = visibleGhostAction.resolveVisuals(
                     currentLocale = currentLocale,
                     isQwerty = isQwerty,
                     isFloatingMode = isFloatingMode,
                     isSplitMode = isSplitMode
                 )
-                val ghostScale by animateFloatAsState(
+                val activeDragScale by animateFloatAsState(
                     targetValue = if (hoveredBarSlot != null) 0.92f else 1.12f,
                     animationSpec = spring(dampingRatio = 0.72f, stiffness = 550f),
                     label = "drag_ghost_scale"
                 )
-                val targetCenter = dragPointerInRoot - dragTouchOffsetInItem
+                val targetDragScale = if (activeDragged == null) ghostExitScale.value else activeDragScale
+                val targetCenter = if (activeDragged != null) {
+                    dragPointerInRoot - dragTouchOffsetInItem
+                } else {
+                    lastGhostCenter
+                }
 
                 FloatingDraggedQuickAction(
                     icon = draggedVisuals.icon,
@@ -514,8 +549,9 @@ fun FunctionsPanel(
                     modifier = Modifier.graphicsLayer {
                         translationX = targetCenter.x - dragGhostHalfSizePx
                         translationY = targetCenter.y - dragGhostHalfSizePx
-                        scaleX = ghostScale
-                        scaleY = ghostScale
+                        scaleX = targetDragScale
+                        scaleY = targetDragScale
+                        alpha = if (activeDragged != null) 1f else ghostExitAlpha.value
                     }
                 )
             }

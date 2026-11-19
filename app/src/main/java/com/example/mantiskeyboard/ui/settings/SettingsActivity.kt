@@ -85,6 +85,7 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        registerSettingsChildTransitions()
         enableMaxRefreshRate()
 
         // Se mantiene para el primer renderizado antes de que Compose tome el control
@@ -132,6 +133,11 @@ class SettingsActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    override fun finish() {
+        super.finish()
+        applyPendingCloseSlideTransition()
     }
 }
 
@@ -452,17 +458,17 @@ fun SettingsScreen(onBack: () -> Unit) {
 
                     SettingsGap()
 
-                    val layoutValueFlow = remember { dataStore.data.map { it[ThemeUtils.KEYBOARD_LAYOUT_TYPE] ?: "default" } }
+                    val layoutValueFlow = remember { dataStore.data.map { ThemeUtils.getLayoutType(it) } }
                     val layoutValue by layoutValueFlow.collectAsState(initial = null)
                     var showLayoutDialog by remember { mutableStateOf(false) }
 
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.setting_layout_type), fontWeight = FontWeight.SemiBold) },
                         supportingContent = {
-                            Text(when (layoutValue ?: "default") {
-                                "default" -> stringResource(R.string.setting_layout_default)
-                                "qwerty" -> stringResource(R.string.setting_layout_qwerty)
-                                else -> layoutValue ?: "default"
+                            Text(when (layoutValue ?: ThemeUtils.DEFAULT_LAYOUT_TYPE) {
+                                ThemeUtils.LAYOUT_QWERTY -> stringResource(R.string.setting_layout_qwerty)
+                                ThemeUtils.LAYOUT_HEXAGONAL -> stringResource(R.string.setting_layout_default)
+                                else -> layoutValue ?: ThemeUtils.DEFAULT_LAYOUT_TYPE
                             })
                         },
                         leadingContent = { Icon(Icons.Default.Keyboard, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
@@ -474,10 +480,10 @@ fun SettingsScreen(onBack: () -> Unit) {
                         RadioOptionDialog(
                             title = stringResource(R.string.setting_layout_type),
                             options = listOf(
-                                "default" to stringResource(R.string.setting_layout_default),
-                                "qwerty" to stringResource(R.string.setting_layout_qwerty)
+                                ThemeUtils.LAYOUT_QWERTY to stringResource(R.string.setting_layout_qwerty),
+                                ThemeUtils.LAYOUT_HEXAGONAL to stringResource(R.string.setting_layout_default)
                             ),
-                            selected = layoutValue ?: "default",
+                            selected = layoutValue ?: ThemeUtils.DEFAULT_LAYOUT_TYPE,
                             dismissLabel = stringResource(R.string.btn_cancel),
                             onSelect = { value ->
                                 showLayoutDialog = false
@@ -540,7 +546,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                         leadingContent = { Icon(Icons.Default.Book, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         modifier = Modifier.clickable {
-                            context.startActivity(Intent(context, UserDictionaryActivity::class.java))
+                            context.startActivityWithSlide(Intent(context, UserDictionaryActivity::class.java))
                         }
                     )
 
@@ -552,7 +558,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                         leadingContent = { Icon(Icons.Default.Key, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         modifier = Modifier.clickable {
-                            context.startActivity(Intent(context, CredentialsSettingsActivity::class.java))
+                            context.startActivityWithSlide(Intent(context, CredentialsSettingsActivity::class.java))
                         }
                     )
                 }
@@ -610,7 +616,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                         leadingContent = { Icon(Icons.Filled.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         modifier = Modifier.clickable {
-                            context.startActivity(Intent(context, ThemeSettingsActivity::class.java))
+                            context.startActivityWithSlide(Intent(context, ThemeSettingsActivity::class.java))
                         }
                     )
 
@@ -630,7 +636,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                         leadingContent = { Icon(Icons.Default.FontDownload, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         modifier = Modifier.clickable {
-                            context.startActivity(Intent(context, FontSelectorActivity::class.java))
+                            context.startActivityWithSlide(Intent(context, FontSelectorActivity::class.java))
                         }
                     )
 
@@ -642,7 +648,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                         leadingContent = { Icon(Icons.Default.WaterDrop, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         modifier = Modifier.clickable {
-                            context.startActivity(Intent(context, LiquidGlassSettingsActivity::class.java))
+                            context.startActivityWithSlide(Intent(context, LiquidGlassSettingsActivity::class.java))
                         }
                     )
                 }
@@ -658,7 +664,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                         leadingContent = { Icon(Icons.Default.FitScreen, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         modifier = Modifier.clickable {
-                            context.startActivity(Intent(context, DimensionsSettingsActivity::class.java))
+                            context.startActivityWithSlide(Intent(context, DimensionsSettingsActivity::class.java))
                         }
                     )
                 }

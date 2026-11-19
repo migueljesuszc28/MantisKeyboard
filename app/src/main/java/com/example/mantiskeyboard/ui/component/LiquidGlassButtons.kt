@@ -125,6 +125,7 @@ private fun Modifier.appButtonGlassSurface(
 fun buildInteractiveLayerBlock(
     interactiveHighlight: InteractiveHighlight,
     pressScaleDp: Dp,
+    applyTranslation: Boolean = true,
 ): GraphicsLayerScope.() -> Unit = {
     val width = size.width
     val height = size.height
@@ -133,20 +134,25 @@ fun buildInteractiveLayerBlock(
         val progress = interactiveHighlight.pressProgress
         val scale = lerp(1f, 1f + pressScalePx / height, progress)
 
-        val maxOffset = size.minDimension
-        val initialDerivative = 0.05f
-        val offset = interactiveHighlight.offset
-        translationX = maxOffset * tanh(initialDerivative * offset.x / maxOffset)
-        translationY = maxOffset * tanh(initialDerivative * offset.y / maxOffset)
+        if (applyTranslation) {
+            val maxOffset = size.minDimension
+            val initialDerivative = 0.05f
+            val offset = interactiveHighlight.offset
+            translationX = maxOffset * tanh(initialDerivative * offset.x / maxOffset)
+            translationY = maxOffset * tanh(initialDerivative * offset.y / maxOffset)
 
-        val maxDragScale = pressScalePx / height
-        val offsetAngle = atan2(offset.y, offset.x)
-        scaleX = scale +
-            maxDragScale * abs(cos(offsetAngle) * offset.x / size.maxDimension) *
-            (width / height).fastCoerceAtMost(1f)
-        scaleY = scale +
-            maxDragScale * abs(sin(offsetAngle) * offset.y / size.maxDimension) *
-            (height / width).fastCoerceAtMost(1f)
+            val maxDragScale = pressScalePx / height
+            val offsetAngle = atan2(offset.y, offset.x)
+            scaleX = scale +
+                maxDragScale * abs(cos(offsetAngle) * offset.x / size.maxDimension) *
+                (width / height).fastCoerceAtMost(1f)
+            scaleY = scale +
+                maxDragScale * abs(sin(offsetAngle) * offset.y / size.maxDimension) *
+                (height / width).fastCoerceAtMost(1f)
+        } else {
+            scaleX = lerp(1f, 1f + pressScalePx / width, progress)
+            scaleY = scale
+        }
     }
 }
 
@@ -230,7 +236,7 @@ fun LiquidGlassSurfaceBox(
     }
 }
 
-private fun wcagContrastRatio(fg: Color, bg: Color): Float {
+internal fun wcagContrastRatio(fg: Color, bg: Color): Float {
     val l1 = fg.luminance()
     val l2 = bg.luminance()
     val lighter = maxOf(l1, l2)

@@ -7,6 +7,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -53,12 +61,15 @@ import kotlinx.coroutines.launch
 import com.example.mantiskeyboard.ui.settings.CategoryHeader
 import com.example.mantiskeyboard.ui.settings.SettingsCardContainer
 import com.example.mantiskeyboard.ui.settings.SettingsGap
-import com.example.mantiskeyboard.ui.settings.rememberMorphingShape
+import com.example.mantiskeyboard.ui.settings.applyPendingCloseSlideTransition
+import com.example.mantiskeyboard.ui.settings.registerSettingsChildTransitions
+import com.example.mantiskeyboard.ui.settings.startActivityWithSlide
 
 class ThemeSettingsActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        registerSettingsChildTransitions()
         enableMaxRefreshRate()
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
@@ -73,14 +84,19 @@ class ThemeSettingsActivity : ComponentActivity() {
                         val intent = Intent(this@ThemeSettingsActivity, ThemeEditorActivity::class.java).apply {
                             putExtra("theme_id", themeId)
                         }
-                        startActivity(intent)
+                        startActivityWithSlide(intent)
                     },
                     onCreateTheme = {
-                        startActivity(Intent(this@ThemeSettingsActivity, ThemeEditorActivity::class.java))
+                        startActivityWithSlide(Intent(this@ThemeSettingsActivity, ThemeEditorActivity::class.java))
                     }
                 )
             }
         }
+    }
+
+    override fun finish() {
+        super.finish()
+        applyPendingCloseSlideTransition()
     }
 }
 
@@ -200,12 +216,18 @@ fun ThemeSettingsScreen(
                                         modifier = Modifier.size(20.dp)
                                     )
                                     Spacer(modifier = Modifier.width(10.dp))
-                                    Text(
-                                        text = stringResource(R.string.theme_active_label, getLocalizedThemeName(theme)),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
+                                    Crossfade(
+                                        targetState = getLocalizedThemeName(theme),
+                                        animationSpec = tween(180),
+                                        label = "active_theme_label"
+                                    ) { localizedName ->
+                                        Text(
+                                            text = stringResource(R.string.theme_active_label, localizedName),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                 }
                                 KeyboardPreview(
                                     theme = theme,
@@ -314,6 +336,16 @@ fun ThemeItem(
     onDelete: () -> Unit
 ) {
     val isCustom = theme.id.startsWith("custom_")
+    val itemBgColor by animateColorAsState(
+        targetValue = if (isSelected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f) else Color.Transparent,
+        animationSpec = tween(180),
+        label = "theme_item_bg"
+    )
+    val itemTextColor by animateColorAsState(
+        targetValue = if (isSelected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
+        animationSpec = tween(180),
+        label = "theme_item_text"
+    )
 
     ListItem(
         headlineContent = {
@@ -321,7 +353,7 @@ fun ThemeItem(
                 text = getLocalizedThemeName(theme),
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                color = if (isSelected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface
+                color = itemTextColor
             )
         },
         leadingContent = {
@@ -339,7 +371,11 @@ fun ThemeItem(
         trailingContent = {
             if (isCustom) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (isSelected) {
+                    AnimatedVisibility(
+                        visible = isSelected,
+                        enter = fadeIn(tween(160)) + scaleIn(initialScale = 0.7f, animationSpec = tween(160)),
+                        exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.7f, animationSpec = tween(120))
+                    ) {
                         Icon(
                             Icons.Default.Check,
                             contentDescription = stringResource(R.string.status_selected),
@@ -354,22 +390,28 @@ fun ThemeItem(
                         Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.delete), tint = MaterialTheme.colorScheme.error)
                     }
                 }
-            } else if (isSelected) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary
+            } else {
+                AnimatedVisibility(
+                    visible = isSelected,
+                    enter = fadeIn(tween(160)) + scaleIn(initialScale = 0.7f, animationSpec = tween(160)),
+                    exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.7f, animationSpec = tween(120))
                 ) {
-                    Icon(
-                        Icons.Default.Check,
-                        contentDescription = stringResource(R.string.status_selected),
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.padding(4.dp).size(16.dp)
-                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary
+                    ) {
+                        Icon(
+                            Icons.Default.Check,
+                            contentDescription = stringResource(R.string.status_selected),
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.padding(4.dp).size(16.dp)
+                        )
+                    }
                 }
             }
         },
         colors = ListItemDefaults.colors(
-            containerColor = if (isSelected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f) else Color.Transparent
+            containerColor = itemBgColor
         ),
         modifier = Modifier.clickable(onClick = onSelect)
     )

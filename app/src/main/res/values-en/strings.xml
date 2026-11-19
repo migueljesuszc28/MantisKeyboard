@@ -82,8 +82,8 @@
     <string name="setting_secondary_language">Secondary Language (Bilingual)</string>
     <string name="setting_secondary_language_title">Select Secondary Language</string>
     <string name="setting_layout_type">Keyboard layout</string>
-    <string name="setting_layout_default">Default (Hexagonal Optimization)</string>
-    <string name="setting_layout_qwerty">QWERTY (Classic)</string>
+    <string name="setting_layout_default">Hexagonal Optimization</string>
+    <string name="setting_layout_qwerty">QWERTY</string>
     <string name="setting_number_row">Number row (QWERTY)</string>
 <!--    <string name="setting_number_row_summary">Show an additional number row on the standard QWERTY keyboard</string>-->
     <string name="setting_number_row_off">Disabled</string>

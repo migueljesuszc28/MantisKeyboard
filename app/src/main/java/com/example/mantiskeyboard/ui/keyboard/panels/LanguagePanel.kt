@@ -1,5 +1,9 @@
 package com.example.mantiskeyboard.ui.keyboard.panels
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -18,7 +22,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -30,27 +33,28 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.datastore.preferences.core.edit
+import com.convx.music.ui.component.backdrop.Backdrop
 import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
 import com.convx.music.ui.component.backdrop.backdrops.rememberCombinedBackdrop
-import com.example.mantiskeyboard.ui.component.backdrop.backdrops.rememberLayerBackdrop
 import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.repository.KeyboardTheme
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.data.repository.ThemeUtils.getKeyboardString
 import com.example.mantiskeyboard.logic.managers.FeedbackManager
+import com.example.mantiskeyboard.ui.component.LiquidGlassSurfaceBox
 import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
 import com.example.mantiskeyboard.ui.component.LocalGlassEffectConfig
-import com.example.mantiskeyboard.ui.component.rememberSavedGlassEffectConfig
+import com.example.mantiskeyboard.ui.component.backdrop.backdrops.rememberLayerBackdrop
+import com.example.mantiskeyboard.ui.component.rememberAdaptiveGlassContentColor
 import com.example.mantiskeyboard.ui.keyboard.components.PanelHeader
-import com.example.mantiskeyboard.ui.keyboard.components.bounceClick
-import com.example.mantiskeyboard.ui.keyboard.components.rememberKeyBorderStroke
-import com.example.mantiskeyboard.ui.keyboard.components.rememberMorphingShape
+import com.example.mantiskeyboard.ui.keyboard.components.keyboardGlassBehindColor
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -76,10 +80,10 @@ fun LanguagePanel(
     val parentBackdrop = LocalAppBackdrop.current
     val scrollBackdrop = rememberLayerBackdrop()
     val combinedBackdrop = rememberCombinedBackdrop(parentBackdrop, scrollBackdrop)
-    val savedGlassConfig = rememberSavedGlassEffectConfig()
+    val baseGlassConfig = LocalGlassEffectConfig.current
     val isGlassTheme = theme.id == "glass"
     val isDark = Color(theme.keyTextColor).luminance() > 0.5f
-    val glassConfig = remember(theme, savedGlassConfig) {
+    val glassConfig = remember(theme, baseGlassConfig) {
         val glassTint = if (theme.id == "m3_dynamic") {
             Color(theme.backgroundColor)
         } else if (isGlassTheme) {
@@ -90,9 +94,9 @@ fun LanguagePanel(
         val targetOpacity = if (isGlassTheme) {
             if (isDark) 0.28f else 0.40f
         } else {
-            savedGlassConfig.surfaceOpacity
+            baseGlassConfig.surfaceOpacity
         }
-        savedGlassConfig.copy(
+        baseGlassConfig.copy(
             surfaceTintColor = glassTint,
             surfaceOpacity = targetOpacity,
             textColor = Color(theme.keyboardIconTint)
@@ -126,14 +130,18 @@ fun LanguagePanel(
         )
     }
 
-    val borderStroke = rememberKeyBorderStroke(theme)
+    val accentColor = remember(theme) {
+        val raw = theme.keyShiftActiveColor
+            ?: theme.individualKeyColors["ENTER"]
+            ?: theme.keyboardIconTint
+        if (raw != 0) Color(raw) else Color(theme.keyTextColor)
+    }
     val baseColor = Color(theme.keyBackgroundColor)
     val cardColor = if (baseColor.alpha == 0f || baseColor == Color.Transparent) {
         Color.Transparent
     } else {
         baseColor.copy(alpha = (baseColor.alpha * theme.keysOpacity).coerceIn(0f, 1f))
     }
-    val cardElevation = if (cardColor == Color.Transparent || theme.id == "glass") 0.dp else 2.dp
 
     val topPadding = 52.dp
     val bottomPadding = (70 + bottomOffset + navBarBottomDp).dp
@@ -163,129 +171,86 @@ fun LanguagePanel(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     item {
-                        Text(
-                            text = context.getKeyboardString(R.string.lang_primary, primaryLang),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color(theme.keyTextColor).copy(alpha = 0.7f),
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 2.dp)
-                        )
+                        Crossfade(
+                            targetState = context.getKeyboardString(R.string.lang_primary, primaryLang),
+                            animationSpec = tween(150),
+                            label = "primary_lang_label"
+                        ) { label ->
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(theme.keyTextColor).copy(alpha = 0.7f),
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 2.dp)
+                            )
+                        }
                     }
 
-                    items(listOf("es" to context.getKeyboardString(R.string.lang_spanish, primaryLang), "en" to context.getKeyboardString(R.string.lang_english, primaryLang))) { (code, name) ->
-                        val itemInteractionSource = remember { MutableInteractionSource() }
-                        val itemShape = rememberMorphingShape(
-                            interactionSource = itemInteractionSource,
-                            restCorner = 16.dp,
-                            pressedCorner = 10.dp
-                        )
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(
-                                    interactionSource = itemInteractionSource,
-                                    indication = null,
-                                    onClick = {
-                                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                        scope.launch {
-                                            dataStore.edit { prefs ->
-                                                prefs[ThemeUtils.KEYBOARD_LANGUAGE] = code
-                                            }
-                                        }
+                    items(
+                        items = listOf(
+                            "es" to context.getKeyboardString(R.string.lang_spanish, primaryLang),
+                            "en" to context.getKeyboardString(R.string.lang_english, primaryLang)
+                        ),
+                        key = { "primary_${it.first}" }
+                    ) { (code, name) ->
+                        LanguageOptionCard(
+                            label = name,
+                            isSelected = primaryLang == code,
+                            theme = theme,
+                            accentColor = accentColor,
+                            fallbackUnselectedColor = cardColor,
+                            backdrop = parentBackdrop,
+                            onClick = {
+                                scope.launch {
+                                    dataStore.edit { prefs ->
+                                        prefs[ThemeUtils.KEYBOARD_LANGUAGE] = code
                                     }
-                                ),
-                            color = cardColor,
-                            shape = itemShape,
-                            border = borderStroke,
-                            tonalElevation = cardElevation
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = name,
-                                    color = Color(theme.keyTextColor),
-                                    fontSize = 14.sp,
-                                    fontWeight = if (primaryLang == code) FontWeight.Bold else FontWeight.Normal
-                                )
-                                RadioButton(
-                                    selected = primaryLang == code,
-                                    onClick = null,
-                                    colors = RadioButtonDefaults.colors(
-                                        selectedColor = Color(theme.keyTextColor),
-                                        unselectedColor = Color(theme.keyTextColor).copy(alpha = 0.5f)
-                                    )
-                                )
+                                }
                             }
-                        }
+                        )
                     }
 
                     item {
                         Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = context.getKeyboardString(R.string.lang_secondary, primaryLang),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color(theme.keyTextColor).copy(alpha = 0.7f),
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 2.dp)
-                        )
+                        Crossfade(
+                            targetState = context.getKeyboardString(R.string.lang_secondary, primaryLang),
+                            animationSpec = tween(150),
+                            label = "secondary_lang_label"
+                        ) { label ->
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(theme.keyTextColor).copy(alpha = 0.7f),
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 2.dp)
+                            )
+                        }
                     }
 
-                    items(listOf("" to context.getKeyboardString(R.string.lang_disabled, primaryLang), "es" to context.getKeyboardString(R.string.lang_spanish, primaryLang), "en" to context.getKeyboardString(R.string.lang_english, primaryLang))) { (code, name) ->
-                        val secItemInteractionSource = remember { MutableInteractionSource() }
-                        val secItemShape = rememberMorphingShape(
-                            interactionSource = secItemInteractionSource,
-                            restCorner = 16.dp,
-                            pressedCorner = 10.dp
-                        )
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(
-                                    interactionSource = secItemInteractionSource,
-                                    indication = null,
-                                    onClick = {
-                                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                        scope.launch {
-                                            dataStore.edit { prefs ->
-                                                prefs[ThemeUtils.SECONDARY_LANGUAGE] = code
-                                                prefs[ThemeUtils.MULTILINGUAL_ENABLED] = code.isNotEmpty()
-                                            }
-                                        }
+                    items(
+                        items = listOf(
+                            "" to context.getKeyboardString(R.string.lang_disabled, primaryLang),
+                            "es" to context.getKeyboardString(R.string.lang_spanish, primaryLang),
+                            "en" to context.getKeyboardString(R.string.lang_english, primaryLang)
+                        ),
+                        key = { "secondary_${it.first}" }
+                    ) { (code, name) ->
+                        LanguageOptionCard(
+                            label = name,
+                            isSelected = secLang == code,
+                            theme = theme,
+                            accentColor = accentColor,
+                            fallbackUnselectedColor = cardColor,
+                            backdrop = parentBackdrop,
+                            onClick = {
+                                scope.launch {
+                                    dataStore.edit { prefs ->
+                                        prefs[ThemeUtils.SECONDARY_LANGUAGE] = code
+                                        prefs[ThemeUtils.MULTILINGUAL_ENABLED] = code.isNotEmpty()
                                     }
-                                ),
-                            color = cardColor,
-                            shape = secItemShape,
-                            border = borderStroke,
-                            tonalElevation = cardElevation
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = name,
-                                    color = Color(theme.keyTextColor),
-                                    fontSize = 14.sp,
-                                    fontWeight = if (secLang == code) FontWeight.Bold else FontWeight.Normal
-                                )
-                                RadioButton(
-                                    selected = secLang == code,
-                                    onClick = null,
-                                    colors = RadioButtonDefaults.colors(
-                                        selectedColor = Color(theme.keyTextColor),
-                                        unselectedColor = Color(theme.keyTextColor).copy(alpha = 0.5f)
-                                    )
-                                )
+                                }
                             }
-                        }
+                        )
                     }
                 }
             }
@@ -323,6 +288,98 @@ fun LanguagePanel(
                     .align(Alignment.TopCenter)
                     .padding(start = 8.dp, end = 8.dp, top = 4.dp),
                 onBack = onBack
+            )
+        }
+    }
+}
+
+@Composable
+private fun LanguageOptionCard(
+    label: String,
+    isSelected: Boolean,
+    theme: KeyboardTheme,
+    accentColor: Color,
+    fallbackUnselectedColor: Color,
+    backdrop: Backdrop,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val shape = remember { RoundedCornerShape(16.dp) }
+    val baseGlassConfig = LocalGlassEffectConfig.current
+    val isGlassTheme = theme.id == "glass"
+    val baseTintColor = if (isGlassTheme) baseGlassConfig.surfaceTintColor else Color(theme.keyBackgroundColor)
+
+    val targetTintColor = if (isSelected) {
+        lerp(baseTintColor, accentColor, if (isGlassTheme) 0.24f else 0.16f)
+    } else {
+        baseTintColor
+    }
+    val animatedTintColor by animateColorAsState(
+        targetValue = targetTintColor,
+        animationSpec = tween(170, easing = FastOutSlowInEasing),
+        label = "lang_glass_tint"
+    )
+    val tileGlassConfig = remember(baseGlassConfig, animatedTintColor, isSelected) {
+        baseGlassConfig.copy(
+            surfaceTintColor = animatedTintColor,
+            surfaceOpacity = if (isSelected) {
+                (baseGlassConfig.surfaceOpacity + 0.08f).coerceIn(0f, 1f)
+            } else {
+                baseGlassConfig.surfaceOpacity
+            }
+        )
+    }
+
+    val animatedFallbackBg by animateColorAsState(
+        targetValue = if (isSelected) {
+            accentColor.copy(alpha = if (isGlassTheme) 0.18f else 0.12f)
+        } else {
+            fallbackUnselectedColor
+        },
+        animationSpec = tween(170, easing = FastOutSlowInEasing),
+        label = "lang_fallback_bg"
+    )
+    val textColor = rememberAdaptiveGlassContentColor(
+        preferredContentColor = Color(theme.keyTextColor),
+        tintColor = animatedTintColor,
+        config = tileGlassConfig,
+        behindColor = keyboardGlassBehindColor(theme)
+    )
+
+    LiquidGlassSurfaceBox(
+        onClick = {
+            FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+            onClick()
+        },
+        backdrop = backdrop,
+        config = tileGlassConfig,
+        shape = shape,
+        highlightAlpha = 0.30f,
+        pressScaleDp = 2.5.dp,
+        fallbackColor = animatedFallbackBg,
+        contentAlignment = Alignment.CenterStart,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = label,
+                color = textColor,
+                fontSize = 14.sp,
+                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+            )
+            RadioButton(
+                selected = isSelected,
+                onClick = null,
+                colors = RadioButtonDefaults.colors(
+                    selectedColor = accentColor,
+                    unselectedColor = textColor.copy(alpha = 0.55f)
+                )
             )
         }
     }

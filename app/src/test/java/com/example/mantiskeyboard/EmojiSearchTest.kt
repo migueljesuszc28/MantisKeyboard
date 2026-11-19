@@ -125,4 +125,77 @@ class EmojiSearchTest {
             sonEs.contains("👦")
         )
     }
+
+    @Test
+    fun testUnicode18DataJsonLoadedAndFlexibleSchemas() {
+        assertTrue("Debe cargar todas las categorías desde emojis.json (10 incluyendo Recientes)", EmojiProvider.categories.size == 10)
+        assertTrue("flatGridItems no debe estar vacío", EmojiProvider.flatGridItems.isNotEmpty())
+        assertTrue("isLoaded debe quedar en true", EmojiProvider.isLoaded.value)
+
+        // Búsqueda de emojis nuevos (Unicode 16/17/18) presentes en el nuevo emojis.json
+        val orca = EmojiProvider.searchEmojis("orca", locale = "es")
+        assertTrue("Debe encontrar 'orca' (1FACD)", orca.contains("\uD83E\uDECD"))
+
+        val mariposa = EmojiProvider.searchEmojis("mariposa monarca", locale = "es")
+        assertTrue("Debe encontrar 'mariposa monarca' (1FACC)", mariposa.contains("\uD83E\uDECC"))
+
+        val pepinillo = EmojiProvider.searchEmojis("pepinillo", locale = "es")
+        assertTrue("Debe encontrar 'pepinillo' (1FADD)", pepinillo.contains("\uD83E\uDEDD"))
+
+        // Verificación de compatibilidad de decodeEmojiDataset con ambos formatos (compact + data + objeto envolvente)
+        val compactItems = EmojiProvider.decodeEmojiDataset(
+            """[{"hexcode":"1F600","label":"cara sonriendo","unicode":"😀","group":0,"order":1}]"""
+        )
+        assertEquals("😀", compactItems.single().resolvedUnicode)
+
+        val dataItems = EmojiProvider.decodeEmojiDataset(
+            """[{"hexcode":"1FAEB","label":"cara resquebrajándose","emoji":"🫨","text":"","type":1,"group":0,"order":2}]"""
+        )
+        assertEquals("🫨", dataItems.single().resolvedUnicode)
+
+        val wrappedItems = EmojiProvider.decodeEmojiDataset(
+            """{"version":"18.0","emojis":[{"hexcode":"1F44B","label":"mano saludando","emoji":"👋","group":1,"order":1}]}"""
+        )
+        assertEquals("👋", wrappedItems.single().resolvedUnicode)
+    }
+
+    @Test
+    fun testUnsupportedEmojiFilteringAndDynamicUnlock() {
+        val pepinillo = "\uD83E\uDEDD" // 🫝 Unicode 18.0
+        val initialVersion = EmojiProvider.catalogVersion.value
+        try {
+            // Simula que ni el sistema ni emoji2 soportan Unicode 18 todavía
+            EmojiProvider.setEmojiSupportEvaluatorForTest { emoji -> emoji != pepinillo }
+
+            assertFalse("Pepinillo debe filtrarse si ni sistema ni emoji2 lo soportan", EmojiProvider.isEmojiSupported(pepinillo))
+            assertFalse(
+                "El grid no debe contener emojis no soportados",
+                EmojiProvider.flatGridItems.any { it is EmojiProvider.EmojiGridItem.Emoji && it.code == pepinillo }
+            )
+            assertFalse(
+                "La búsqueda no debe devolver emojis no soportados",
+                EmojiProvider.searchEmojis("pepinillo", locale = "es").contains(pepinillo)
+            )
+            assertFalse(
+                "La búsqueda contextual no debe devolver emojis no soportados",
+                EmojiProvider.searchContextualEmojis("pepinillo", locale = "es", limit = 3).contains(pepinillo)
+            )
+            assertTrue("catalogVersion debe incrementarse al reconstruir catálogo", EmojiProvider.catalogVersion.value > initialVersion)
+
+            // Simula que emoji2 descarga una fuente con soporte para Unicode 18
+            EmojiProvider.setEmojiSupportEvaluatorForTest { true }
+
+            assertTrue("Pepinillo debe desbloquearse cuando emoji2 lo soporta", EmojiProvider.isEmojiSupported(pepinillo))
+            assertTrue(
+                "El grid debe mostrar pepinillo al desbloquearse",
+                EmojiProvider.flatGridItems.any { it is EmojiProvider.EmojiGridItem.Emoji && it.code == pepinillo }
+            )
+            assertTrue(
+                "La búsqueda debe devolver pepinillo al desbloquearse",
+                EmojiProvider.searchEmojis("pepinillo", locale = "es").contains(pepinillo)
+            )
+        } finally {
+            EmojiProvider.setEmojiSupportEvaluatorForTest(null)
+        }
+    }
 }

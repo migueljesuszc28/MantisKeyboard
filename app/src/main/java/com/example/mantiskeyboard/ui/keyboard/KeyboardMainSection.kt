@@ -8,7 +8,10 @@ import android.view.inputmethod.EditorInfo
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -48,7 +51,8 @@ import java.io.File
 fun KeyboardMainSection(
     viewModel: KeyboardViewModel,
     theme: KeyboardTheme,
-    hasBackgroundImage: Boolean
+    hasBackgroundImage: Boolean,
+    mainSectionAlphaState: State<Float>? = null,
 ) {
     val currentView by viewModel.currentView.collectAsState()
     val isEmojiSearchActive by viewModel.isEmojiSearchActive.collectAsState()
@@ -66,8 +70,12 @@ fun KeyboardMainSection(
     val isSplitMode by viewModel.isSplitMode.collectAsState()
     val keyboardVisible = currentView == "keyboard" || isSearchActive
     val currentKeyboardVisible = rememberUpdatedState(keyboardVisible)
-    val shouldShowKeyboardView by remember {
-        derivedStateOf { currentKeyboardVisible.value || animatedTopPaddingState.value > 0.dp }
+    val shouldShowKeyboardView by remember(mainSectionAlphaState) {
+        derivedStateOf {
+            currentKeyboardVisible.value ||
+                animatedTopPaddingState.value > 0.dp ||
+                (mainSectionAlphaState?.value ?: 0f) > 0.01f
+        }
     }
 
     val context = LocalContext.current
@@ -89,6 +97,7 @@ fun KeyboardMainSection(
 
     val isResizeMode by viewModel.isResizeMode.collectAsState()
     val appliedResizeKeyboardHeight by viewModel.appliedResizeKeyboardHeight.collectAsState()
+    val committedKeyboardHeight by viewModel.committedKeyboardHeight.collectAsState()
 
     val nunitoTypeface = remember(fontPath) {
         when (fontPath) {
@@ -206,6 +215,7 @@ fun KeyboardMainSection(
         },
         update = { view ->
             view.isResizeMode = isResizeMode
+            view.hasPendingCommittedHeight = committedKeyboardHeight != null
             view.sharedTypeface = nunitoTypeface
             view.drawBackground = !hasBackgroundImage
             view.keyboardTheme = theme
@@ -213,9 +223,11 @@ fun KeyboardMainSection(
             view.layoutType = layoutType
             view.showNumberRow = showNumberRow
             view.isSplitMode = isSplitMode
-            if (isResizeMode) {
-                view.setCustomKeyboardHeight(appliedResizeKeyboardHeight)
+            val overrideHeight = if (isResizeMode) appliedResizeKeyboardHeight else committedKeyboardHeight
+            if (overrideHeight != null) {
+                view.setCustomKeyboardHeight(overrideHeight)
             }
+            view.isEnabled = keyboardVisible && !isResizeMode
             view.visibility = if (shouldShowKeyboardView) View.VISIBLE else View.INVISIBLE
 
             view.fontPages = service?.fontPages ?: emptyList()
@@ -297,11 +309,15 @@ fun BoxScope.PanelsSection(
         transitionSpec = {
             val switchingBetweenPanels = initialState != "keyboard" && targetState != "keyboard"
             if (switchingBetweenPanels) {
-                val horizontalSpring = spring<androidx.compose.ui.unit.IntOffset>(dampingRatio = 0.86f, stiffness = 520f)
-                (slideInHorizontally(initialOffsetX = { it / 6 }, animationSpec = horizontalSpring) +
-                    fadeIn(tween(170, easing = FastOutSlowInEasing))).togetherWith(
-                    slideOutHorizontally(targetOffsetX = { -it / 8 }, animationSpec = tween(130)) +
-                        fadeOut(tween(120))
+                val panelDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
+                (slideInHorizontally(
+                    initialOffsetX = { it / 7 },
+                    animationSpec = tween(durationMillis = 175, easing = panelDecelerate)
+                ) + fadeIn(tween(125, easing = LinearOutSlowInEasing))).togetherWith(
+                    slideOutHorizontally(
+                        targetOffsetX = { -it / 9 },
+                        animationSpec = tween(durationMillis = 135, easing = FastOutLinearInEasing)
+                    ) + fadeOut(tween(110, easing = FastOutLinearInEasing))
                 )
             } else if (!animateKeyboardPanelSwitch) {
                 EnterTransition.None.togetherWith(ExitTransition.None)

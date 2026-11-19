@@ -74,6 +74,10 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     private val _selectedGenderIndex = MutableStateFlow(0)
     val selectedGenderIndex: StateFlow<Int> = _selectedGenderIndex.asStateFlow()
 
+    // Variantes guardadas por emoji individual (estilo iOS: tono de piel y género uno por uno)
+    private val _stickyEmojiVariants = MutableStateFlow<Map<String, String>>(emptyMap())
+    val stickyEmojiVariants: StateFlow<Map<String, String>> = _stickyEmojiVariants.asStateFlow()
+
     private val _isEmojiSearchActive = MutableStateFlow(false)
     val isEmojiSearchActive: StateFlow<Boolean> = _isEmojiSearchActive.asStateFlow()
 
@@ -105,6 +109,23 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     private val _filteredEmojiList = MutableStateFlow<List<EmojiProvider.EmojiGridItem>>(emptyList())
     val filteredEmojiList: StateFlow<List<EmojiProvider.EmojiGridItem>> = _filteredEmojiList.asStateFlow()
 
+    init {
+        viewModelScope.launch {
+            EmojiProvider.isLoaded.collect { loaded ->
+                if (loaded) {
+                    updateFilteredEmojiList()
+                }
+            }
+        }
+        viewModelScope.launch {
+            EmojiProvider.catalogVersion.collect { version ->
+                if (version > 0 && EmojiProvider.isLoaded.value) {
+                    updateFilteredEmojiList()
+                }
+            }
+        }
+    }
+
     // --- Estado Teclado Flotante ---
     private val _isFloatingMode = MutableStateFlow(false)
     val isFloatingMode: StateFlow<Boolean> = _isFloatingMode.asStateFlow()
@@ -114,7 +135,7 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     val isSplitMode: StateFlow<Boolean> = _isSplitMode.asStateFlow()
 
     // --- Estado Tipo de Distribución (Hexagonal / QWERTY) ---
-    private val _layoutType = MutableStateFlow("default")
+    private val _layoutType = MutableStateFlow(ThemeUtils.DEFAULT_LAYOUT_TYPE)
     val layoutType: StateFlow<String> = _layoutType.asStateFlow()
     private var lastPersistedLayoutType: String? = null
 
@@ -139,12 +160,21 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     private val _tempBottomOffset = MutableStateFlow(30)
     val tempBottomOffset: StateFlow<Int> = _tempBottomOffset.asStateFlow()
 
+    private val _committedKeyboardHeight = MutableStateFlow<Int?>(null)
+    val committedKeyboardHeight: StateFlow<Int?> = _committedKeyboardHeight.asStateFlow()
+
+    private val _committedBottomOffset = MutableStateFlow<Int?>(null)
+    val committedBottomOffset: StateFlow<Int?> = _committedBottomOffset.asStateFlow()
+
     private val _dockedCardHeightPx = MutableStateFlow(0)
     val dockedCardHeightPx: StateFlow<Int> = _dockedCardHeightPx.asStateFlow()
 
+    private val _lockedResizeCardHeightPx = MutableStateFlow(0)
+    val lockedResizeCardHeightPx: StateFlow<Int> = _lockedResizeCardHeightPx.asStateFlow()
+
     // Layout y tamaño de tecla vigentes al entrar en modo resize. Se cargan antes de activar el modo, de forma que
     // el overlay nunca se compone con un valor por defecto incorrecto.
-    private val _resizeLayoutType = MutableStateFlow("default")
+    private val _resizeLayoutType = MutableStateFlow(ThemeUtils.DEFAULT_LAYOUT_TYPE)
     val resizeLayoutType: StateFlow<String> = _resizeLayoutType.asStateFlow()
 
     private val _resizeKeySizePercent = MutableStateFlow(90)
@@ -220,7 +250,7 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
             _floatingOffsetY.value = prefs[ThemeUtils.FLOATING_KEYBOARD_Y] ?: 0f
             _floatingScale.value = prefs[ThemeUtils.FLOATING_KEYBOARD_SCALE] ?: 0.85f
             _isSplitMode.value = prefs[ThemeUtils.SPLIT_KEYBOARD_ENABLED] ?: false
-            syncPersistedLayoutType(prefs[ThemeUtils.KEYBOARD_LAYOUT_TYPE] ?: "default")
+            syncPersistedLayoutType(ThemeUtils.getLayoutType(prefs))
             _panelQuickActions.value = QuickActionId.parsePanelOrder(prefs[ThemeUtils.FUNCTIONS_PANEL_ORDER])
             _barQuickActions.value = QuickActionId.parseBarSlots(prefs[ThemeUtils.SUGGESTIONS_BAR_SHORTCUTS])
         }
@@ -233,7 +263,7 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         val appContext = context.applicationContext
         viewModelScope.launch(Dispatchers.IO) {
             ThemeUtils.getDataStore(appContext).data.collect { prefs ->
-                syncPersistedLayoutType(prefs[ThemeUtils.KEYBOARD_LAYOUT_TYPE] ?: "default")
+                syncPersistedLayoutType(ThemeUtils.getLayoutType(prefs))
                 _panelQuickActions.value = QuickActionId.parsePanelOrder(prefs[ThemeUtils.FUNCTIONS_PANEL_ORDER])
                 _barQuickActions.value = QuickActionId.parseBarSlots(prefs[ThemeUtils.SUGGESTIONS_BAR_SHORTCUTS])
             }
@@ -315,19 +345,38 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     fun startResizeMode(context: Context, isButtonNav: Boolean = isButtonNavigation(context)) {
         viewModelScope.launch(Dispatchers.IO) {
             val prefs = ThemeUtils.getDataStore(context).data.first()
-            val initialHeight = prefs[ThemeUtils.KEYBOARD_HEIGHT] ?: 50
+            val initialHeight = _committedKeyboardHeight.value ?: (prefs[ThemeUtils.KEYBOARD_HEIGHT] ?: 50)
             _tempKeyboardHeight.value = initialHeight
             _appliedResizeKeyboardHeight.value = initialHeight
             val defaultOffset = if (isButtonNav) 0 else 30
             val savedOffset = prefs[ThemeUtils.KEYBOARD_BOTTOM_OFFSET]
-            _tempBottomOffset.value = if (isButtonNav && savedOffset == 30) 0 else (savedOffset ?: defaultOffset)
-            val layout = prefs[ThemeUtils.KEYBOARD_LAYOUT_TYPE] ?: "default"
+            val resolvedStoredOffset = if (isButtonNav && savedOffset == 30) 0 else (savedOffset ?: defaultOffset)
+            _tempBottomOffset.value = _committedBottomOffset.value ?: resolvedStoredOffset
+            val layout = ThemeUtils.getLayoutType(prefs)
             _resizeLayoutType.value = layout
             _resizeKeySizePercent.value = ThemeUtils.getKeySizeForLayout(prefs, layout)
             val numberRowMode = ThemeUtils.getNumberRowMode(prefs)
             _resizeShowNumberRow.value = (numberRowMode == ThemeUtils.NUMBER_ROW_ALWAYS)
+            _lockedResizeCardHeightPx.value = _dockedCardHeightPx.value
             _isResizeMode.value = true
             _currentView.value = "keyboard"
+        }
+    }
+
+    fun updateTempHeight(height: Int) {
+        val clamped = height.coerceIn(30, 100)
+        if (_tempKeyboardHeight.value != clamped) {
+            _tempKeyboardHeight.value = clamped
+        }
+        if (_appliedResizeKeyboardHeight.value != clamped) {
+            _appliedResizeKeyboardHeight.value = clamped
+        }
+    }
+
+    fun updateTempBottomOffset(bottomOffset: Int) {
+        val clamped = bottomOffset.coerceIn(0, 100)
+        if (_tempBottomOffset.value != clamped) {
+            _tempBottomOffset.value = clamped
         }
     }
 
@@ -355,19 +404,35 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     fun saveResizeAndExit(context: Context) {
         val h = _tempKeyboardHeight.value
         val offset = _tempBottomOffset.value
+        _appliedResizeKeyboardHeight.value = h
+        _committedKeyboardHeight.value = h
+        _committedBottomOffset.value = offset
+        _isResizeMode.value = false
+        _lockedResizeCardHeightPx.value = 0
+
+        val appContext = context.applicationContext
         viewModelScope.launch(Dispatchers.IO) {
-            ThemeUtils.getDataStore(context).edit { prefs ->
+            val dataStore = ThemeUtils.getDataStore(appContext)
+            dataStore.edit { prefs ->
                 prefs[ThemeUtils.KEYBOARD_HEIGHT] = h
                 prefs[ThemeUtils.KEYBOARD_BOTTOM_OFFSET] = offset
             }
-            kotlinx.coroutines.withContext(Dispatchers.Main) {
-                _isResizeMode.value = false
+            dataStore.data.first { prefs ->
+                (prefs[ThemeUtils.KEYBOARD_HEIGHT] ?: 50) == h &&
+                    (prefs[ThemeUtils.KEYBOARD_BOTTOM_OFFSET] ?: offset) == offset
+            }
+            if (_committedKeyboardHeight.value == h) {
+                _committedKeyboardHeight.value = null
+            }
+            if (_committedBottomOffset.value == offset) {
+                _committedBottomOffset.value = null
             }
         }
     }
 
     fun cancelResizeMode() {
         _isResizeMode.value = false
+        _lockedResizeCardHeightPx.value = 0
     }
 
     fun updateFloatingPosition(x: Float, y: Float, context: Context? = null) {
@@ -664,6 +729,17 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         _selectedGenderIndex.value = index
     }
 
+    fun updateStickyEmojiVariants(variants: Map<String, String>) {
+        if (_stickyEmojiVariants.value != variants) {
+            _stickyEmojiVariants.value = variants
+        }
+    }
+
+    fun setStickyEmojiVariant(canonical: String, variant: String) {
+        if (_stickyEmojiVariants.value[canonical] == variant) return
+        _stickyEmojiVariants.value = _stickyEmojiVariants.value + (canonical to variant)
+    }
+
     fun updateRecentEmojis(emojis: List<String>) {
         val effective = pendingRecentEmojis ?: emojis
         pendingRecentEmojis = null
@@ -706,9 +782,10 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         
         val list = mutableListOf<EmojiProvider.EmojiGridItem>()
         if (query.isEmpty()) {
-            if (recents.isNotEmpty()) {
+            val supportedRecents = recents.filter { EmojiProvider.isEmojiSupported(it) }
+            if (supportedRecents.isNotEmpty()) {
                 list.add(EmojiProvider.EmojiGridItem.Header("Recientes", 0))
-                recents.forEach { 
+                supportedRecents.forEach {
                     val canonical = EmojiProvider.getCanonicalEmoji(it)
                     val family = EmojiProvider.getEmojiFamily(canonical)
                     list.add(EmojiProvider.EmojiGridItem.Emoji(it, "Recientes", 0, canonical, family))

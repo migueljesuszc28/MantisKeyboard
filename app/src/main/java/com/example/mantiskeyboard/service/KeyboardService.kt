@@ -22,6 +22,7 @@ import android.provider.MediaStore
 import android.provider.Settings
 import android.text.InputType
 import android.text.TextUtils
+import android.util.Log
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
@@ -729,7 +730,7 @@ class KeyboardService : InputMethodService(),
                 val secLang = prefs[ThemeUtils.SECONDARY_LANGUAGE] ?: ""
                 val multilingualEnabled = prefs[ThemeUtils.MULTILINGUAL_ENABLED] ?: true
                 val secondaryLangs = if (multilingualEnabled && secLang.isNotBlank() && secLang != lang) listOf(secLang) else emptyList()
-                val layoutType = prefs[ThemeUtils.KEYBOARD_LAYOUT_TYPE] ?: "default"
+                val layoutType = ThemeUtils.getLayoutType(prefs)
                 val numberRowMode = ThemeUtils.getNumberRowMode(prefs)
                 val showNumberRow = ThemeUtils.isNumberRowEffective(numberRowMode, isCurrentFieldPassword)
                 
@@ -740,8 +741,16 @@ class KeyboardService : InputMethodService(),
 
                 viewModel.updateCurrentLocale(lang)
                 viewModel.syncPersistedLayoutType(layoutType)
-                viewModel.setSkinTone(prefs[ThemeUtils.SELECTED_SKIN_TONE] ?: "")
-                viewModel.setGenderIndex(prefs[ThemeUtils.SELECTED_GENDER_INDEX] ?: 0)
+                val loadedSticky = mutableMapOf<String, String>()
+                for ((prefKey, prefValue) in prefs.asMap()) {
+                    if (prefKey.name.startsWith("sticky_emoji_") && prefValue is String && prefValue.isNotEmpty()) {
+                        val canonical = prefKey.name.removePrefix("sticky_emoji_")
+                        loadedSticky[canonical] = prefValue
+                    }
+                }
+                stickyEmojiCache.clear()
+                stickyEmojiCache.putAll(loadedSticky)
+                viewModel.updateStickyEmojiVariants(loadedSticky)
                 
                 predictionEngine.initialize(lang = lang, secondaryLangs = secondaryLangs)
                 predictionEngine.setLayoutType(layoutType)
@@ -880,10 +889,11 @@ class KeyboardService : InputMethodService(),
             }
         } else if (viewModel.isResizeMode.value) {
             val decorHeight = window?.window?.decorView?.height ?: 0
-            val cardHeight = viewModel.dockedCardHeightPx.value
+            val lockedHeight = viewModel.lockedResizeCardHeightPx.value
+                .takeIf { it > 0 } ?: viewModel.dockedCardHeightPx.value
             val screenWidth = resources.displayMetrics.widthPixels
-            if (decorHeight > 0 && cardHeight in 1 until decorHeight) {
-                val top = decorHeight - cardHeight
+            if (decorHeight > 0 && lockedHeight in 1 until decorHeight) {
+                val top = decorHeight - lockedHeight
                 outInsets.contentTopInsets = top
                 outInsets.visibleTopInsets = top
             }
@@ -911,17 +921,13 @@ class KeyboardService : InputMethodService(),
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     win.setBackgroundBlurRadius(0)
                 }
-                
-                win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-                win.setDimAmount(0f)
-                
+
                 win.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN)
                 win.clearFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
 
                 params.x = 0
                 params.y = 0
                 win.attributes = params
-                
             } else {
                 // Modo Anclado (Docked): Restablecer alineación inferior y tamaño manteniendo ventana transparente
                 win.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT)
@@ -929,7 +935,7 @@ class KeyboardService : InputMethodService(),
                 win.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
                 win.decorView.setBackgroundColor(Color.TRANSPARENT)
                 win.clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
-                
+
                 params.x = 0
                 params.y = 0
                 win.attributes = params
@@ -938,6 +944,10 @@ class KeyboardService : InputMethodService(),
                     win.decorView.requestApplyInsets()
                 }
             }
+
+            // Garantizar en ambos modos (flotante y anclado) que la ventana del IME nunca oscurezca el fondo
+            win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            win.setDimAmount(0f)
         }
     }
 
@@ -1000,6 +1010,7 @@ class KeyboardService : InputMethodService(),
 
     override fun onWindowShown() {
         super.onWindowShown()
+        consecutiveInputConnectionFailures = 0
         mLifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
         mLifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
         syncSystemClipboard(fromListener = false)
@@ -1070,6 +1081,7 @@ class KeyboardService : InputMethodService(),
 
     override fun onWindowHidden() {
         super.onWindowHidden()
+        consecutiveInputConnectionFailures = 0
         viewModel.cancelResizeMode()
         voiceRecognitionHelper.stopListening()
         predictionEngine.flushPendingWrites()
@@ -1114,6 +1126,7 @@ class KeyboardService : InputMethodService(),
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
+        consecutiveInputConnectionFailures = 0
         if (attribute == null) return
         val isPasswordForField = isPasswordField(attribute)
         isCurrentFieldPassword = isPasswordForField
@@ -1130,6 +1143,7 @@ class KeyboardService : InputMethodService(),
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        consecutiveInputConnectionFailures = 0
         if (info == null) return
         
         val isPasswordForField = isPasswordField(info)
@@ -1187,7 +1201,7 @@ class KeyboardService : InputMethodService(),
             val secLang = prefs[ThemeUtils.SECONDARY_LANGUAGE] ?: ""
             val multilingualEnabled = prefs[ThemeUtils.MULTILINGUAL_ENABLED] ?: true
             val secondaryLangs = if (multilingualEnabled && secLang.isNotBlank() && secLang != lang) listOf(secLang) else emptyList()
-            val layoutType = prefs[ThemeUtils.KEYBOARD_LAYOUT_TYPE] ?: "default"
+            val layoutType = ThemeUtils.getLayoutType(prefs)
             val numberRowMode = ThemeUtils.getNumberRowMode(prefs)
             val showNumberRow = ThemeUtils.isNumberRowEffective(numberRowMode, isCurrentFieldPassword)
             
@@ -1432,6 +1446,32 @@ class KeyboardService : InputMethodService(),
         }
     }
 
+    private var consecutiveInputConnectionFailures = 0
+
+    private fun handleInputConnectionResult(
+        operation: String,
+        icPresent: Boolean,
+        succeeded: Boolean
+    ): Boolean {
+        if (succeeded) {
+            consecutiveInputConnectionFailures = 0
+            return true
+        }
+        consecutiveInputConnectionFailures++
+        val pkg = currentInputEditorInfo?.packageName
+        val hasFocus = window?.window?.decorView?.hasWindowFocus()
+        Log.w(
+            "KeyboardService",
+            "InputConnection fallo en $operation (icPresent=$icPresent, pkg=$pkg, shown=$isInputViewShown, windowFocus=$hasFocus, failures=$consecutiveInputConnectionFailures)"
+        )
+        if (isInputViewShown && (!icPresent || consecutiveInputConnectionFailures >= 2)) {
+            Log.w("KeyboardService", "Ocultando teclado huérfano tras pérdida de InputConnection ($operation)")
+            consecutiveInputConnectionFailures = 0
+            requestHideSelf(0)
+        }
+        return false
+    }
+
     private val textEditingEngine by lazy {
         TextEditingEngine(this, predictionEngine) { block ->
             serviceScope.launch(Dispatchers.IO) { block() }
@@ -1439,10 +1479,14 @@ class KeyboardService : InputMethodService(),
     }
 
     fun handleChar(text: String) {
-        val ic = currentInputConnection ?: return
+        val ic = currentInputConnection
+        if (ic == null) {
+            handleInputConnectionResult("handleChar", icPresent = false, succeeded = false)
+            return
+        }
         pendingGestureState = null
         val isSeparator = text == " " || text == "\n"
-        textEditingEngine.handleChar(
+        val succeeded = textEditingEngine.handleChar(
             text = text,
             ic = ic,
             keyboardView = mKeyboardView,
@@ -1458,12 +1502,17 @@ class KeyboardService : InputMethodService(),
                 updateSuggestions(immediate = isSeparator)
             }
         )
+        handleInputConnectionResult("handleChar", icPresent = true, succeeded = succeeded)
     }
 
     fun handleDelete() {
-        val ic = currentInputConnection ?: return
+        val ic = currentInputConnection
+        if (ic == null) {
+            handleInputConnectionResult("handleDelete", icPresent = false, succeeded = false)
+            return
+        }
         pendingGestureState = null
-        textEditingEngine.handleDelete(
+        val succeeded = textEditingEngine.handleDelete(
             ic = ic,
             keyboardView = mKeyboardView,
             undoCorrectionOnBackspace = undoCorrectionOnBackspace,
@@ -1476,12 +1525,17 @@ class KeyboardService : InputMethodService(),
                 updateSuggestions()
             }
         )
+        handleInputConnectionResult("handleDelete", icPresent = true, succeeded = succeeded)
     }
 
     fun handleDeleteWord() {
-        val ic = currentInputConnection ?: return
+        val ic = currentInputConnection
+        if (ic == null) {
+            handleInputConnectionResult("handleDeleteWord", icPresent = false, succeeded = false)
+            return
+        }
         pendingGestureState = null
-        textEditingEngine.handleDeleteWord(
+        val succeeded = textEditingEngine.handleDeleteWord(
             ic = ic,
             keyboardView = mKeyboardView,
             currentWordTouchPoints = currentWordTouchPoints,
@@ -1490,10 +1544,15 @@ class KeyboardService : InputMethodService(),
                 updateSuggestions()
             }
         )
+        handleInputConnectionResult("handleDeleteWord", icPresent = true, succeeded = succeeded)
     }
 
     fun replaceLastWord(newWord: String, isLiteralFallback: Boolean = false) {
-        val ic = currentInputConnection ?: return
+        val ic = currentInputConnection
+        if (ic == null) {
+            handleInputConnectionResult("replaceLastWord", icPresent = false, succeeded = false)
+            return
+        }
         pendingGestureState = null
         val previousSwiped = textEditingEngine.lastSwipedWord
         val latestClip = viewModel.clipboardHistory.value.firstOrNull()?.text ?: ""
@@ -1507,7 +1566,10 @@ class KeyboardService : InputMethodService(),
                 predictionEngine.registerConfirmedWordTouch(touchSnapshot, newWord.trim())
             }
         }
-        textEditingEngine.replaceLastWord(newWord, ic)
+        val succeeded = textEditingEngine.replaceLastWord(newWord, ic)
+        if (!handleInputConnectionResult("replaceLastWord", icPresent = true, succeeded = succeeded)) {
+            return
+        }
         val cleanWord = WordSanitizer.sanitizeToken(newWord.trim()).cleanWord
         val textBefore = ic.getTextBeforeCursor(80, 0)?.toString() ?: ""
         val (prev1, prev2) = WordSanitizer.extractPreviousContext(textBefore, hasActiveCurrentToken = true)
@@ -1528,13 +1590,17 @@ class KeyboardService : InputMethodService(),
     }
 
     fun handleEnter() {
-        val ic = currentInputConnection ?: return
-        val ei = currentInputEditorInfo ?: return
+        val ic = currentInputConnection
+        val ei = currentInputEditorInfo
+        if (ic == null || ei == null) {
+            handleInputConnectionResult("handleEnter", icPresent = ic != null, succeeded = false)
+            return
+        }
         pendingGestureState = null
         val action = getEffectiveImeAction(ei)
         val isEditorAction = action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED
 
-        textEditingEngine.handleEnter(
+        val succeeded = textEditingEngine.handleEnter(
             ic = ic,
             editorInfo = ei,
             allowPersonalizedLearning = allowPersonalizedLearning,
@@ -1558,6 +1624,7 @@ class KeyboardService : InputMethodService(),
                 }
             }
         )
+        handleInputConnectionResult("handleEnter", icPresent = true, succeeded = succeeded)
     }
 
     fun isLearnedWord(word: String): Boolean = predictionEngine.isLearnedWord(word)
@@ -1625,15 +1692,22 @@ class KeyboardService : InputMethodService(),
 
                     if (best.confidence >= 0.12f || best.score >= 30.0) {
                         val ic = currentInputConnection
-                        val textBeforeCommit = ic?.getTextBeforeCursor(40, 0)?.toString() ?: ""
+                        if (ic == null) {
+                            handleInputConnectionResult("handleGesture", icPresent = false, succeeded = false)
+                            return@withContext
+                        }
+                        val textBeforeCommit = ic.getTextBeforeCursor(40, 0)?.toString() ?: ""
                         val lastCh = textBeforeCommit.lastOrNull()
                         val needsLeadingSpace = lastCh != null && !lastCh.isWhitespace() &&
                             (lastCh.isLetterOrDigit() || lastCh in setOf('.', ',', '!', '?', ';', ':', ')', ']', '}', '"', '\''))
                         val commitPayload = if (needsLeadingSpace) " $textToCommit " else "$textToCommit "
 
-                        ic?.beginBatchEdit()
-                        ic?.commitText(commitPayload, 1)
-                        ic?.endBatchEdit()
+                        ic.beginBatchEdit()
+                        val committed = ic.commitText(commitPayload, 1)
+                        ic.endBatchEdit()
+                        if (!handleInputConnectionResult("handleGesture", icPresent = true, succeeded = committed)) {
+                            return@withContext
+                        }
                         textEditingEngine.lastSwipedWord = textToCommit
 
                         val altList = suggestions.map { cand ->
@@ -1644,7 +1718,7 @@ class KeyboardService : InputMethodService(),
                             }
                         }.distinct().take(3)
 
-                        val textBefore = ic?.getTextBeforeCursor(40, 0)?.toString() ?: ""
+                        val textBefore = ic.getTextBeforeCursor(40, 0)?.toString() ?: ""
                         pendingGestureState = if (altList.size > 1) {
                             PendingGestureState(altList, textBefore)
                         } else {
@@ -1669,7 +1743,11 @@ class KeyboardService : InputMethodService(),
             viewModel.moveClipboardEditCursor(direction)
             return
         }
-        val ic = currentInputConnection ?: return
+        val ic = currentInputConnection
+        if (ic == null) {
+            handleInputConnectionResult("moveCursor", icPresent = false, succeeded = false)
+            return
+        }
         pendingGestureState = null
         currentWordTouchPoints.clear()
         val keyCode = if (direction > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
@@ -1685,15 +1763,20 @@ class KeyboardService : InputMethodService(),
             val itemIdentifier = if (item.isImage) item.imageUri else item.text.trim()
             lastUsedClipboardText = itemIdentifier
             val ic = currentInputConnection
-            if (ic != null) {
-                ic.beginBatchEdit()
-                ic.commitText(item.text, 1)
-                ic.endBatchEdit()
-                currentWordTouchPoints.clear()
-                updateShiftState()
-                lastProcessedTextBefore = null
-                updateSuggestions()
+            if (ic == null) {
+                handleInputConnectionResult("useClipboardItem", icPresent = false, succeeded = false)
+                return
             }
+            ic.beginBatchEdit()
+            val committed = ic.commitText(item.text, 1)
+            ic.endBatchEdit()
+            if (!handleInputConnectionResult("useClipboardItem", icPresent = true, succeeded = committed)) {
+                return
+            }
+            currentWordTouchPoints.clear()
+            updateShiftState()
+            lastProcessedTextBefore = null
+            updateSuggestions()
         }
     }
 
@@ -1886,22 +1969,11 @@ class KeyboardService : InputMethodService(),
 
     fun saveStickyVariant(canonicalEmoji: String, variant: String) {
         stickyEmojiCache[canonicalEmoji] = variant
+        viewModel.setStickyEmojiVariant(canonicalEmoji, variant)
         serviceScope.launch {
             ThemeUtils.getDataStore(this@KeyboardService).edit { prefs ->
                 prefs[stringPreferencesKey("sticky_emoji_$canonicalEmoji")] = variant
             }
-        }
-
-        EmojiProvider.skinToneModifiers.find { variant.contains(it) && it.isNotEmpty() }?.let {
-            setSkinTone(it)
-        }
-
-        val family = EmojiProvider.getEmojiFamily(variant.replace(Regex("[\uD83C\uDFFB-\uD83C\uDFFF]"), ""))
-        val cleanVariant = variant.replace(Regex("[\uD83C\uDFFB-\uD83C\uDFFF]"), "")
-        when (cleanVariant) {
-            family.male -> setGenderIndex(1)
-            family.female -> setGenderIndex(2)
-            family.neutral -> setGenderIndex(0)
         }
     }
 

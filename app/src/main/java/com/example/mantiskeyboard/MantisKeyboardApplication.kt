@@ -3,6 +3,8 @@ package com.example.mantiskeyboard
 import android.app.Application
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
+import androidx.emoji2.text.DefaultEmojiCompatConfig
+import androidx.emoji2.text.EmojiCompat
 import com.example.mantiskeyboard.data.repository.EmojiProvider
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import dagger.hilt.android.HiltAndroidApp
@@ -19,9 +21,14 @@ class MantisKeyboardApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        
+
+        initEmojiCompat()
+
         // Inicialización asíncrona de EmojiProvider y aplicación del idioma de la app
         applicationScope.launch(Dispatchers.IO) {
+            if (EmojiCompat.isConfigured()) {
+                runCatching { EmojiCompat.get().load() }
+            }
             EmojiProvider.initialize(this@MantisKeyboardApplication)
             val appLang = ThemeUtils.getDataStore(this@MantisKeyboardApplication).data.first()[ThemeUtils.APP_LANGUAGE] ?: "es"
             ThemeUtils.cachedAppLanguage = appLang
@@ -31,5 +38,27 @@ class MantisKeyboardApplication : Application() {
                 }
             }
         }
+    }
+
+    private fun initEmojiCompat() {
+        if (EmojiCompat.isConfigured()) return
+        val config = try {
+            DefaultEmojiCompatConfig.create(this)
+        } catch (_: Throwable) {
+            null
+        } ?: return
+
+        config
+            .setMetadataLoadStrategy(EmojiCompat.LOAD_STRATEGY_MANUAL)
+            .setUseAfterUpdatableSystemFonts(true)
+
+        val compat = EmojiCompat.init(config)
+        compat.registerInitCallback(object : EmojiCompat.InitCallback() {
+            override fun onInitialized() {
+                applicationScope.launch(Dispatchers.Default) {
+                    EmojiProvider.onEmojiCompatInitialized()
+                }
+            }
+        })
     }
 }

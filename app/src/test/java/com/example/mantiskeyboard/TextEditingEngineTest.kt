@@ -318,4 +318,60 @@ class TextEditingEngineTest {
         )
         predictionEngine.removeLearnedWord(typo)
     }
+
+    @Test
+    fun testTextEditingEngineReturnsFalseWhenInputConnectionRejectsWrites() {
+        val touchPoints = CopyOnWriteArrayList<TouchPoint>()
+        val failingIc = object : BaseInputConnection(View(context), false) {
+            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean = false
+            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean = false
+            override fun getTextBeforeCursor(length: Int, flags: Int): CharSequence = "hola"
+            override fun sendKeyEvent(event: KeyEvent?): Boolean = false
+        }
+
+        assertFalse(
+            textEditingEngine.handleChar(
+                text = "a",
+                ic = failingIc,
+                keyboardView = null,
+                autoCorrect = false,
+                autoCorrectForField = false,
+                doubleSpacePeriod = false,
+                allowPersonalizedLearning = false,
+                currentWordTouchPoints = touchPoints,
+                symbolsTypedCount = 0,
+                onSymbolsTypedCountChanged = {},
+                onStateUpdated = {}
+            )
+        )
+        assertFalse(
+            textEditingEngine.handleDelete(
+                ic = failingIc,
+                keyboardView = null,
+                undoCorrectionOnBackspace = false,
+                currentWordTouchPoints = touchPoints,
+                symbolsTypedCount = 0,
+                allowPersonalizedLearning = false,
+                onSymbolsTypedCountChanged = {},
+                onStateUpdated = {}
+            )
+        )
+        assertFalse(
+            textEditingEngine.handleDeleteWord(
+                ic = failingIc,
+                keyboardView = null,
+                currentWordTouchPoints = touchPoints,
+                onStateUpdated = {}
+            )
+        )
+        assertFalse(textEditingEngine.replaceLastWord("hola", failingIc))
+        assertFalse(
+            textEditingEngine.handleEnter(
+                ic = failingIc,
+                editorInfo = EditorInfo().apply { imeOptions = EditorInfo.IME_ACTION_NONE },
+                allowPersonalizedLearning = false,
+                onStateUpdated = {}
+            )
+        )
+    }
 }

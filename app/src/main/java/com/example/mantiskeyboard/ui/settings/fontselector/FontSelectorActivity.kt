@@ -71,11 +71,14 @@ import kotlin.time.Duration.Companion.milliseconds
 import com.example.mantiskeyboard.ui.settings.CategoryHeader
 import com.example.mantiskeyboard.ui.settings.SettingsCardContainer
 import com.example.mantiskeyboard.ui.settings.SettingsGap
+import com.example.mantiskeyboard.ui.settings.applyPendingCloseSlideTransition
+import com.example.mantiskeyboard.ui.settings.registerSettingsChildTransitions
 import com.example.mantiskeyboard.ui.settings.rememberMorphingShape
 
 class FontSelectorActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        registerSettingsChildTransitions()
         enableMaxRefreshRate()
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
@@ -86,6 +89,11 @@ class FontSelectorActivity : ComponentActivity() {
                 FontSelectorScreen(onBack = { finish() })
             }
         }
+    }
+
+    override fun finish() {
+        super.finish()
+        applyPendingCloseSlideTransition()
     }
 }
 

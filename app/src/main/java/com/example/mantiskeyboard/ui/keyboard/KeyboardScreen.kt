@@ -72,8 +72,58 @@ import com.example.mantiskeyboard.ui.keyboard.components.ResizeOverlay
 import com.example.mantiskeyboard.ui.keyboard.components.keyboardGlassBehindColor
 import com.example.mantiskeyboard.ui.keyboard.components.rememberKeyBounceEnabled
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private val PanelEnterEasing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
+
+private fun AnimatedContentTransitionScope<PanelOverlayMode>.panelOverlayTransitionSpec(): ContentTransform =
+    when {
+        initialState == PanelOverlayMode.NONE && targetState == PanelOverlayMode.FULL_PANEL -> {
+            (slideInVertically(
+                initialOffsetY = { (it * 0.08f).toInt() },
+                animationSpec = tween(durationMillis = 190, easing = PanelEnterEasing)
+            ) + scaleIn(
+                initialScale = 0.975f,
+                animationSpec = tween(durationMillis = 190, easing = PanelEnterEasing)
+            ) + fadeIn(
+                animationSpec = tween(durationMillis = 135, easing = LinearOutSlowInEasing)
+            )).togetherWith(
+                fadeOut(animationSpec = tween(durationMillis = 120, easing = FastOutLinearInEasing))
+            )
+        }
+        initialState == PanelOverlayMode.FULL_PANEL && targetState == PanelOverlayMode.NONE -> {
+            fadeIn(
+                animationSpec = tween(durationMillis = 150, easing = PanelEnterEasing)
+            ).togetherWith(
+                slideOutVertically(
+                    targetOffsetY = { (it * 0.06f).toInt() },
+                    animationSpec = tween(durationMillis = 150, easing = FastOutLinearInEasing)
+                ) + scaleOut(
+                    targetScale = 0.98f,
+                    animationSpec = tween(durationMillis = 150, easing = FastOutLinearInEasing)
+                ) + fadeOut(
+                    animationSpec = tween(durationMillis = 125, easing = FastOutLinearInEasing)
+                )
+            )
+        }
+        initialState == PanelOverlayMode.INLINE_SEARCH && targetState == PanelOverlayMode.FULL_PANEL -> {
+            fadeIn(tween(150, easing = LinearOutSlowInEasing))
+                .togetherWith(ExitTransition.None)
+                .using(SizeTransform(clip = false))
+        }
+        initialState == PanelOverlayMode.FULL_PANEL && targetState == PanelOverlayMode.INLINE_SEARCH -> {
+            EnterTransition.None
+                .togetherWith(fadeOut(tween(120, easing = FastOutLinearInEasing)))
+                .using(SizeTransform(clip = false))
+        }
+        else -> {
+            EnterTransition.None
+                .togetherWith(ExitTransition.None)
+                .using(SizeTransform(clip = false))
+        }
+    }
 
 @Composable
 fun KeyboardScreen(viewModel: KeyboardViewModel) {
@@ -185,8 +235,9 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
 
     val isResizeMode by viewModel.isResizeMode.collectAsState()
     val tempBottomOffset by viewModel.tempBottomOffset.collectAsState()
+    val committedBottomOffset by viewModel.committedBottomOffset.collectAsState()
 
-    val effectiveBottomOffset = if (isResizeMode) tempBottomOffset else storedBottomOffset
+    val effectiveBottomOffset = if (isResizeMode) tempBottomOffset else (committedBottomOffset ?: storedBottomOffset)
 
     val currentView by viewModel.currentView.collectAsState()
     val isEmojiSearchActive by viewModel.isEmojiSearchActive.collectAsState()
@@ -209,9 +260,23 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
     val clipboardItemWithOptions by viewModel.clipboardItemWithOptions.collectAsState()
 
     val isFloatingMode by viewModel.isFloatingMode.collectAsState()
+    var lastFloatingMode by remember { mutableStateOf(isFloatingMode) }
+    val animateDockedReturn = lastFloatingMode && !isFloatingMode
+    SideEffect {
+        lastFloatingMode = isFloatingMode
+    }
 
     LaunchedEffect(Unit) {
         viewModel.loadFloatingSettings(context)
+        if (viewModel.recentEmojis.value.isEmpty()) {
+            val recentList = withContext(Dispatchers.IO) {
+                val json = dataStore.data.map { it[ThemeUtils.RECENT_EMOJIS] ?: "" }.first()
+                json.split(",").filter { it.isNotEmpty() }
+            }
+            if (recentList.isNotEmpty()) {
+                viewModel.updateRecentEmojis(recentList)
+            }
+        }
     }
 
     val glassShape = remember { RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp) }
@@ -295,14 +360,23 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                 ) {
                     val mainSectionAlphaState = animateFloatAsState(
                         targetValue = if (isFullPanel && !isSearchActive) 0f else 1f,
-                        animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+                        animationSpec = tween(
+                            durationMillis = if (isFullPanel && !isSearchActive) 125 else 150,
+                            easing = PanelEnterEasing
+                        ),
                         label = "main_section_fade_floating"
                     )
 
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .graphicsLayer { alpha = mainSectionAlphaState.value }
+                            .graphicsLayer {
+                                val a = mainSectionAlphaState.value
+                                alpha = a
+                                val s = 0.985f + 0.015f * a
+                                scaleX = s
+                                scaleY = s
+                            }
                     ) {
                         Box(modifier = Modifier.fillMaxWidth().height(46.dp)) {
                             SuggestionsBarSection(viewModel, keyboardTheme)
@@ -314,7 +388,7 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                                 .wrapContentHeight(),
                             contentAlignment = Alignment.TopCenter
                         ) {
-                            KeyboardMainSection(viewModel, keyboardTheme, hasBackgroundImage)
+                            KeyboardMainSection(viewModel, keyboardTheme, hasBackgroundImage, mainSectionAlphaState)
                             androidx.compose.animation.AnimatedVisibility(
                                 visible = isFullPanel && isClipboardEditActive,
                                 enter = fadeIn(tween(140, easing = FastOutSlowInEasing)),
@@ -353,44 +427,7 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
 
                     AnimatedContent(
                         targetState = panelOverlayMode,
-                        transitionSpec = {
-                            when {
-                                initialState == PanelOverlayMode.NONE && targetState == PanelOverlayMode.FULL_PANEL -> {
-                                    (slideInVertically(
-                                        initialOffsetY = { (it * 0.16f).toInt() },
-                                        animationSpec = spring(
-                                            dampingRatio = 0.84f,
-                                            stiffness = 440f
-                                        )
-                                    ) + fadeIn(animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing))).togetherWith(
-                                        fadeOut(animationSpec = tween(150, easing = FastOutLinearInEasing))
-                                    )
-                                }
-                                initialState == PanelOverlayMode.FULL_PANEL && targetState == PanelOverlayMode.NONE -> {
-                                    fadeIn(animationSpec = tween(180, easing = FastOutSlowInEasing)).togetherWith(
-                                        slideOutVertically(
-                                            targetOffsetY = { (it * 0.12f).toInt() },
-                                            animationSpec = tween(durationMillis = 180, easing = FastOutLinearInEasing)
-                                        ) + fadeOut(animationSpec = tween(durationMillis = 170, easing = FastOutLinearInEasing))
-                                    )
-                                }
-                                initialState == PanelOverlayMode.INLINE_SEARCH && targetState == PanelOverlayMode.FULL_PANEL -> {
-                                    fadeIn(tween(160, easing = FastOutSlowInEasing))
-                                        .togetherWith(ExitTransition.None)
-                                        .using(SizeTransform(clip = false))
-                                }
-                                initialState == PanelOverlayMode.FULL_PANEL && targetState == PanelOverlayMode.INLINE_SEARCH -> {
-                                    EnterTransition.None
-                                        .togetherWith(fadeOut(tween(130, easing = FastOutLinearInEasing)))
-                                        .using(SizeTransform(clip = false))
-                                }
-                                else -> {
-                                    EnterTransition.None
-                                        .togetherWith(ExitTransition.None)
-                                        .using(SizeTransform(clip = false))
-                                }
-                            }
-                        },
+                        transitionSpec = { panelOverlayTransitionSpec() },
                         label = "floating_full_panel_transition",
                         modifier = Modifier.matchParentSize()
                     ) { mode ->
@@ -459,10 +496,24 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                 ) {
                     val dockedOverlayBackdrop = rememberLayerBackdrop()
                     val shouldRecordOverlayBackdrop = isResizeMode || clipboardItemWithOptions != null
+                    val dockedEnterProgress = remember { Animatable(if (animateDockedReturn) 0f else 1f) }
+                    LaunchedEffect(Unit) {
+                        if (dockedEnterProgress.value < 1f) {
+                            dockedEnterProgress.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(durationMillis = 170, easing = FastOutSlowInEasing)
+                            )
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .wrapContentHeight()
+                            .graphicsLayer {
+                                val p = dockedEnterProgress.value
+                                alpha = p
+                                translationY = (1f - p) * 24f
+                            }
                             .onSizeChanged { size ->
                                 viewModel.updateDockedCardHeightPx(size.height)
                             }
@@ -551,7 +602,10 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
 
                 val mainSectionAlphaState = animateFloatAsState(
                     targetValue = if (isFullPanel && !isSearchActive) 0f else 1f,
-                    animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+                    animationSpec = tween(
+                        durationMillis = if (isFullPanel && !isSearchActive) 125 else 150,
+                        easing = PanelEnterEasing
+                    ),
                     label = "main_section_fade"
                 )
 
@@ -567,7 +621,13 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .graphicsLayer { alpha = mainSectionAlphaState.value }
+                                .graphicsLayer {
+                                    val a = mainSectionAlphaState.value
+                                    alpha = a
+                                    val s = 0.985f + 0.015f * a
+                                    scaleX = s
+                                    scaleY = s
+                                }
                         ) {
                             Box(modifier = Modifier.fillMaxWidth().height(46.dp)) {
                                 SuggestionsBarSection(viewModel, keyboardTheme)
@@ -579,7 +639,7 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                                     .wrapContentHeight(),
                                 contentAlignment = Alignment.TopCenter
                             ) {
-                                KeyboardMainSection(viewModel, keyboardTheme, hasBackgroundImage)
+                                KeyboardMainSection(viewModel, keyboardTheme, hasBackgroundImage, mainSectionAlphaState)
                                 androidx.compose.animation.AnimatedVisibility(
                                     visible = isFullPanel && isClipboardEditActive,
                                     enter = fadeIn(tween(140, easing = FastOutSlowInEasing)),
@@ -621,47 +681,10 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                             }
                         }
 
-                        // Capa 2: Panel de Emojis/Credenciales/Idioma a pantalla completa con Animación Material 3 Expressive y Shadow Mask
+                        // Capa 2: Panel de Emojis/Credenciales/Idioma a pantalla completa con Animación Fluida y Shadow Mask
                         AnimatedContent(
                             targetState = panelOverlayMode,
-                            transitionSpec = {
-                                when {
-                                    initialState == PanelOverlayMode.NONE && targetState == PanelOverlayMode.FULL_PANEL -> {
-                                        (slideInVertically(
-                                            initialOffsetY = { (it * 0.18f).toInt() },
-                                            animationSpec = spring(
-                                                dampingRatio = 0.82f,
-                                                stiffness = 380f
-                                            )
-                                        ) + fadeIn(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing))).togetherWith(
-                                            fadeOut(animationSpec = tween(160, easing = FastOutLinearInEasing))
-                                        )
-                                    }
-                                    initialState == PanelOverlayMode.FULL_PANEL && targetState == PanelOverlayMode.NONE -> {
-                                        fadeIn(animationSpec = tween(200, easing = FastOutSlowInEasing)).togetherWith(
-                                            slideOutVertically(
-                                                targetOffsetY = { (it * 0.12f).toInt() },
-                                                animationSpec = tween(durationMillis = 190, easing = FastOutLinearInEasing)
-                                            ) + fadeOut(animationSpec = tween(durationMillis = 180, easing = FastOutLinearInEasing))
-                                        )
-                                    }
-                                    initialState == PanelOverlayMode.INLINE_SEARCH && targetState == PanelOverlayMode.FULL_PANEL -> {
-                                        fadeIn(tween(160, easing = FastOutSlowInEasing))
-                                            .togetherWith(ExitTransition.None)
-                                            .using(SizeTransform(clip = false))
-                                    }
-                                    initialState == PanelOverlayMode.FULL_PANEL && targetState == PanelOverlayMode.INLINE_SEARCH -> {
-                                        EnterTransition.None
-                                            .togetherWith(fadeOut(tween(130, easing = FastOutLinearInEasing)))
-                                            .using(SizeTransform(clip = false))
-                                    }
-                                    else -> {
-                                        EnterTransition.None
-                                            .togetherWith(ExitTransition.None)
-                                            .using(SizeTransform(clip = false))
-                                    }
-                                }
-                            },
+                            transitionSpec = { panelOverlayTransitionSpec() },
                             label = "m3_expressive_emoji_transition",
                             modifier = Modifier.matchParentSize()
                         ) { mode ->
@@ -718,14 +741,8 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                 CompositionLocalProvider(LocalAppBackdrop provides dockedOverlayBackdrop) {
                     AnimatedVisibility(
                         visible = isResizeMode,
-                        enter = fadeIn(tween(160, easing = FastOutSlowInEasing)) + scaleIn(
-                            initialScale = 0.96f,
-                            animationSpec = tween(160, easing = FastOutSlowInEasing)
-                        ),
-                        exit = fadeOut(tween(130, easing = FastOutLinearInEasing)) + scaleOut(
-                            targetScale = 0.96f,
-                            animationSpec = tween(130, easing = FastOutLinearInEasing)
-                        ),
+                        enter = fadeIn(tween(140, easing = FastOutSlowInEasing)),
+                        exit = ExitTransition.None,
                         modifier = Modifier.matchParentSize()
                     ) {
                         ResizeOverlay(

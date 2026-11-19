@@ -82,8 +82,8 @@
     <string name="setting_secondary_language">Idioma secundario (Bilingüe)</string>
     <string name="setting_secondary_language_title">Seleccionar idioma secundario</string>
     <string name="setting_layout_type">Distribución del teclado</string>
-    <string name="setting_layout_default">Predeterminada (Optimización Hexagonal)</string>
-    <string name="setting_layout_qwerty">QWERTY (Clásica)</string>
+    <string name="setting_layout_default">Optimización Hexagonal</string>
+    <string name="setting_layout_qwerty">QWERTY</string>
     <string name="setting_number_row">Fila de números (QWERTY)</string>
 <!--    <string name="setting_number_row_summary">Mostrar una fila adicional de números en el teclado QWERTY estándar</string>-->
     <string name="setting_number_row_off">Desactivado</string>

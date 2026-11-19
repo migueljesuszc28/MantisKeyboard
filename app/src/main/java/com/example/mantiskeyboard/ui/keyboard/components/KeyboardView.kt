@@ -27,7 +27,9 @@ import kotlin.math.*
 
 class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context, attrs) {
 
-    private val engine = KeyboardLayoutEngine()
+    private val engine = KeyboardLayoutEngine().apply {
+        layoutType = ThemeUtils.DEFAULT_LAYOUT_TYPE
+    }
     private val renderer = KeyboardRenderer(context)
 
     init {
@@ -95,7 +97,7 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
             }
         }
 
-    var layoutType: String = "default"
+    var layoutType: String = ThemeUtils.DEFAULT_LAYOUT_TYPE
         set(value) {
             val changed = (field != value) || (engine.layoutType != value)
             val modeSwitched = (field != value) && isAttachedToWindow && width > 0 && height > 0 && keys.isNotEmpty()
@@ -173,6 +175,7 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
     private var cachedLongPressTimeout: Long = 259L
     private var cachedKeyboardHeight: Int = 50
     var isResizeMode: Boolean = false
+    var hasPendingCommittedHeight: Boolean = false
 
     private val viewScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var prefsJob: Job? = null
@@ -366,7 +369,7 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         vibrationEnabled = prefs[ThemeUtils.KEYBOARD_VIBRATION] ?: true
         soundEnabled = prefs[ThemeUtils.KEYBOARD_SOUND] ?: true
         cachedLongPressTimeout = (prefs[ThemeUtils.LONG_PRESS_DURATION] ?: 259).toLong()
-        val newHeight = if (!isResizeMode) (prefs[ThemeUtils.KEYBOARD_HEIGHT] ?: 50) else cachedKeyboardHeight
+        val newHeight = if (!isResizeMode && !hasPendingCommittedHeight) (prefs[ThemeUtils.KEYBOARD_HEIGHT] ?: 50) else cachedKeyboardHeight
         val newHexKeyScale = ThemeUtils.getHexKeySize(prefs) / 100f
         val newQwertyKeyScale = ThemeUtils.getQwertyKeySize(prefs) / 100f
         val newHexCorner = ThemeUtils.hexCornerPercentToRounding(ThemeUtils.getHexKeyCornerRadius(prefs))
@@ -583,6 +586,9 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
     private var customPopupOnSelect: ((String) -> Unit)? = null
     private var isHybridLongPress = false
     private var hasDraggedSinceLongPress = false
+    private var longPressStartWindowX = 0f
+    private var longPressStartWindowY = 0f
+    private val longPressDragThresholdPx: Float get() = 6f * resources.displayMetrics.density
     private var longPressTriggered = false
     private var longPressStarted = false
     private val longPressTimeout: Long get() = cachedLongPressTimeout
@@ -590,14 +596,32 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         pressedKey?.let { hit ->
             if (hit.alternatives.isNotEmpty() && !isGestureActive) {
                 longPressStarted = true
-                isHybridLongPress = false
+                isHybridLongPress = true
                 hasDraggedSinceLongPress = false
-                keyPreviewManager.dismissPreview(immediate = true)
+                keyPreviewManager.dismissAllPreviews(immediate = true)
                 val loc = IntArray(2)
                 getLocationInWindow(loc)
                 val windowX = loc[0] + hit.cx
                 val windowY = loc[1] + hit.cy
-                longPressPopupManager.showLongPressPopup(this, hit, windowX, windowY, popupScaleForKey(hit))
+                longPressStartWindowX = windowX
+                longPressStartWindowY = windowY
+                val isUpper = shifted || capsLock
+                longPressPopupManager.showLongPressPopup(
+                    parentView = this,
+                    key = hit,
+                    keyWindowX = windowX,
+                    keyWindowY = windowY,
+                    popupScale = popupScaleForKey(hit),
+                    shifted = isUpper,
+                    onTapSelect = { selected ->
+                        handleKeyLongPressSelection(hit, selected)
+                    },
+                    onDismiss = {
+                        longPressStarted = false
+                        isHybridLongPress = false
+                        hasDraggedSinceLongPress = false
+                    }
+                )
             }
         }
     }
@@ -640,7 +664,7 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
 
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
         super.onSizeChanged(w, h, ow, oh)
-        if (w != ow || keys.isEmpty()) {
+        if (w != ow || h != oh || keys.isEmpty()) {
             buildLayout(w.toFloat())
         }
     }
@@ -1109,6 +1133,59 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         keyPreviewManager.showPreview(this, key, windowX, windowY, label, isRect, popupScaleForKey(key), pointerId)
     }
 
+    val isLongPressPopupShowing: Boolean
+        get() = longPressPopupManager.isShowing
+
+    fun wasPopupRecentlyDismissedByOutsideTouch(): Boolean =
+        longPressPopupManager.wasRecentlyDismissedByOutsideTouch()
+
+    fun showEmojiVariationPopup(
+        anchorView: View = this,
+        variationRows: List<List<String>>,
+        currentVariant: String,
+        cellWindowCenterX: Float,
+        cellWindowCenterY: Float,
+        cellWidthPx: Float,
+        cellHeightPx: Float,
+        fingerWindowX: Float = cellWindowCenterX,
+        fingerWindowY: Float = cellWindowCenterY,
+        onSelect: (String) -> Unit,
+        onDismiss: (() -> Unit)? = null
+    ) {
+        if (anchorView.windowToken == null || variationRows.isEmpty()) return
+        var selectionHandled = false
+        val invokeSelectOnce: (String) -> Unit = { picked ->
+            if (!selectionHandled) {
+                selectionHandled = true
+                customPopupOnSelect = null
+                onSelect(picked)
+            }
+        }
+        customPopupOnSelect = invokeSelectOnce
+        isHybridLongPress = true
+        longPressStarted = true
+        hasDraggedSinceLongPress = false
+        longPressStartWindowX = fingerWindowX
+        longPressStartWindowY = fingerWindowY
+        longPressPopupManager.showEmojiVariationPopup(
+            parentView = anchorView,
+            variationRows = variationRows,
+            currentVariant = currentVariant,
+            cellWindowCenterX = cellWindowCenterX,
+            cellWindowCenterY = cellWindowCenterY,
+            cellWidthPx = cellWidthPx,
+            cellHeightPx = cellHeightPx,
+            onTapSelect = invokeSelectOnce,
+            onDismiss = {
+                customPopupOnSelect = null
+                longPressStarted = false
+                isHybridLongPress = false
+                hasDraggedSinceLongPress = false
+                onDismiss?.invoke()
+            }
+        )
+    }
+
     fun showPopupForAlternatives(
         screenX: Float,
         screenY: Float,
@@ -1119,60 +1196,97 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         onSelect: (String) -> Unit
     ) {
         if (windowToken == null || alternatives.isEmpty()) return
-        val dummyKey = KeyboardLayoutEngine.Key(
-            display = mainSymbol,
-            type = KeyboardLayoutEngine.KeyType.CHAR,
-            value = mainSymbol,
-            alternatives = alternatives,
-            cx = screenX,
-            cy = screenY,
-            rx = rx,
-            ry = ry,
-            isRectangular = layoutType == "qwerty"
+        showEmojiVariationPopup(
+            anchorView = this,
+            variationRows = listOf(alternatives),
+            currentVariant = mainSymbol,
+            cellWindowCenterX = screenX,
+            cellWindowCenterY = screenY,
+            cellWidthPx = rx * 2f,
+            cellHeightPx = ry * 2f,
+            onSelect = onSelect
         )
-        customPopupOnSelect = onSelect
-        isHybridLongPress = true
-        longPressStarted = true
-        hasDraggedSinceLongPress = false
-        longPressPopupManager.showLongPressPopup(this, dummyKey, screenX, screenY, popupScaleForKey(dummyKey))
     }
 
     fun onLongPressDrag(screenX: Float, screenY: Float) {
         if (!longPressPopupManager.isShowing) return
-        val distFromStart = hypot(screenX - gestureStartX, screenY - gestureStartY)
-        if (distFromStart > 16f) hasDraggedSinceLongPress = true
+        if (!hasDraggedSinceLongPress) {
+            val distFromStart = hypot(screenX - longPressStartWindowX, screenY - longPressStartWindowY)
+            if (distFromStart <= longPressDragThresholdPx) return
+            hasDraggedSinceLongPress = true
+        }
         longPressPopupManager.onDrag(screenX, screenY)
     }
 
-    fun onLongPressRelease() {
-        if (!longPressPopupManager.isShowing) return
-        val selectedChar = longPressPopupManager.onRelease()
-        if (selectedChar != null) {
-            triggerVibration()
-            if (customPopupOnSelect != null) {
-                val cb = customPopupOnSelect
-                customPopupOnSelect = null
-                cb?.invoke(selectedChar)
-            } else {
-                pressedKey?.let { key ->
-                    when (key.type) {
-                        KeyboardLayoutEngine.KeyType.LANGUAGE -> if (selectedChar == "🌐") (context as? KeyboardService)?.showLanguagePicker() else (context as? KeyboardService)?.switchToNextLanguage()
-                        KeyboardLayoutEngine.KeyType.TOGGLE -> switchLayoutByValue(selectedChar)
-                        KeyboardLayoutEngine.KeyType.SYMBOL_PAGE -> { if (selectedChar.toIntOrNull() != null) switchSymbolPageByValue(selectedChar) else fireKey(key) }
-                        KeyboardLayoutEngine.KeyType.FONT_PAGE -> { fontPage = (selectedChar.toIntOrNull() ?: 1) - 1; buildLayout(width.toFloat()); invalidateKeysCache() }
-                        else -> {
-                            listener?.onCharWithPoint(selectedChar, key.cx, key.cy)
-                            listener?.onLongPressSelect(selectedChar)
-                        }
-                    }
-                } ?: run {
-                    listener?.onCharWithPoint(selectedChar, gestureStartX, gestureStartY)
+    private fun handleKeyLongPressSelection(key: KeyboardLayoutEngine.Key?, selectedChar: String) {
+        triggerVibration()
+        if (key != null) {
+            when (key.type) {
+                KeyboardLayoutEngine.KeyType.LANGUAGE ->
+                    if (selectedChar == "🌐") (context as? KeyboardService)?.showLanguagePicker()
+                    else (context as? KeyboardService)?.switchToNextLanguage()
+                KeyboardLayoutEngine.KeyType.TOGGLE -> switchLayoutByValue(selectedChar)
+                KeyboardLayoutEngine.KeyType.SYMBOL_PAGE -> {
+                    if (selectedChar.toIntOrNull() != null) switchSymbolPageByValue(selectedChar)
+                    else fireKey(key)
+                }
+                KeyboardLayoutEngine.KeyType.FONT_PAGE -> {
+                    fontPage = (selectedChar.toIntOrNull() ?: 1) - 1
+                    buildLayout(width.toFloat())
+                    invalidateKeysCache()
+                }
+                else -> {
+                    listener?.onCharWithPoint(selectedChar, key.cx, key.cy)
                     listener?.onLongPressSelect(selectedChar)
+                    if (shifted && !capsLock) {
+                        shifted = false
+                        invalidateKeysCache()
+                    }
                 }
             }
+        } else {
+            listener?.onCharWithPoint(selectedChar, gestureStartX, gestureStartY)
+            listener?.onLongPressSelect(selectedChar)
+            if (shifted && !capsLock) {
+                shifted = false
+                invalidateKeysCache()
+            }
         }
-        hidePopup(immediate = true)
-        longPressStarted = false
+    }
+
+    /**
+     * Finaliza el gesto de pulsación larga.
+     * Retorna `true` si el popup quedó abierto en modo persistente (Tap-to-pick).
+     */
+    fun onLongPressRelease(): Boolean {
+        if (!longPressPopupManager.isShowing) return false
+        val pendingCustomSelect = customPopupOnSelect
+        return when (val result = longPressPopupManager.onRelease(hasDragged = hasDraggedSinceLongPress)) {
+            is LongPressPopupManager.ReleaseResult.KeepOpenSticky -> {
+                longPressStarted = false
+                true
+            }
+            is LongPressPopupManager.ReleaseResult.Selected -> {
+                val selectedChar = result.value
+                customPopupOnSelect = null
+                if (pendingCustomSelect != null) {
+                    pendingCustomSelect.invoke(selectedChar)
+                } else {
+                    handleKeyLongPressSelection(pressedKey, selectedChar)
+                }
+                longPressStarted = false
+                isHybridLongPress = false
+                hasDraggedSinceLongPress = false
+                false
+            }
+            LongPressPopupManager.ReleaseResult.Cancelled -> {
+                customPopupOnSelect = null
+                longPressStarted = false
+                isHybridLongPress = false
+                hasDraggedSinceLongPress = false
+                false
+            }
+        }
     }
 
     fun hidePopup(immediate: Boolean = false) {
@@ -1180,6 +1294,9 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         keyPreviewManager.dismissAllPreviews(immediate)
         longPressPopupManager.dismissPopup()
         customPopupOnSelect = null
+        longPressStarted = false
+        isHybridLongPress = false
+        hasDraggedSinceLongPress = false
     }
 
     private var currentImeAction: Int = EditorInfo.IME_ACTION_NONE
@@ -1195,27 +1312,17 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (!isEnabled) return false
         val action = e.actionMasked; val pointerIndex = e.actionIndex; val pointerId = e.getPointerId(pointerIndex)
         val x = e.getX(pointerIndex); val y = e.getY(pointerIndex)
 
         when (action) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                if (longPressPopupManager.isShowing && !longPressStarted) {
-                    val loc = IntArray(2)
-                    getLocationInWindow(loc)
-                    longPressPopupManager.onDrag(loc[0] + x, loc[1] + y)
-                    val sel = longPressPopupManager.onRelease()
-                    if (sel != null) {
-                        triggerVibration()
-                        if (customPopupOnSelect != null) {
-                            customPopupOnSelect?.invoke(sel)
-                            customPopupOnSelect = null
-                        } else {
-                            pressedKey?.let { listener?.onCharWithPoint(sel, it.cx, it.cy) }
-                            listener?.onLongPressSelect(sel)
-                        }
-                    }
+                if (longPressPopupManager.isShowing) {
                     hidePopup(immediate = true)
+                    return true
+                }
+                if (longPressPopupManager.wasRecentlyDismissedByOutsideTouch()) {
                     return true
                 }
                 hasDraggedSinceLongPress = false
@@ -1266,9 +1373,7 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
                 if (longPressPopupManager.isShowing && pointerId == e.getPointerId(0)) {
                     val loc = IntArray(2)
                     getLocationInWindow(loc)
-                    val distFromStart = hypot(x - gestureStartX, y - gestureStartY)
-                    if (distFromStart > 16f) hasDraggedSinceLongPress = true
-                    longPressPopupManager.onDrag(loc[0] + x, loc[1] + y)
+                    onLongPressDrag(loc[0] + x, loc[1] + y)
                 }
                 else if (pressedKey?.type == KeyboardLayoutEngine.KeyType.SPACE && pointerId == e.getPointerId(0)) {
                     val deltaX = x - lastScrollX

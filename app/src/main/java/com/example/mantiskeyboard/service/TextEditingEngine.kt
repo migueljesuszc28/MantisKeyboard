@@ -2,6 +2,7 @@ package com.example.mantiskeyboard.service
 
 import android.content.Context
 import android.text.InputType
+import android.util.Log
 import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -23,6 +24,10 @@ class TextEditingEngine(
     private val predictionEngine: PredictionEngine,
     private val runAsync: ((() -> Unit) -> Unit)? = null
 ) {
+
+    companion object {
+        private const val TAG = "TextEditingEngine"
+    }
 
     private fun dispatchLearning(block: () -> Unit) {
         if (runAsync != null) {
@@ -112,7 +117,7 @@ class TextEditingEngine(
         symbolsTypedCount: Int,
         onSymbolsTypedCountChanged: (Int) -> Unit,
         onStateUpdated: () -> Unit
-    ) {
+    ): Boolean {
         keyboardView?.let { view ->
             if (view.layoutMode == KeyboardLayoutEngine.LayoutMode.NUMERIC || view.layoutMode == KeyboardLayoutEngine.LayoutMode.SYMBOLS) {
                 if (text == " ") {
@@ -148,12 +153,16 @@ class TextEditingEngine(
         if (text == " " && lastKeyWasSpace && (System.currentTimeMillis() - lastKeyTime < 500)) {
             if (doubleSpacePeriod) {
                 ic.deleteSurroundingText(1, 0)
-                ic.commitText(". ", 1)
+                val committed = ic.commitText(". ", 1)
+                ic.endBatchEdit()
+                if (!committed) {
+                    Log.w(TAG, "handleChar(doubleSpacePeriod) failed: commitText returned false")
+                    return false
+                }
                 lastKeyWasSpace = false
                 lastAutoCorrection = null
-                ic.endBatchEdit()
                 onStateUpdated()
-                return
+                return true
             }
         }
 
@@ -194,28 +203,34 @@ class TextEditingEngine(
 
                     if (correction != null && correction.text != currentClean) {
                         val replacement = if (text == " ") correction.text + " " else correction.text
-                        replaceLastWord(replacement, ic)
-                        lastAutoCorrection = LastCorrection(currentClean, correction.text, separator = text, prev1 = prev1Clean, prev2 = prev2Clean)
-                        lastUndoneCorrection = null
-                        val touchSnapshot = ArrayList(currentWordTouchPoints)
-                        currentWordTouchPoints.clear()
-                        val shouldLearn = allowPersonalizedLearning
-                        dispatchLearning {
-                            if (shouldLearn) {
-                                predictionEngine.learnFromInput(correction.text, prev1Clean, prev2Clean)
+                        val replaced = replaceLastWord(replacement, ic)
+                        if (replaced) {
+                            lastAutoCorrection = LastCorrection(currentClean, correction.text, separator = text, prev1 = prev1Clean, prev2 = prev2Clean)
+                            lastUndoneCorrection = null
+                            val touchSnapshot = ArrayList(currentWordTouchPoints)
+                            currentWordTouchPoints.clear()
+                            val shouldLearn = allowPersonalizedLearning
+                            dispatchLearning {
+                                if (shouldLearn) {
+                                    predictionEngine.learnFromInput(correction.text, prev1Clean, prev2Clean)
+                                }
+                                if (touchSnapshot.isNotEmpty()) {
+                                    predictionEngine.registerConfirmedWordTouch(touchSnapshot, correction.text)
+                                }
                             }
-                            if (touchSnapshot.isNotEmpty()) {
-                                predictionEngine.registerConfirmedWordTouch(touchSnapshot, correction.text)
-                            }
-                        }
-                        performedAutocorrect = true
+                            performedAutocorrect = true
 
-                        if (text == " ") {
+                            if (text == " ") {
+                                ic.endBatchEdit()
+                                lastKeyTime = System.currentTimeMillis()
+                                lastKeyWasSpace = true
+                                onStateUpdated()
+                                return true
+                            }
+                        } else if (text == " ") {
                             ic.endBatchEdit()
-                            lastKeyTime = System.currentTimeMillis()
-                            lastKeyWasSpace = true
-                            onStateUpdated()
-                            return
+                            Log.w(TAG, "handleChar(autocorrect) failed: replaceLastWord returned false")
+                            return false
                         }
                     }
                 }
@@ -252,13 +267,19 @@ class TextEditingEngine(
             lastUndoneCorrection = null
         }
 
-        ic.commitText(text, 1)
+        val committed = ic.commitText(text, 1)
         ic.endBatchEdit()
+
+        if (!committed) {
+            Log.w(TAG, "handleChar failed: commitText returned false for textLength=${text.length}")
+            return false
+        }
 
         lastKeyTime = System.currentTimeMillis()
         lastKeyWasSpace = (text == " ")
 
         onStateUpdated()
+        return true
     }
 
     fun handleDelete(
@@ -270,7 +291,7 @@ class TextEditingEngine(
         allowPersonalizedLearning: Boolean = true,
         onSymbolsTypedCountChanged: (Int) -> Unit,
         onStateUpdated: () -> Unit
-    ) {
+    ): Boolean {
         if (lastSwipedWord != null) {
             val sw = lastSwipedWord!!
             val textBefore = ic.getTextBeforeCursor(sw.length + 1, 0)
@@ -278,12 +299,16 @@ class TextEditingEngine(
                 keyboardView?.triggerVibration(FeedbackManager.HapticType.DELETE)
                 keyboardView?.triggerSound()
                 ic.beginBatchEdit()
-                ic.deleteSurroundingText(sw.length + 1, 0)
+                val deleted = ic.deleteSurroundingText(sw.length + 1, 0)
                 ic.endBatchEdit()
+                if (!deleted) {
+                    Log.w(TAG, "handleDelete(lastSwipedWord) failed: deleteSurroundingText returned false")
+                    return false
+                }
                 lastSwipedWord = null
                 lastKeyWasSpace = false
                 onStateUpdated()
-                return
+                return true
             }
             lastSwipedWord = null
         }
@@ -296,9 +321,13 @@ class TextEditingEngine(
                     keyboardView?.triggerVibration(FeedbackManager.HapticType.DELETE)
                     keyboardView?.triggerSound()
                     ic.beginBatchEdit()
-                    ic.deleteSurroundingText(expectedSuffix.length, 0)
-                    ic.commitText(correction.original, 1)
+                    val deleted = ic.deleteSurroundingText(expectedSuffix.length, 0)
+                    val committed = ic.commitText(correction.original, 1)
                     ic.endBatchEdit()
+                    if (!deleted || !committed) {
+                        Log.w(TAG, "handleDelete(undoCorrection) failed: deleted=$deleted, committed=$committed")
+                        return false
+                    }
                     currentWordTouchPoints.clear()
                     lastUndoneCorrection = correction.original
                     lastAutoCorrection = null
@@ -312,7 +341,7 @@ class TextEditingEngine(
                     }
 
                     onStateUpdated()
-                    return
+                    return true
                 }
             }
         }
@@ -346,10 +375,10 @@ class TextEditingEngine(
             }
             if (symbolsTypedCount > 0) onSymbolsTypedCountChanged(symbolsTypedCount - 1)
         } else {
-            return
+            return true
         }
 
-        if (hasSelection) {
+        val succeeded = if (hasSelection) {
             ic.commitText("", 1)
         } else {
             val textStr = textBefore.toString()
@@ -358,12 +387,19 @@ class TextEditingEngine(
             if (len > 1) {
                 ic.deleteSurroundingText(len, 0)
             } else {
-                ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
-                ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL))
+                val downSent = ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
+                val upSent = ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL))
+                downSent && upSent
             }
         }
 
+        if (!succeeded) {
+            Log.w(TAG, "handleDelete failed: InputConnection rejected delete (hasSelection=$hasSelection)")
+            return false
+        }
+
         onStateUpdated()
+        return true
     }
 
     fun handleDeleteWord(
@@ -371,7 +407,7 @@ class TextEditingEngine(
         keyboardView: KeyboardView?,
         currentWordTouchPoints: CopyOnWriteArrayList<TouchPoint>,
         onStateUpdated: () -> Unit
-    ) {
+    ): Boolean {
         lastAutoCorrection = null
         lastUndoneCorrection = null
         lastSwipedWord = null
@@ -382,13 +418,17 @@ class TextEditingEngine(
         if (!selectedText.isNullOrEmpty()) {
             keyboardView?.triggerVibration(FeedbackManager.HapticType.DELETE)
             keyboardView?.triggerSound()
-            ic.commitText("", 1)
+            val committed = ic.commitText("", 1)
+            if (!committed) {
+                Log.w(TAG, "handleDeleteWord(selection) failed: commitText returned false")
+                return false
+            }
             onStateUpdated()
-            return
+            return true
         }
 
         val textBefore = ic.getTextBeforeCursor(80, 0)?.toString() ?: ""
-        if (textBefore.isEmpty()) return
+        if (textBefore.isEmpty()) return true
 
         var idx = textBefore.length
         if (textBefore[idx - 1] == '\n') {
@@ -416,17 +456,22 @@ class TextEditingEngine(
         }
 
         val deleteLen = (textBefore.length - idx).coerceAtLeast(calculateLastGraphemeLength(textBefore))
-        if (deleteLen <= 0) return
+        if (deleteLen <= 0) return true
 
         keyboardView?.triggerVibration(FeedbackManager.HapticType.DELETE)
         keyboardView?.triggerSound()
         ic.beginBatchEdit()
-        ic.deleteSurroundingText(deleteLen, 0)
+        val deleted = ic.deleteSurroundingText(deleteLen, 0)
         ic.endBatchEdit()
+        if (!deleted) {
+            Log.w(TAG, "handleDeleteWord failed: deleteSurroundingText returned false")
+            return false
+        }
         onStateUpdated()
+        return true
     }
 
-    fun replaceLastWord(newWord: String, ic: InputConnection) {
+    fun replaceLastWord(newWord: String, ic: InputConnection): Boolean {
         ic.beginBatchEdit()
         val textBefore = ic.getTextBeforeCursor(50, 0)
         val textAfter = ic.getTextAfterCursor(30, 0)?.toString() ?: ""
@@ -468,14 +513,20 @@ class TextEditingEngine(
             cleanReplacement
         }
 
-        ic.commitText(replacementText, 1)
+        val committed = ic.commitText(replacementText, 1)
         ic.endBatchEdit()
+
+        if (!committed) {
+            Log.w(TAG, "replaceLastWord failed: commitText returned false")
+            return false
+        }
 
         lastSwipedWord = if (replacedSwiped && replacementText.endsWith(" ")) {
             replacementText.trim()
         } else {
             null
         }
+        return true
     }
 
     fun handleEnter(
@@ -486,7 +537,7 @@ class TextEditingEngine(
         autoCorrectForField: Boolean = true,
         currentWordTouchPoints: CopyOnWriteArrayList<TouchPoint>? = null,
         onStateUpdated: () -> Unit
-    ) {
+    ): Boolean {
         ic.beginBatchEdit()
 
         val before = ic.getTextBeforeCursor(80, 0)?.toString() ?: ""
@@ -512,25 +563,27 @@ class TextEditingEngine(
                         touchPoints = touchSnapshot
                     )
                     if (correction != null && currentClean.isNotEmpty() && correction.text != currentClean) {
-                        replaceLastWord(correction.text, ic)
-                        lastAutoCorrection = LastCorrection(
-                            original = currentClean,
-                            corrected = correction.text,
-                            separator = "\n",
-                            prev1 = prev1Clean,
-                            prev2 = prev2Clean
-                        )
-                        lastUndoneCorrection = null
-                        val shouldLearn = allowPersonalizedLearning
-                        dispatchLearning {
-                            if (shouldLearn) {
-                                predictionEngine.learnFromInput(correction.text, prev1Clean, prev2Clean)
+                        val replaced = replaceLastWord(correction.text, ic)
+                        if (replaced) {
+                            lastAutoCorrection = LastCorrection(
+                                original = currentClean,
+                                corrected = correction.text,
+                                separator = "\n",
+                                prev1 = prev1Clean,
+                                prev2 = prev2Clean
+                            )
+                            lastUndoneCorrection = null
+                            val shouldLearn = allowPersonalizedLearning
+                            dispatchLearning {
+                                if (shouldLearn) {
+                                    predictionEngine.learnFromInput(correction.text, prev1Clean, prev2Clean)
+                                }
+                                if (touchSnapshot.isNotEmpty()) {
+                                    predictionEngine.registerConfirmedWordTouch(touchSnapshot, correction.text)
+                                }
                             }
-                            if (touchSnapshot.isNotEmpty()) {
-                                predictionEngine.registerConfirmedWordTouch(touchSnapshot, correction.text)
-                            }
+                            performedAutocorrect = true
                         }
-                        performedAutocorrect = true
                     }
                 }
             }
@@ -559,16 +612,25 @@ class TextEditingEngine(
 
         val effectiveAction = getEffectiveImeAction(editorInfo)
 
+        var inputAccepted = true
         if (effectiveAction != EditorInfo.IME_ACTION_NONE && effectiveAction != EditorInfo.IME_ACTION_UNSPECIFIED) {
             lastAutoCorrection = null
             lastUndoneCorrection = null
             ic.performEditorAction(effectiveAction)
         } else {
-            ic.commitText("\n", 1)
+            inputAccepted = ic.commitText("\n", 1)
+            if (!inputAccepted) {
+                Log.w(TAG, "handleEnter failed: commitText(\\n) returned false")
+            }
         }
 
         ic.endBatchEdit()
 
+        if (!inputAccepted) {
+            return false
+        }
+
         onStateUpdated()
+        return true
     }
 }

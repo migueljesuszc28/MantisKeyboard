@@ -6,6 +6,10 @@ import android.content.pm.PackageManager
 import androidx.compose.animation.*
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -23,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -260,15 +265,31 @@ fun SuggestionsBarSection(viewModel: KeyboardViewModel, theme: KeyboardTheme) {
                                 ) {
                                     when (activeCenterMode) {
                                         SuggestionsCenterMode.VOICE -> {
+                                            val displayVoiceText = partialVoiceResult.ifEmpty {
+                                                context.getKeyboardString(R.string.voice_listening, currentLocale)
+                                            }
                                             Box(
                                                 modifier = Modifier.fillMaxWidth().height(34.dp),
                                                 contentAlignment = Alignment.Center
                                             ) {
-                                                Text(
-                                                    text = partialVoiceResult.ifEmpty { context.getKeyboardString(R.string.voice_listening, currentLocale) },
-                                                    color = Color(theme.keyboardIconTint),
-                                                    fontSize = 14.sp
-                                                )
+                                                Crossfade(
+                                                    targetState = displayVoiceText,
+                                                    animationSpec = tween(120),
+                                                    label = "voice_partial_crossfade"
+                                                ) { voiceText ->
+                                                    Box(
+                                                        modifier = Modifier.fillMaxSize(),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Text(
+                                                            text = voiceText,
+                                                            color = Color(theme.keyboardIconTint),
+                                                            fontSize = 14.sp,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                         SuggestionsCenterMode.CLIPBOARD_CHIP -> {
@@ -391,6 +412,25 @@ fun SuggestionsBarSection(viewModel: KeyboardViewModel, theme: KeyboardTheme) {
                         }
 
                         // Botón Derecho: Dictado por voz
+                        val voicePulseScale = if (isListening) {
+                            val pulseTransition = rememberInfiniteTransition(label = "voice_mic_pulse")
+                            pulseTransition.animateFloat(
+                                initialValue = 1.0f,
+                                targetValue = 1.16f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+                                    repeatMode = RepeatMode.Reverse
+                                ),
+                                label = "voice_mic_pulse_scale"
+                            ).value
+                        } else {
+                            1.0f
+                        }
+                        val voiceIconTint by animateColorAsState(
+                            targetValue = if (isListening) Color(0xFFFF3B30) else sideIconTint,
+                            animationSpec = tween(180),
+                            label = "voice_icon_tint"
+                        )
                         LiquidGlassSurfaceBox(
                             onClick = {
                                 FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
@@ -420,19 +460,33 @@ fun SuggestionsBarSection(viewModel: KeyboardViewModel, theme: KeyboardTheme) {
                                     }
                                 }
                             },
-                            modifier = Modifier.size(38.dp),
+                            modifier = Modifier
+                                .size(38.dp)
+                                .graphicsLayer {
+                                    scaleX = voicePulseScale
+                                    scaleY = voicePulseScale
+                                },
                             config = glassConfig,
                             shape = CircleShape,
                             highlightAlpha = 0.3f,
                             pressScaleDp = 3.5.dp,
                             fallbackColor = keyboardGlassButtonFallbackColor(theme, glassConfig),
                         ) {
-                            Icon(
-                                imageVector = if (isListening) Icons.Default.Done else Icons.Default.Mic,
-                                contentDescription = context.getKeyboardString(R.string.voice_dictation, currentLocale),
-                                tint = if (isListening) Color.Red else sideIconTint,
-                                modifier = Modifier.size(21.dp)
-                            )
+                            AnimatedContent(
+                                targetState = isListening,
+                                transitionSpec = {
+                                    (scaleIn(initialScale = 0.78f, animationSpec = tween(140)) + fadeIn(tween(140)))
+                                        .togetherWith(scaleOut(targetScale = 0.78f, animationSpec = tween(100)) + fadeOut(tween(100)))
+                                },
+                                label = "voice_mic_icon"
+                            ) { listening ->
+                                Icon(
+                                    imageVector = if (listening) Icons.Default.Done else Icons.Default.Mic,
+                                    contentDescription = context.getKeyboardString(R.string.voice_dictation, currentLocale),
+                                    tint = voiceIconTint,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -494,9 +548,10 @@ fun GboardCapsule(
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
-    if (text.isNullOrEmpty()) {
-        Spacer(modifier = modifier)
-        return
+    val hasText = !text.isNullOrEmpty()
+    var lastText by remember { mutableStateOf(text.orEmpty()) }
+    if (hasText) {
+        lastText = text!!
     }
 
     val interactionSource = remember { MutableInteractionSource() }
@@ -529,30 +584,50 @@ fun GboardCapsule(
     val fontWeight = if (isCenterPrimary) FontWeight.Bold else FontWeight.Medium
     val fontSize = if (isCenterPrimary) 14.5.sp else 13.5.sp
 
-    Surface(
-        modifier = modifier
-            .height(34.dp)
-            .bounceClick(
-                interactionSource = interactionSource,
-                onClick = onClick,
-                onLongClick = onLongClick
-            ),
-        color = bgColor,
-        shape = shape,
-        border = borderStroke
+    Box(
+        modifier = modifier.height(34.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp),
-            contentAlignment = Alignment.Center
+        AnimatedVisibility(
+            visible = hasText,
+            enter = fadeIn(tween(110, easing = FastOutSlowInEasing)) +
+                scaleIn(initialScale = 0.92f, animationSpec = tween(110, easing = FastOutSlowInEasing)),
+            exit = fadeOut(tween(80)) +
+                scaleOut(targetScale = 0.92f, animationSpec = tween(80)),
+            modifier = Modifier.fillMaxSize()
         ) {
-            Text(
-                text = text,
-                color = textColor,
-                fontSize = fontSize,
-                fontWeight = fontWeight,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Surface(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .bounceClick(
+                        interactionSource = interactionSource,
+                        onClick = onClick,
+                        onLongClick = onLongClick
+                    ),
+                color = bgColor,
+                shape = shape,
+                border = borderStroke
+            ) {
+                Crossfade(
+                    targetState = lastText,
+                    animationSpec = tween(durationMillis = 85, easing = FastOutSlowInEasing),
+                    label = "candidate_text_crossfade"
+                ) { displayText ->
+                    Box(
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = displayText,
+                            color = textColor,
+                            fontSize = fontSize,
+                            fontWeight = fontWeight,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
         }
     }
 }

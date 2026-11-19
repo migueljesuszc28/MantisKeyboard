@@ -13,6 +13,9 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -71,6 +74,7 @@ import com.example.mantiskeyboard.ui.keyboard.components.KeyboardLayoutEngine
 import com.example.mantiskeyboard.ui.keyboard.components.KeyboardRenderer
 import com.example.mantiskeyboard.ui.keyboard.components.QWERTY_HEIGHT_SCALE
 import com.example.mantiskeyboard.ui.theme.MantisKeyboardTheme
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -88,6 +92,7 @@ class DimensionsSettingsActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        registerSettingsChildTransitions()
         enableMaxRefreshRate()
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
@@ -128,6 +133,11 @@ class DimensionsSettingsActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    override fun finish() {
+        super.finish()
+        applyPendingCloseSlideTransition()
     }
 }
 
@@ -212,6 +222,7 @@ fun DimensionsSettingsScreen(onBack: () -> Unit) {
     var qwertyCorner by remember { mutableIntStateOf(ThemeUtils.DEFAULT_QWERTY_KEY_CORNER_RADIUS) }
     var qwertyPopupScale by remember { mutableIntStateOf(ThemeUtils.DEFAULT_QWERTY_POPUP_SCALE) }
     var initializedFromPrefs by remember { mutableStateOf(isInspection) }
+    var resetAnimationJob by remember { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(prefs) {
         val loaded = prefs ?: return@LaunchedEffect
@@ -339,7 +350,10 @@ fun DimensionsSettingsScreen(onBack: () -> Unit) {
                         max = 100,
                         icon = Icons.Default.FitScreen,
                         isLoaded = hasLoaded,
-                        onValueChange = { hexSize = it },
+                        onValueChange = {
+                            resetAnimationJob?.cancel()
+                            hexSize = it
+                        },
                         onPersist = { finalVal ->
                             scope.launch {
                                 withContext(NonCancellable) {
@@ -357,7 +371,10 @@ fun DimensionsSettingsScreen(onBack: () -> Unit) {
                         max = 100,
                         icon = Icons.Default.RoundedCorner,
                         isLoaded = hasLoaded,
-                        onValueChange = { hexCorner = it },
+                        onValueChange = {
+                            resetAnimationJob?.cancel()
+                            hexCorner = it
+                        },
                         onPersist = { finalVal ->
                             scope.launch {
                                 withContext(NonCancellable) {
@@ -375,7 +392,10 @@ fun DimensionsSettingsScreen(onBack: () -> Unit) {
                         max = 150,
                         icon = Icons.Default.OpenInFull,
                         isLoaded = hasLoaded,
-                        onValueChange = { hexPopupScale = it },
+                        onValueChange = {
+                            resetAnimationJob?.cancel()
+                            hexPopupScale = it
+                        },
                         onPersist = { finalVal ->
                             scope.launch {
                                 withContext(NonCancellable) {
@@ -415,7 +435,10 @@ fun DimensionsSettingsScreen(onBack: () -> Unit) {
                         max = 100,
                         icon = Icons.Default.FitScreen,
                         isLoaded = hasLoaded,
-                        onValueChange = { qwertySize = it },
+                        onValueChange = {
+                            resetAnimationJob?.cancel()
+                            qwertySize = it
+                        },
                         onPersist = { finalVal ->
                             scope.launch {
                                 withContext(NonCancellable) {
@@ -433,7 +456,10 @@ fun DimensionsSettingsScreen(onBack: () -> Unit) {
                         max = 100,
                         icon = Icons.Default.RoundedCorner,
                         isLoaded = hasLoaded,
-                        onValueChange = { qwertyCorner = it },
+                        onValueChange = {
+                            resetAnimationJob?.cancel()
+                            qwertyCorner = it
+                        },
                         onPersist = { finalVal ->
                             scope.launch {
                                 withContext(NonCancellable) {
@@ -451,7 +477,10 @@ fun DimensionsSettingsScreen(onBack: () -> Unit) {
                         max = 150,
                         icon = Icons.Default.OpenInFull,
                         isLoaded = hasLoaded,
-                        onValueChange = { qwertyPopupScale = it },
+                        onValueChange = {
+                            resetAnimationJob?.cancel()
+                            qwertyPopupScale = it
+                        },
                         onPersist = { finalVal ->
                             scope.launch {
                                 withContext(NonCancellable) {
@@ -480,15 +509,32 @@ fun DimensionsSettingsScreen(onBack: () -> Unit) {
                 ) {
                     LiquidGlassButton(
                         onClick = {
-                            hexSize = ThemeUtils.DEFAULT_HEX_KEY_SIZE
-                            hexCorner = ThemeUtils.DEFAULT_HEX_KEY_CORNER_RADIUS
-                            hexPopupScale = ThemeUtils.DEFAULT_HEX_POPUP_SCALE
-                            qwertySize = ThemeUtils.DEFAULT_QWERTY_KEY_SIZE
-                            qwertyCorner = ThemeUtils.DEFAULT_QWERTY_KEY_CORNER_RADIUS
-                            qwertyPopupScale = ThemeUtils.DEFAULT_QWERTY_POPUP_SCALE
+                            resetAnimationJob?.cancel()
+                            val startHexSize = hexSize
+                            val startHexCorner = hexCorner
+                            val startHexPopupScale = hexPopupScale
+                            val startQwertySize = qwertySize
+                            val startQwertyCorner = qwertyCorner
+                            val startQwertyPopupScale = qwertyPopupScale
+
                             scope.launch {
                                 withContext(NonCancellable) {
                                     ThemeUtils.resetDimensionsSettings(context)
+                                }
+                            }
+                            resetAnimationJob = scope.launch {
+                                val progress = Animatable(0f)
+                                progress.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
+                                ) {
+                                    val t = value
+                                    hexSize = (startHexSize + (ThemeUtils.DEFAULT_HEX_KEY_SIZE - startHexSize) * t).roundToInt()
+                                    hexCorner = (startHexCorner + (ThemeUtils.DEFAULT_HEX_KEY_CORNER_RADIUS - startHexCorner) * t).roundToInt()
+                                    hexPopupScale = (startHexPopupScale + (ThemeUtils.DEFAULT_HEX_POPUP_SCALE - startHexPopupScale) * t).roundToInt()
+                                    qwertySize = (startQwertySize + (ThemeUtils.DEFAULT_QWERTY_KEY_SIZE - startQwertySize) * t).roundToInt()
+                                    qwertyCorner = (startQwertyCorner + (ThemeUtils.DEFAULT_QWERTY_KEY_CORNER_RADIUS - startQwertyCorner) * t).roundToInt()
+                                    qwertyPopupScale = (startQwertyPopupScale + (ThemeUtils.DEFAULT_QWERTY_POPUP_SCALE - startQwertyPopupScale) * t).roundToInt()
                                 }
                             }
                             Toast.makeText(context, R.string.reset_dimensions_toast, Toast.LENGTH_SHORT).show()

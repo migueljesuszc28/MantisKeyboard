@@ -3,6 +3,7 @@ package com.example.mantiskeyboard.logic.engine
 import android.content.Context
 import android.graphics.PointF
 import androidx.core.content.edit
+import com.example.mantiskeyboard.data.repository.ThemeUtils
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
@@ -27,7 +28,7 @@ class TouchCalibrationManager(private val context: Context? = null) {
     private val sampleCounter = AtomicInteger(0)
 
     @Volatile
-    var currentLayoutType: String = "default"
+    var currentLayoutType: String = ThemeUtils.DEFAULT_LAYOUT_TYPE
         private set
 
     @Volatile
@@ -38,7 +39,7 @@ class TouchCalibrationManager(private val context: Context? = null) {
     private var currentAvgKeyPitch: Float = DEFAULT_PITCH_PX
 
     private fun activeProfileKey(layoutType: String = currentLayoutType, floating: Boolean = isFloatingMode): String {
-        val base = layoutType.ifBlank { "default" }
+        val base = layoutType.ifBlank { ThemeUtils.DEFAULT_LAYOUT_TYPE }
         return if (floating) "${base}_floating" else base
     }
 
@@ -57,7 +58,7 @@ class TouchCalibrationManager(private val context: Context? = null) {
     }
 
     fun setLayoutType(layoutType: String) {
-        currentLayoutType = layoutType.ifBlank { "default" }
+        currentLayoutType = layoutType.ifBlank { ThemeUtils.DEFAULT_LAYOUT_TYPE }
     }
 
     fun setFloatingMode(floating: Boolean) {

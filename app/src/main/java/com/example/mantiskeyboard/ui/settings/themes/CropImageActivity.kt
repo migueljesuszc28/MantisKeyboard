@@ -47,6 +47,8 @@ import com.example.mantiskeyboard.ui.component.LiquidGlassButton
 import com.example.mantiskeyboard.ui.component.LiquidGlassIconButton
 import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
 import com.example.mantiskeyboard.ui.component.backdrop.backdrops.rememberLayerBackdrop
+import com.example.mantiskeyboard.ui.settings.applyPendingCloseSlideTransition
+import com.example.mantiskeyboard.ui.settings.registerSettingsChildTransitions
 import com.example.mantiskeyboard.ui.settings.rememberMorphingShape
 import com.example.mantiskeyboard.ui.theme.MantisKeyboardTheme
 import java.io.File
@@ -56,6 +58,7 @@ class CropImageActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        registerSettingsChildTransitions()
         enableMaxRefreshRate()
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -82,6 +85,11 @@ class CropImageActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun finish() {
+        super.finish()
+        applyPendingCloseSlideTransition()
     }
 }
 

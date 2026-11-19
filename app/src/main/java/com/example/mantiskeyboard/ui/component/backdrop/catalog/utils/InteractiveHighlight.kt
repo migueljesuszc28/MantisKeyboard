@@ -8,6 +8,7 @@
 package com.convx.music.ui.component.backdrop.catalog.utils
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.spring
@@ -38,10 +39,11 @@ class InteractiveHighlight(
      * it spreads (the "let go" pulse in the reference clip). Off for buttons.
      */
     private val releasePulse: Boolean = false,
+    private val stopOnConsumed: Boolean = true,
+    private val pressProgressAnimationSpec: AnimationSpec<Float> = spring(0.5f, 300f, 0.001f),
 ) {
     private val pulse = Animatable(1f)
     private var pulseCenter = Offset.Zero
-    private val pressProgressAnimationSpec = spring(0.5f, 300f, 0.001f)
     private val positionAnimationSpec = spring(0.5f, 300f, Offset.VisibilityThreshold)
     private val pressProgressAnimation = Animatable(0f, 0.001f)
     private val positionAnimation = Animatable(Offset.Zero, Offset.VectorConverter, Offset.VisibilityThreshold)
@@ -99,8 +101,9 @@ class InteractiveHighlight(
         drawContent()
     }
 
-    val gestureModifier: Modifier = Modifier.pointerInput(animationScope) {
+    val gestureModifier: Modifier = Modifier.pointerInput(animationScope, stopOnConsumed) {
         inspectDragGestures(
+            stopOnConsumed = stopOnConsumed,
             onDragStart = { down ->
                 startPosition = down.position
                 animationScope.launch {

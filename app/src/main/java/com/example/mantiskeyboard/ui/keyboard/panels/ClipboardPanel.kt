@@ -3,6 +3,7 @@ package com.example.mantiskeyboard.ui.keyboard.panels
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -82,7 +83,6 @@ import com.example.mantiskeyboard.logic.managers.ClipboardItem
 import com.example.mantiskeyboard.logic.managers.FeedbackManager
 import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
 import com.example.mantiskeyboard.ui.component.LocalGlassEffectConfig
-import com.example.mantiskeyboard.ui.component.rememberSavedGlassEffectConfig
 import com.example.mantiskeyboard.ui.keyboard.components.PanelHeader
 import com.example.mantiskeyboard.ui.keyboard.components.rememberKeyBorderStroke
 import com.example.mantiskeyboard.ui.keyboard.components.rememberMorphingShape
@@ -131,10 +131,10 @@ fun ClipboardPanel(
     val parentBackdrop = LocalAppBackdrop.current
     val scrollBackdrop = rememberLayerBackdrop()
     val combinedBackdrop = rememberCombinedBackdrop(parentBackdrop, scrollBackdrop)
-    val savedGlassConfig = rememberSavedGlassEffectConfig()
+    val baseGlassConfig = LocalGlassEffectConfig.current
     val isGlassTheme = theme.id == "glass"
     val isDark = Color(theme.keyTextColor).luminance() > 0.5f
-    val glassConfig = remember(theme, savedGlassConfig) {
+    val glassConfig = remember(theme, baseGlassConfig) {
         val glassTint = if (theme.id == "m3_dynamic") {
             Color(theme.backgroundColor)
         } else if (isGlassTheme) {
@@ -145,9 +145,9 @@ fun ClipboardPanel(
         val targetOpacity = if (isGlassTheme) {
             if (isDark) 0.28f else 0.40f
         } else {
-            savedGlassConfig.surfaceOpacity
+            baseGlassConfig.surfaceOpacity
         }
-        savedGlassConfig.copy(
+        baseGlassConfig.copy(
             surfaceTintColor = glassTint,
             surfaceOpacity = targetOpacity,
             textColor = Color(theme.keyboardIconTint)
@@ -240,61 +240,75 @@ fun ClipboardPanel(
                             .fillMaxSize()
                             .layerBackdrop(scrollBackdrop)
                     ) {
-                    if (history.isEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(top = topPadding, bottom = bottomPadding),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = context.getKeyboardString(R.string.clip_empty, currentLocale),
-                                color = Color(theme.keyTextColor).copy(alpha = 0.7f),
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                        }
-                    } else {
-                        val sortedHistory = remember(history) {
-                            history.sortedWith(
-                                compareByDescending<ClipboardItem> { it.isPinned }
-                                    .thenByDescending { it.timestamp }
-                            )
-                        }
-                        LazyVerticalStaggeredGrid(
-                            columns = StaggeredGridCells.Fixed(2),
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(
-                                start = 12.dp,
-                                end = 12.dp,
-                                top = topPadding,
-                                bottom = bottomPadding
-                            ),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalItemSpacing = 8.dp
-                        ) {
-                            items(sortedHistory, key = { "${it.timestamp}_${it.imageUri.orEmpty()}_${it.text.hashCode()}" }) { item ->
-                                val cardInteractionSource = remember { MutableInteractionSource() }
-                                val cardShape = rememberMorphingShape(
-                                    interactionSource = cardInteractionSource,
-                                    restCorner = 16.dp,
-                                    pressedCorner = 10.dp
+                    AnimatedContent(
+                        targetState = history.isEmpty(),
+                        transitionSpec = {
+                            fadeIn(tween(180, easing = FastOutSlowInEasing))
+                                .togetherWith(fadeOut(tween(130)))
+                        },
+                        label = "clipboard_empty_or_grid"
+                    ) { isEmpty ->
+                        if (isEmpty) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(top = topPadding, bottom = bottomPadding),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = context.getKeyboardString(R.string.clip_empty, currentLocale),
+                                    color = Color(theme.keyTextColor).copy(alpha = 0.7f),
+                                    style = MaterialTheme.typography.bodyMedium
                                 )
-                                Surface(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .wrapContentHeight()
-                                        .combinedClickable(
-                                            onClick = { 
-                                                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                                onItemSelected(item) 
-                                            },
-                                            onLongClick = { 
-                                                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.LONG_PRESS)
-                                                onLongPress(item) 
-                                            },
-                                            interactionSource = cardInteractionSource,
-                                            indication = null
-                                        ),
+                            }
+                        } else {
+                            val sortedHistory = remember(history) {
+                                history.sortedWith(
+                                    compareByDescending<ClipboardItem> { it.isPinned }
+                                        .thenByDescending { it.timestamp }
+                                )
+                            }
+                            LazyVerticalStaggeredGrid(
+                                columns = StaggeredGridCells.Fixed(2),
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(
+                                    start = 12.dp,
+                                    end = 12.dp,
+                                    top = topPadding,
+                                    bottom = bottomPadding
+                                ),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalItemSpacing = 8.dp
+                            ) {
+                                items(sortedHistory, key = { "${it.timestamp}_${it.imageUri.orEmpty()}_${it.text.hashCode()}" }) { item ->
+                                    val cardInteractionSource = remember { MutableInteractionSource() }
+                                    val cardShape = rememberMorphingShape(
+                                        interactionSource = cardInteractionSource,
+                                        restCorner = 16.dp,
+                                        pressedCorner = 10.dp
+                                    )
+                                    Surface(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .wrapContentHeight()
+                                            .animateItem(
+                                                placementSpec = spring(
+                                                    dampingRatio = 0.80f,
+                                                    stiffness = 500f
+                                                )
+                                            )
+                                            .combinedClickable(
+                                                onClick = {
+                                                    FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                                    onItemSelected(item)
+                                                },
+                                                onLongClick = {
+                                                    FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.LONG_PRESS)
+                                                    onLongPress(item)
+                                                },
+                                                interactionSource = cardInteractionSource,
+                                                indication = null
+                                            ),
                                     color = cardColor,
                                     shape = cardShape,
                                     border = borderStroke,
@@ -347,6 +361,7 @@ fun ClipboardPanel(
                                 }
                             }
                         }
+                    }
                     }
                 }
 
@@ -549,25 +564,30 @@ fun ClipboardImageThumbnail(imageUriString: String, modifier: Modifier = Modifie
         }
     }
 
-    val loadedBitmap = bitmap
-    if (loadedBitmap != null) {
-        Image(
-            bitmap = loadedBitmap.asImageBitmap(),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = modifier
-                .fillMaxWidth()
-                .height(90.dp)
-        )
-    } else {
-        Box(
-            modifier = modifier
-                .fillMaxWidth()
-                .height(90.dp)
-                .background(Color.Gray.copy(alpha = 0.2f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(Icons.Default.Image, contentDescription = null, tint = Color.Gray)
+    Crossfade(
+        targetState = bitmap,
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        label = "clipboard_thumbnail_crossfade"
+    ) { loadedBitmap ->
+        if (loadedBitmap != null) {
+            Image(
+                bitmap = loadedBitmap.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = modifier
+                    .fillMaxWidth()
+                    .height(90.dp)
+            )
+        } else {
+            Box(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .height(90.dp)
+                    .background(Color.Gray.copy(alpha = 0.2f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.Image, contentDescription = null, tint = Color.Gray)
+            }
         }
     }
 }
