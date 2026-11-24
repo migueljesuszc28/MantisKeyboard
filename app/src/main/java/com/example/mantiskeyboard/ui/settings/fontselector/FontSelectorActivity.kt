@@ -47,7 +47,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
-import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
 import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.data.repository.ThemeUtils.enableMaxRefreshRate
@@ -55,7 +55,7 @@ import com.example.mantiskeyboard.ui.component.ExpressiveLoadingScreen
 import com.example.mantiskeyboard.ui.component.LiquidGlassExtendedFloatingActionButton
 import com.example.mantiskeyboard.ui.component.LiquidGlassIconButton
 import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
-import com.example.mantiskeyboard.ui.component.backdrop.backdrops.rememberLayerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.example.mantiskeyboard.ui.theme.MantisKeyboardTheme
 import com.example.mantiskeyboard.ui.theme.NunitoFontFamily
 import kotlinx.coroutines.Dispatchers

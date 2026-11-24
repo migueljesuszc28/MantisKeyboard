@@ -60,8 +60,8 @@ import androidx.core.graphics.toColorInt
 import androidx.core.graphics.withTranslation
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
-import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
-import com.convx.music.ui.component.backdrop.backdrops.rememberCanvasBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
 import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.repository.KeyboardTheme
 import com.example.mantiskeyboard.data.repository.ThemeUtils
@@ -69,7 +69,7 @@ import com.example.mantiskeyboard.data.repository.ThemeUtils.enableMaxRefreshRat
 import com.example.mantiskeyboard.ui.component.LiquidGlassButton
 import com.example.mantiskeyboard.ui.component.LiquidGlassIconButton
 import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
-import com.example.mantiskeyboard.ui.component.backdrop.backdrops.rememberLayerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.example.mantiskeyboard.ui.keyboard.components.KeyboardLayoutEngine
 import com.example.mantiskeyboard.ui.keyboard.components.KeyboardRenderer
 import com.example.mantiskeyboard.ui.keyboard.components.QWERTY_HEIGHT_SCALE

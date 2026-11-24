@@ -16,7 +16,7 @@ android {
         //noinspection OldTargetApi
         targetSdk = 36
         versionCode = 1
-        versionName = "13.4.1"
+        versionName = "13.4.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -86,8 +86,7 @@ dependencies {
     androidTestImplementation(libs.androidx.junit)
     implementation(libs.androidx.dynamicanimation)
     implementation(libs.colorpicker.compose)
-    implementation(libs.cloudy)
-    implementation(libs.haze)
+    implementation(libs.backdrop)
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
     debugImplementation(libs.androidx.ui.tooling)

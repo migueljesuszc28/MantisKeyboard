@@ -53,9 +53,9 @@ import com.example.mantiskeyboard.service.KeyboardService
 import com.example.mantiskeyboard.ui.keyboard.panels.ClipboardImageThumbnail
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
 import kotlinx.coroutines.flow.map
-import com.example.mantiskeyboard.ui.component.backdrop.backdrops.rememberLayerBackdrop
-import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
-import com.convx.music.ui.component.backdrop.catalog.utils.InteractiveHighlight
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.example.mantiskeyboard.ui.component.InteractiveHighlight
 import com.example.mantiskeyboard.ui.component.LiquidGlassSurfaceBox
 import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
 import com.example.mantiskeyboard.ui.component.LocalGlassEffectConfig
@@ -523,7 +523,13 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .wrapContentHeight()
-                            .layerBackdrop(dockedOverlayBackdrop, enabled = shouldRecordOverlayBackdrop)
+                            .then(
+                                if (shouldRecordOverlayBackdrop) {
+                                    Modifier.layerBackdrop(dockedOverlayBackdrop)
+                                } else {
+                                    Modifier
+                                }
+                            )
                     ) {
                     // Capa 1: Registro del Backdrop (Imagen de fondo o Gradiente Ambiental para el tema Glass)
                     val img = blurredBitmap ?: backgroundBitmap

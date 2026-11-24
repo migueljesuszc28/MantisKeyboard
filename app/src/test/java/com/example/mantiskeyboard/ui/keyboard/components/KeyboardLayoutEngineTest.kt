@@ -332,4 +332,102 @@ class KeyboardLayoutEngineTest {
             .first { it.type == KeyboardLayoutEngine.KeyType.CHAR }
         assertEquals(0.45f, hexRoundedKey.cornerRounding, epsilon)
     }
+
+    @Test
+    fun qwertyHorizontalGaps_areConsistentAcrossRowsAndSubModes() {
+        val scales = listOf(0.5f, 0.9f, 1.0f)
+        for (scale in scales) {
+            for (mode in LayoutMode.entries) {
+                val engine = KeyboardLayoutEngine().apply {
+                    layoutType = "qwerty"
+                    language = "es"
+                    isSplitMode = false
+                    qwertyKeyScale = scale
+                    fontPages = LayoutRegistry.fontPages
+                }
+                val keys = engine.buildLayout(width, mode, "basic", 0, shifted = false, capsLock = false)
+                val rows = keys.groupBy { kotlin.math.round(it.cy * 10f) / 10f }
+                    .entries
+                    .sortedBy { it.key }
+                    .map { entry -> entry.value.sortedBy { it.cx } }
+
+                val expectedRowCount = if (mode == LayoutMode.ALPHA && engine.showNumberRow) 5 else 4
+                assertEquals("Expected $expectedRowCount rows in $mode (scale=$scale)", expectedRowCount, rows.size)
+
+                val row0 = rows[0]
+                val expectedGap = (row0[1].cx - row0[1].rx) - (row0[0].cx + row0[0].rx)
+                val expectedLeftEdge = row0.first().cx - row0.first().rx
+                val expectedRightEdge = row0.last().cx + row0.last().rx
+
+                for ((rowIdx, row) in rows.withIndex()) {
+                    val isIndentedNineKeyRow = mode == LayoutMode.FONTS && rowIdx == 1
+                    if (!isIndentedNineKeyRow) {
+                        assertEquals(
+                            "Left edge mismatch on row $rowIdx in $mode (scale=$scale)",
+                            expectedLeftEdge,
+                            row.first().cx - row.first().rx,
+                            epsilon
+                        )
+                        assertEquals(
+                            "Right edge mismatch on row $rowIdx in $mode (scale=$scale)",
+                            expectedRightEdge,
+                            row.last().cx + row.last().rx,
+                            epsilon
+                        )
+                    }
+                    for (i in 0 until row.size - 1) {
+                        val gap = (row[i + 1].cx - row[i + 1].rx) - (row[i].cx + row[i].rx)
+                        assertEquals(
+                            "Gap mismatch between '${row[i].display}' and '${row[i + 1].display}' on row $rowIdx in $mode (scale=$scale)",
+                            expectedGap,
+                            gap,
+                            epsilon
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun qwertySplitModeBottomRowGaps_matchRow0GapWithinEachSide() {
+        val modes = listOf(LayoutMode.ALPHA, LayoutMode.NUMERIC, LayoutMode.SYMBOLS, LayoutMode.FONTS)
+        for (scale in listOf(0.5f, 0.9f, 1.0f)) {
+            for (mode in modes) {
+                val engine = KeyboardLayoutEngine().apply {
+                    layoutType = "qwerty"
+                    language = "es"
+                    isSplitMode = true
+                    qwertyKeyScale = scale
+                    fontPages = LayoutRegistry.fontPages
+                }
+                val keys = engine.buildLayout(width, mode, "basic", 0, shifted = false, capsLock = false)
+                val rows = keys.groupBy { kotlin.math.round(it.cy * 10f) / 10f }
+                    .entries
+                    .sortedBy { it.key }
+                    .map { entry -> entry.value.sortedBy { it.cx } }
+
+                val row0 = rows[0]
+                val expectedGap = (row0[1].cx - row0[1].rx) - (row0[0].cx + row0[0].rx)
+                val expectedLeftEdge = row0.first().cx - row0.first().rx
+                val expectedRightEdge = row0.last().cx + row0.last().rx
+
+                val bottomRow = rows.last()
+                assertEquals(7, bottomRow.size)
+                assertEquals(expectedLeftEdge, bottomRow.first().cx - bottomRow.first().rx, epsilon)
+                assertEquals(expectedRightEdge, bottomRow.last().cx + bottomRow.last().rx, epsilon)
+
+                // Left group: indices 0..3, Right group: indices 4..6 (split gap is between 3 and 4)
+                for (i in listOf(0, 1, 2, 4, 5)) {
+                    val gap = (bottomRow[i + 1].cx - bottomRow[i + 1].rx) - (bottomRow[i].cx + bottomRow[i].rx)
+                    assertEquals(
+                        "Split bottom row gap mismatch between '${bottomRow[i].display}' and '${bottomRow[i + 1].display}' in $mode (scale=$scale)",
+                        expectedGap,
+                        gap,
+                        epsilon
+                    )
+                }
+            }
+        }
+    }
 }

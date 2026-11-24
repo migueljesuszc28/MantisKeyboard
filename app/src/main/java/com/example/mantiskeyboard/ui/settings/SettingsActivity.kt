@@ -60,8 +60,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.core.os.LocaleListCompat
 import androidx.datastore.preferences.core.*
-import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
-import com.convx.music.ui.component.backdrop.backdrops.rememberCanvasBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
 import com.example.mantiskeyboard.data.repository.BackupManager
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.data.repository.ThemeUtils.enableMaxRefreshRate
@@ -71,7 +71,7 @@ import kotlinx.coroutines.launch
 import com.example.mantiskeyboard.ui.component.LiquidGlassButton
 import com.example.mantiskeyboard.ui.component.LiquidGlassIconButton
 import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
-import com.example.mantiskeyboard.ui.component.backdrop.backdrops.rememberLayerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.example.mantiskeyboard.ui.settings.fontselector.FontSelectorActivity
 import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.ui.settings.themes.ThemeSettingsActivity

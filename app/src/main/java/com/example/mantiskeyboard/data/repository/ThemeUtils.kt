@@ -198,6 +198,7 @@ object ThemeUtils {
     val GLASS_LENS_HEIGHT = floatPreferencesKey("glass_lens_height")
     val GLASS_LENS_AMOUNT = floatPreferencesKey("glass_lens_amount")
     val GLASS_SURFACE_OPACITY = floatPreferencesKey("glass_surface_opacity")
+    val GLASS_PREVIOUS_LIQUID_OPACITY = floatPreferencesKey("glass_previous_liquid_opacity")
     val GLASS_DEPTH_EFFECT = booleanPreferencesKey("glass_depth_effect")
     val GLASS_CHROMATIC_ABERRATION = booleanPreferencesKey("glass_chromatic_aberration")
     val CUSTOM_FONT_PATH = stringPreferencesKey("custom_font_path")
@@ -1025,6 +1026,30 @@ object ThemeUtils {
         }
     }
 
+    suspend fun setGlassStyle(context: Context, newStyle: GlassStyle) {
+        var updatedConfig: GlassEffectConfig? = null
+        context.dataStore.edit { prefs ->
+            val current = parseGlassEffectConfig(prefs)
+            if (current.style == newStyle) return@edit
+
+            val newOpacity = when (newStyle) {
+                GlassStyle.TRANSPARENT -> {
+                    prefs[GLASS_PREVIOUS_LIQUID_OPACITY] = current.surfaceOpacity
+                    0.90f
+                }
+                GlassStyle.LIQUID -> {
+                    val previousOpacity = prefs[GLASS_PREVIOUS_LIQUID_OPACITY]
+                    prefs.remove(GLASS_PREVIOUS_LIQUID_OPACITY)
+                    previousOpacity ?: current.surfaceOpacity
+                }
+            }
+            prefs[GLASS_STYLE] = newStyle.name
+            prefs[GLASS_SURFACE_OPACITY] = newOpacity
+            updatedConfig = current.copy(style = newStyle, surfaceOpacity = newOpacity)
+        }
+        updatedConfig?.let { cachedGlassEffectConfig = it }
+    }
+
     suspend fun resetGlassEffectConfig(context: Context) {
         cachedGlassEffectConfig = GlassEffectConfig(blurRadius = 0f, surfaceOpacity = 0.8f)
         context.dataStore.edit { prefs ->
@@ -1035,6 +1060,7 @@ object ThemeUtils {
             prefs.remove(GLASS_LENS_HEIGHT)
             prefs.remove(GLASS_LENS_AMOUNT)
             prefs.remove(GLASS_SURFACE_OPACITY)
+            prefs.remove(GLASS_PREVIOUS_LIQUID_OPACITY)
             prefs.remove(GLASS_DEPTH_EFFECT)
             prefs.remove(GLASS_CHROMATIC_ABERRATION)
         }
@@ -1104,6 +1130,7 @@ object ThemeUtils {
             prefs.remove(GLASS_LENS_HEIGHT)
             prefs.remove(GLASS_LENS_AMOUNT)
             prefs.remove(GLASS_SURFACE_OPACITY)
+            prefs.remove(GLASS_PREVIOUS_LIQUID_OPACITY)
             prefs.remove(GLASS_DEPTH_EFFECT)
             prefs.remove(GLASS_CHROMATIC_ABERRATION)
             prefs.remove(CUSTOM_FONT_PATH)

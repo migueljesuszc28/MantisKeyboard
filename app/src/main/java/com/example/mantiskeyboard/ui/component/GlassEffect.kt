@@ -1,8 +1,3 @@
-/**
- * Convx Project (C) 2026
- * Licensed under GPL-3.0 | See git history for contributors
- */
-
 package com.example.mantiskeyboard.ui.component
 
 import android.app.ActivityManager
@@ -15,39 +10,45 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.ColorMatrixColorFilter
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.isSpecified
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import com.convx.music.ui.component.backdrop.Backdrop
-import com.convx.music.ui.component.backdrop.BackdropEffectScope
-import com.convx.music.ui.component.backdrop.backdrops.emptyBackdrop
-import com.convx.music.ui.component.backdrop.drawBackdrop
-import com.convx.music.ui.component.backdrop.effects.blur
-import com.convx.music.ui.component.backdrop.effects.colorControls
-import com.convx.music.ui.component.backdrop.effects.lens
-import com.convx.music.ui.component.backdrop.poolLens
-import com.convx.music.ui.component.backdrop.highlight.Highlight
-import com.convx.music.ui.component.backdrop.highlight.HighlightStyle
-import com.convx.music.ui.component.backdrop.isRenderEffectSupported
-import com.convx.music.ui.component.backdrop.shadow.Shadow
-import com.example.mantiskeyboard.ui.component.backdrop.backdrops.LayerBackdrop
+import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.BackdropEffectScope
+import com.kyant.backdrop.backdrops.emptyBackdrop
+import com.kyant.backdrop.drawBackdrop
+import com.kyant.backdrop.effects.blur
+import com.kyant.backdrop.effects.colorControls
+import com.kyant.backdrop.effects.lens
+import com.kyant.backdrop.highlight.Highlight
+import com.kyant.backdrop.highlight.HighlightStyle
+import com.kyant.backdrop.isRenderEffectSupported
+import com.kyant.backdrop.shadow.Shadow
 
 /**
  * User-configurable parameters of the liquid glass effect, sourced from DataStore
@@ -83,9 +84,6 @@ data class GlassEffectConfig(
 enum class GlassStyle {
     /** Blur + saturation + lens refraction + specular rim. The default. */
     LIQUID,
-
-    /** Blur and saturation only: no lens, no rim, no chromatic aberration. */
-    BLUR,
 
     /** Translucent tinted fill at the configured opacity. */
     TRANSPARENT,
@@ -195,29 +193,6 @@ val LocalGlassEffectConfig = staticCompositionLocalOf { GlassEffectConfig() }
 /** The backdrop content (app UI) that glass surfaces sample from. */
 val LocalAppBackdrop = staticCompositionLocalOf<Backdrop> { emptyBackdrop() }
 
-/** Processed backdrop shared by surfaces with matching blur and vibrancy settings. */
-@Stable
-class PooledGlass(
-    val backdrop: LayerBackdrop,
-    val blurRadiusDp: Float,
-    val vibrancy: Float,
-)
-
-val LocalPooledGlass = staticCompositionLocalOf<PooledGlass?> { null }
-
-/** True while app-level motion is active. Freeze nested captures during movement. */
-val LocalAppBackdropFrozen = staticCompositionLocalOf<() -> Boolean> { { false } }
-
-/** Reactive state mirror used to pause animations when backdrop capture is frozen. */
-val LocalAppMotionFrozen = staticCompositionLocalOf<State<Boolean>> {
-    object : State<Boolean> {
-        override val value: Boolean get() = false
-    }
-}
-
-/** Optional cache key for reusing glass output over looping video backdrops. */
-val LocalBackdropLoopBucket = staticCompositionLocalOf<(() -> Int)?> { null }
-
 /**
  * Draws a subtle dark outer rim stroke around glass surfaces for high-contrast definition.
  */
@@ -248,26 +223,19 @@ fun Modifier.liquidGlass(
     blurRadiusDp: Float = config.blurRadius,
     highlightAlpha: Float = EdgeHighlightAlpha,
     backdropScale: Float = glassResolutionScale(blurRadiusDp),
-    frozen: () -> Boolean = LocalAppBackdropFrozen.current,
-    loopBucket: (() -> Int)? = LocalBackdropLoopBucket.current,
     outerShadow: Boolean = true,
     backdrop: Backdrop? = null,
     layerBlock: (GraphicsLayerScope.() -> Unit)? = null,
 ): Modifier {
     val glassAllowed = isGlassAllowed()
-    val pool = LocalPooledGlass.current
-    val usePool = backdrop == null &&
-            pool != null &&
-            blurRadiusDp == pool.blurRadiusDp &&
-            config.vibrancy == pool.vibrancy &&
-            !config.chromaticAberration
-    val resolvedBackdrop = backdrop ?: if (usePool) pool.backdrop else if (glassAllowed) LocalAppBackdrop.current else null
+    val resolvedBackdrop = backdrop ?: if (glassAllowed) LocalAppBackdrop.current else null
     val density = LocalDensity.current
-    val resolutionScale = if (usePool) 1f else backdropScale.coerceIn(0.05f, 1f)
+    val resolutionScale = backdropScale.coerceIn(0.05f, 1f)
+    val useScaledLayer = resolutionScale < 0.999f
     val blurPx = with(density) { blurRadiusDp.dp.toPx() } * resolutionScale
     val saturation = glassSaturation(config.vibrancy)
-    val lensHeightPx = with(density) { (config.lensHeight * LENS_MAX_DP).dp.toPx() } * resolutionScale
-    val lensAmountPx = with(density) { (config.lensAmount * LENS_MAX_DP).dp.toPx() } * resolutionScale
+    val lensHeightPx = with(density) { (config.lensHeight * LENS_MAX_DP).dp.toPx() }
+    val lensAmountPx = with(density) { (config.lensAmount * LENS_MAX_DP).dp.toPx() }
 
     val isDark = glassUsesDarkAppearance()
     val baseSurfaceColor = if (isDark) Color(0xFF1E1E22) else Color(0xFFFAFAFA)
@@ -293,45 +261,89 @@ fun Modifier.liquidGlass(
 
     val animatedHighlightAngle = HighlightAngleFrozen
     val shapeBlock: () -> Shape = remember(shape) { { shape } }
-    val plainBlur = config.style == GlassStyle.BLUR
+
+    val scaledLayer = if (useScaledLayer) rememberGraphicsLayer() else null
+    val scaledBlurEffect = remember(useScaledLayer, blurPx) {
+        if (useScaledLayer && blurPx > 0f) {
+            BlurEffect(
+                renderEffect = null,
+                radiusX = blurPx,
+                radiusY = blurPx,
+                edgeTreatment = TileMode.Clamp,
+            )
+        } else {
+            null
+        }
+    }
+    val scaledColorFilter = remember(useScaledLayer, saturation) {
+        if (useScaledLayer && saturation != 1f) {
+            ColorMatrixColorFilter(ColorMatrix().apply { setToSaturation(saturation) })
+        } else {
+            null
+        }
+    }
+
+    val onDrawBackdropBlock: DrawScope.(DrawScope.() -> Unit) -> Unit = remember(
+        scaledLayer,
+        resolutionScale,
+        scaledBlurEffect,
+        scaledColorFilter,
+    ) {
+        if (scaledLayer != null) {
+            { drawBackdropContent ->
+                val scaledSize = IntSize(
+                    width = (size.width * resolutionScale).toInt().coerceAtLeast(1),
+                    height = (size.height * resolutionScale).toInt().coerceAtLeast(1),
+                )
+                if (scaledLayer.renderEffect != scaledBlurEffect) {
+                    scaledLayer.renderEffect = scaledBlurEffect
+                }
+                if (scaledLayer.colorFilter != scaledColorFilter) {
+                    scaledLayer.colorFilter = scaledColorFilter
+                }
+                scaledLayer.record(scaledSize) {
+                    scale(resolutionScale, resolutionScale, pivot = Offset.Zero) {
+                        drawBackdropContent()
+                    }
+                }
+                scale(1f / resolutionScale, 1f / resolutionScale, pivot = Offset.Zero) {
+                    drawLayer(scaledLayer)
+                }
+            }
+        } else {
+            { drawBackdropContent -> drawBackdropContent() }
+        }
+    }
 
     val effectsBlock: BackdropEffectScope.() -> Unit = remember(
+        useScaledLayer,
         saturation,
         blurPx,
         applyEdgeEffects,
-        plainBlur,
         lensHeightPx,
         lensAmountPx,
         config.depthEffect,
         config.chromaticAberration,
-        usePool,
     ) {
         {
-            if (!usePool && saturation != 1f) {
-                colorControls(saturation = saturation)
+            if (!useScaledLayer) {
+                if (saturation != 1f) {
+                    colorControls(saturation = saturation)
+                }
+                if (blurPx > 0f) {
+                    blur(blurPx)
+                }
             }
-            if (!usePool && blurPx > 0f) {
-                blur(blurPx)
-            }
-            if (!plainBlur &&
-                applyEdgeEffects &&
+            if (applyEdgeEffects &&
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 (lensHeightPx > 0f || lensAmountPx > 0f)
             ) {
-                if (usePool) {
-                    poolLens(
-                        refractionHeight = lensHeightPx,
-                        refractionAmount = lensAmountPx,
-                        depthEffect = config.depthEffect,
-                    )
-                } else {
-                    lens(
-                        refractionHeight = lensHeightPx,
-                        refractionAmount = lensAmountPx,
-                        depthEffect = config.depthEffect,
-                        chromaticAberration = config.chromaticAberration,
-                    )
-                }
+                lens(
+                    refractionHeight = lensHeightPx,
+                    refractionAmount = lensAmountPx,
+                    depthEffect = config.depthEffect,
+                    chromaticAberration = config.chromaticAberration,
+                )
             }
         }
     }
@@ -340,8 +352,8 @@ fun Modifier.liquidGlass(
     val rimAlpha = (highlightAlpha * (config.highlightOpacity / EdgeHighlightAlpha)).coerceIn(0f, 1f)
     val animRimColor = animateColorAsState(rimColor.copy(alpha = rimAlpha), glassFade, label = "glassRim")
 
-    val highlightBlock: (() -> Highlight?)? = remember(applyEdgeEffects, plainBlur, animRimColor.value, animatedHighlightAngle) {
-        if (applyEdgeEffects && !plainBlur) {
+    val highlightBlock: (() -> Highlight?)? = remember(applyEdgeEffects, animRimColor.value, animatedHighlightAngle) {
+        if (applyEdgeEffects) {
             {
                 Highlight(
                     width = EdgeHighlightWidth,
@@ -356,8 +368,8 @@ fun Modifier.liquidGlass(
         }
     }
 
-    val shadowBlock: (() -> Shadow?)? = remember(applyEdgeEffects, usePool, outerShadow) {
-        if (applyEdgeEffects && !usePool && outerShadow) ({ Shadow.Default }) else null
+    val shadowBlock: (() -> Shadow?)? = remember(applyEdgeEffects, outerShadow) {
+        if (applyEdgeEffects && outerShadow) ({ Shadow.Default }) else null
     }
 
     val darkRimAlpha = (DarkRimAlpha * (config.highlightOpacity / EdgeHighlightAlpha)).coerceIn(0f, 1f)
@@ -380,12 +392,10 @@ fun Modifier.liquidGlass(
         highlight = highlightBlock,
         shadow = shadowBlock,
         layerBlock = layerBlock,
+        onDrawBackdrop = onDrawBackdropBlock,
         onDrawSurface = surfaceBlock,
-        backdropScale = resolutionScale,
-        frozen = frozen,
-        loopBucket = loopBucket,
     ).then(
-        if (applyEdgeEffects && !plainBlur && darkRimAlpha > 0f) {
+        if (applyEdgeEffects && darkRimAlpha > 0f) {
             Modifier.outerDarkRim(
                 shape = shape,
                 width = DarkRimWidth,

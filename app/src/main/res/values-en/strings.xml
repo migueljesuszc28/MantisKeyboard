@@ -358,11 +358,9 @@
     <string name="glass_enabled_summary">Enable glass effect on keyboard interface</string>
     <string name="glass_style_title">Glass Style</string>
     <string name="glass_style_liquid_summary">Real Liquid Glass (Lens, Gloss &amp; Refraction)</string>
-    <string name="glass_style_blur_summary">Frosted Blur (Soft Blur Only)</string>
     <string name="glass_style_transparent_summary">Simple Tinted Translucent</string>
     <string name="select_glass_style_dialog">Select glass style</string>
     <string name="glass_style_liquid_option">Real Liquid Glass (M3 Refraction)</string>
-    <string name="glass_style_blur_option">Frosted Blur (Soft Blur)</string>
     <string name="section_blur_refraction">Blur &amp; Refraction</string>
     <string name="glass_blur_radius">Blur radius</string>
     <string name="glass_blur_radius_summary">Background blur intensity</string>

@@ -44,8 +44,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastCoerceAtMost
 import androidx.compose.ui.util.lerp
-import com.convx.music.ui.component.backdrop.Backdrop
-import com.convx.music.ui.component.backdrop.catalog.utils.InteractiveHighlight
+import com.kyant.backdrop.Backdrop
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import kotlin.math.abs
 import kotlin.math.atan2

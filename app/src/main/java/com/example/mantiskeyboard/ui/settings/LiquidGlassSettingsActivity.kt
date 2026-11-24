@@ -38,14 +38,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
-import com.convx.music.ui.component.backdrop.backdrops.rememberCanvasBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.example.mantiskeyboard.R
 
 // --- IMPORTACIONES DEL SISTEMA LIQUID GLASS Y BACKDROP DE TU PROYECTO ---
 import com.example.mantiskeyboard.ui.component.*
-import com.example.mantiskeyboard.ui.component.backdrop.*
-import com.example.mantiskeyboard.ui.component.backdrop.backdrops.*
 
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.data.repository.ThemeUtils.enableMaxRefreshRate
@@ -215,7 +214,6 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                             Text(
                                 when (currentConfig.style) {
                                     GlassStyle.LIQUID -> stringResource(R.string.glass_style_liquid_summary)
-                                    GlassStyle.BLUR -> stringResource(R.string.glass_style_blur_summary)
                                     GlassStyle.TRANSPARENT -> stringResource(R.string.glass_style_transparent_summary)
                                 }
                             )
@@ -235,7 +233,6 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                                 Column {
                                     listOf(
                                         GlassStyle.LIQUID to stringResource(R.string.glass_style_liquid_option),
-                                        GlassStyle.BLUR to stringResource(R.string.glass_style_blur_option),
                                         GlassStyle.TRANSPARENT to stringResource(R.string.glass_style_transparent_summary)
                                     ).forEach { (styleOption, label) ->
                                         Row(
@@ -243,10 +240,7 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                                                 .fillMaxWidth()
                                                 .clickable {
                                                     scope.launch {
-                                                        ThemeUtils.saveGlassEffectConfig(
-                                                            context,
-                                                            currentConfig.copy(style = styleOption)
-                                                        )
+                                                        ThemeUtils.setGlassStyle(context, styleOption)
                                                     }
                                                     showStyleDialog = false
                                                 }

@@ -64,8 +64,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
-import com.example.mantiskeyboard.ui.component.backdrop.backdrops.rememberLayerBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.example.mantiskeyboard.data.repository.KeyboardTheme
 import com.example.mantiskeyboard.logic.managers.FeedbackManager
 import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
@@ -252,7 +252,13 @@ fun FloatingKeyboardContainer(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .layerBackdrop(overlayBackdrop, enabled = recordOverlayBackdrop)
+                            .then(
+                                if (recordOverlayBackdrop) {
+                                    Modifier.layerBackdrop(overlayBackdrop)
+                                } else {
+                                    Modifier
+                                }
+                            )
                     ) {
                         val img = backgroundImage
                         val hasImg = img != null && !img.isRecycled

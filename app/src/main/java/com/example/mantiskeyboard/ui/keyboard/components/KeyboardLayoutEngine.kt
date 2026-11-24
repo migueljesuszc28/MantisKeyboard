@@ -471,6 +471,7 @@ class KeyboardLayoutEngine {
         val availW = u - gapWidth
         val keyW = availW / 10.0f
         val dr = (keyW / 2.0f) * 0.95f * qwertyKeyScale
+        val halfGap = (keyW / 2.0f) - dr
 
         val dry = rowMetrics.keyHalfHeight
 
@@ -583,7 +584,7 @@ class KeyboardLayoutEngine {
 
         // --- ROW 2 (+ rowOffset): SHIFT + Z X C V B N M + DELETE ---
         val shiftW = keyW * 1.50f
-        val drShift = (shiftW / 2.0f) * 0.95f * qwertyKeyScale
+        val drShift = shiftW / 2.0f - halfGap
         val shiftCxLeft = shiftW / 2.0f
         val deleteCxRight = u - shiftW / 2.0f
 
@@ -604,7 +605,7 @@ class KeyboardLayoutEngine {
         val row2Chars = listOf("z", "x", "c", "v", "b", "n", "m")
         val middleAvailW = availW - (shiftW * 2.0f)
         val middleKeyW = middleAvailW / 7.0f
-        val drMiddle = (middleKeyW / 2.0f) * 0.95f * qwertyKeyScale
+        val drMiddle = middleKeyW / 2.0f - halfGap
 
         row2Chars.forEachIndexed { i, l ->
             val colX = if (gapWidth <= 0f) {
@@ -643,28 +644,26 @@ class KeyboardLayoutEngine {
         )
 
         // --- ROW 3 (+ rowOffset): ?123 + , + 😀 + Space + . + ↩ ---
-        val marginX = (keyW * (1.0f - qwertyKeyScale)) / 2.0f
-
         val toggleW = keyW * 1.50f
-        val drToggle = (toggleW / 2.0f) * 0.95f * qwertyKeyScale
+        val drToggle = toggleW / 2.0f - halfGap
 
         val commaW = keyW * 1.0f
-        val drComma = (commaW / 2.0f) * 0.95f * qwertyKeyScale
+        val drComma = commaW / 2.0f - halfGap
 
         val emojiW = keyW * 1.0f
-        val drEmoji = (emojiW / 2.0f) * 0.95f * qwertyKeyScale
+        val drEmoji = emojiW / 2.0f - halfGap
 
         val periodW = keyW * 1.0f
-        val drPeriod = (periodW / 2.0f) * 0.95f * qwertyKeyScale
+        val drPeriod = periodW / 2.0f - halfGap
 
         val enterW = keyW * 1.50f
-        val drEnter = (enterW / 2.0f) * 0.95f * qwertyKeyScale
+        val drEnter = enterW / 2.0f - halfGap
 
         val bottomRowY = ry(3 + rowOffset)
 
         if (isSplitMode) {
             val leftSpaceW = keyW * 1.8f
-            val drSpaceL = leftSpaceW / 2.0f - marginX
+            val drSpaceL = leftSpaceW / 2.0f - halfGap
 
             val xToggle = toggleW / 2.0f
             val xComma = toggleW + commaW / 2.0f
@@ -677,7 +676,7 @@ class KeyboardLayoutEngine {
             keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpaceL, cy = bottomRowY, rx = drSpaceL, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
 
             val rightSpaceW = keyW * 1.8f
-            val drSpaceR = rightSpaceW / 2.0f - marginX
+            val drSpaceR = rightSpaceW / 2.0f - halfGap
 
             val xEnter = u - enterW / 2.0f
             val xPeriod = u - enterW - periodW / 2.0f
@@ -688,7 +687,7 @@ class KeyboardLayoutEngine {
             keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = xEnter, cy = bottomRowY, rx = drEnter, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
         } else {
             val spaceW = u - (toggleW + commaW + emojiW + periodW + enterW)
-            val drSpace = spaceW / 2.0f - marginX
+            val drSpace = spaceW / 2.0f - halfGap
 
             val xToggle = toggleW / 2.0f
             val xComma = toggleW + commaW / 2.0f
@@ -716,6 +715,7 @@ class KeyboardLayoutEngine {
         val availW = u - gapWidth
         val keyW = availW / 10.0f
         val dr = (keyW / 2.0f) * 0.95f * qwertyKeyScale
+        val halfGap = (keyW / 2.0f) - dr
 
         val dry = rowMetrics.keyHalfHeight
 
@@ -746,12 +746,12 @@ class KeyboardLayoutEngine {
 
         // --- ROW 2: 8 symbol keys + ⌫ (Delete) ---
         val deleteW = keyW * 1.50f
-        val drDelete = (deleteW / 2.0f) * 0.95f * qwertyKeyScale
+        val drDelete = deleteW / 2.0f - halfGap
         val xDeleteRight = u - deleteW / 2.0f
 
         val symAvailW = u - deleteW
         val symW = symAvailW / 8.0f
-        val drSym = (symW / 2.0f) * 0.95f * qwertyKeyScale
+        val drSym = symW / 2.0f - halfGap
 
         val row2Syms = listOf("%", "*", "\"", "'", ":", ";", "!", "?")
         row2Syms.forEachIndexed { i, l ->
@@ -762,22 +762,20 @@ class KeyboardLayoutEngine {
         keys += Key("⌫", KeyType.DELETE, "DELETE", emptyList(), cx = xDeleteRight, cy = ry(2), rx = drDelete, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
 
         // --- ROW 3: ABC + , + 😀 + Space + . + ↩ ---
-        val marginX = (keyW * (1.0f - qwertyKeyScale)) / 2.0f
-
         val abcW = keyW * 1.50f
-        val drAbc = (abcW / 2.0f) * 0.95f * qwertyKeyScale
+        val drAbc = abcW / 2.0f - halfGap
         val commaW = keyW * 1.0f
-        val drComma = (commaW / 2.0f) * 0.95f * qwertyKeyScale
+        val drComma = commaW / 2.0f - halfGap
         val emojiW = keyW * 1.0f
-        val drEmoji = (emojiW / 2.0f) * 0.95f * qwertyKeyScale
+        val drEmoji = emojiW / 2.0f - halfGap
         val periodW = keyW * 1.0f
-        val drPeriod = (periodW / 2.0f) * 0.95f * qwertyKeyScale
+        val drPeriod = periodW / 2.0f - halfGap
         val enterW = keyW * 1.50f
-        val drEnter = (enterW / 2.0f) * 0.95f * qwertyKeyScale
+        val drEnter = enterW / 2.0f - halfGap
 
         if (isSplitMode) {
             val leftSpaceW = keyW * 1.8f
-            val drSpaceL = leftSpaceW / 2.0f - marginX
+            val drSpaceL = leftSpaceW / 2.0f - halfGap
 
             val xAbc = abcW / 2.0f
             val xComma = abcW + commaW / 2.0f
@@ -790,7 +788,7 @@ class KeyboardLayoutEngine {
             keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpaceL, cy = ry(3), rx = drSpaceL, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
 
             val rightSpaceW = keyW * 1.8f
-            val drSpaceR = rightSpaceW / 2.0f - marginX
+            val drSpaceR = rightSpaceW / 2.0f - halfGap
 
             val xEnter = u - enterW / 2.0f
             val xPeriod = u - enterW - periodW / 2.0f
@@ -801,7 +799,7 @@ class KeyboardLayoutEngine {
             keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = xEnter, cy = ry(3), rx = drEnter, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
         } else {
             val spaceW = u - (abcW + commaW + emojiW + periodW + enterW)
-            val drSpace = spaceW / 2.0f - marginX
+            val drSpace = spaceW / 2.0f - halfGap
 
             val xAbc = abcW / 2.0f
             val xComma = abcW + commaW / 2.0f
@@ -827,6 +825,7 @@ class KeyboardLayoutEngine {
         val availW = u - gapWidth
         val keyW = availW / 10.0f
         val dr = (keyW / 2.0f) * 0.95f * qwertyKeyScale
+        val halfGap = (keyW / 2.0f) - dr
 
         val dry = rowMetrics.keyHalfHeight
 
@@ -863,12 +862,12 @@ class KeyboardLayoutEngine {
 
         // --- ROW 2: 8 symbol keys + ⌫ (Delete) ---
         val deleteW = keyW * 1.50f
-        val drDelete = (deleteW / 2.0f) * 0.95f * qwertyKeyScale
+        val drDelete = deleteW / 2.0f - halfGap
         val xDeleteRight = u - deleteW / 2.0f
 
         val symAvailW = u - deleteW
         val symW = symAvailW / 8.0f
-        val drSym = (symW / 2.0f) * 0.95f * qwertyKeyScale
+        val drSym = symW / 2.0f - halfGap
 
         for (i in 0 until 8) {
             val s = nextSym()
@@ -879,22 +878,20 @@ class KeyboardLayoutEngine {
         keys += Key("⌫", KeyType.DELETE, "DELETE", emptyList(), cx = xDeleteRight, cy = ry(2), rx = drDelete, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
 
         // --- ROW 3: ABC + SymbolPage + 😀 + Space + . + ↩ ---
-        val marginX = (keyW * (1.0f - qwertyKeyScale)) / 2.0f
-
         val abcW = keyW * 1.50f
-        val drAbc = (abcW / 2.0f) * 0.95f * qwertyKeyScale
+        val drAbc = abcW / 2.0f - halfGap
         val symPageW = keyW * 1.0f
-        val drSymPage = (symPageW / 2.0f) * 0.95f * qwertyKeyScale
+        val drSymPage = symPageW / 2.0f - halfGap
         val emojiW = keyW * 1.0f
-        val drEmoji = (emojiW / 2.0f) * 0.95f * qwertyKeyScale
+        val drEmoji = emojiW / 2.0f - halfGap
         val periodW = keyW * 1.0f
-        val drPeriod = (periodW / 2.0f) * 0.95f * qwertyKeyScale
+        val drPeriod = periodW / 2.0f - halfGap
         val enterW = keyW * 1.50f
-        val drEnter = (enterW / 2.0f) * 0.95f * qwertyKeyScale
+        val drEnter = enterW / 2.0f - halfGap
 
         if (isSplitMode) {
             val leftSpaceW = keyW * 1.8f
-            val drSpaceL = leftSpaceW / 2.0f - marginX
+            val drSpaceL = leftSpaceW / 2.0f - halfGap
 
             val xAbc = abcW / 2.0f
             val xSymPage = abcW + symPageW / 2.0f
@@ -907,7 +904,7 @@ class KeyboardLayoutEngine {
             keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpaceL, cy = ry(3), rx = drSpaceL, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
 
             val rightSpaceW = keyW * 1.8f
-            val drSpaceR = rightSpaceW / 2.0f - marginX
+            val drSpaceR = rightSpaceW / 2.0f - halfGap
 
             val xEnter = u - enterW / 2.0f
             val xPeriod = u - enterW - periodW / 2.0f
@@ -918,7 +915,7 @@ class KeyboardLayoutEngine {
             keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = xEnter, cy = ry(3), rx = drEnter, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
         } else {
             val spaceW = u - (abcW + symPageW + emojiW + periodW + enterW)
-            val drSpace = spaceW / 2.0f - marginX
+            val drSpace = spaceW / 2.0f - halfGap
 
             val xAbc = abcW / 2.0f
             val xSymPage = abcW + symPageW / 2.0f
@@ -943,8 +940,10 @@ class KeyboardLayoutEngine {
         val gapWidth = if (isSplitMode) u * splitGapRatio else 0f
         val availW = u - gapWidth
         val colW = availW / 5.0f
-        val dr = (colW / 2.0f) * qwertyKeyScale
-        val drHalf = (colW / 4.0f) * qwertyKeyScale
+        val keyW = availW / 10.0f
+        val halfGap = (keyW / 2.0f) * (1.0f - 0.95f * qwertyKeyScale)
+        val dr = colW / 2.0f - halfGap
+        val drHalf = colW / 4.0f - halfGap
 
         val dry = rowMetrics.keyHalfHeight
 
@@ -1003,6 +1002,7 @@ class KeyboardLayoutEngine {
         val availW = u - gapWidth
         val keyW = availW / 10.0f
         val dr = (keyW / 2.0f) * 0.95f * qwertyKeyScale
+        val halfGap = (keyW / 2.0f) - dr
 
         val dry = rowMetrics.keyHalfHeight
 
@@ -1047,7 +1047,7 @@ class KeyboardLayoutEngine {
         }
 
         val shiftW = keyW * 1.50f
-        val drShift = (shiftW / 2.0f) * 0.95f * qwertyKeyScale
+        val drShift = shiftW / 2.0f - halfGap
         val shiftCxLeft = shiftW / 2.0f
         val deleteCxRight = u - shiftW / 2.0f
 
@@ -1055,7 +1055,7 @@ class KeyboardLayoutEngine {
 
         val middleAvailW = availW - (shiftW * 2.0f)
         val middleKeyW = middleAvailW / 7.0f
-        val drMiddle = (middleKeyW / 2.0f) * 0.95f * qwertyKeyScale
+        val drMiddle = middleKeyW / 2.0f - halfGap
 
         for (i in 0 until 7) {
             val char = nextChar()
@@ -1070,25 +1070,23 @@ class KeyboardLayoutEngine {
 
         keys += Key("⌫", KeyType.DELETE, "DELETE", emptyList(), cx = deleteCxRight, cy = ry(2), rx = drShift, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
 
-        val marginX = (keyW * (1.0f - qwertyKeyScale)) / 2.0f
-
         val abcW = keyW * 1.50f
-        val drAbc = (abcW / 2.0f) * 0.95f * qwertyKeyScale
+        val drAbc = abcW / 2.0f - halfGap
         val fontPageW = keyW * 1.0f
-        val drFontPage = (fontPageW / 2.0f) * 0.95f * qwertyKeyScale
+        val drFontPage = fontPageW / 2.0f - halfGap
         val emojiW = keyW * 1.0f
-        val drEmoji = (emojiW / 2.0f) * 0.95f * qwertyKeyScale
+        val drEmoji = emojiW / 2.0f - halfGap
         val periodW = keyW * 1.0f
-        val drPeriod = (periodW / 2.0f) * 0.95f * qwertyKeyScale
+        val drPeriod = periodW / 2.0f - halfGap
         val enterW = keyW * 1.50f
-        val drEnter = (enterW / 2.0f) * 0.95f * qwertyKeyScale
+        val drEnter = enterW / 2.0f - halfGap
 
         val fontDisplayStr = (fontPage + 1).toString()
         val fontPageAlternatives = (1..10).map { it.toString() }
 
         if (isSplitMode) {
             val leftSpaceW = keyW * 1.8f
-            val drSpaceL = leftSpaceW / 2.0f - marginX
+            val drSpaceL = leftSpaceW / 2.0f - halfGap
 
             val xAbc = abcW / 2.0f
             val xFontPage = abcW + fontPageW / 2.0f
@@ -1101,7 +1099,7 @@ class KeyboardLayoutEngine {
             keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = xSpaceL, cy = ry(3), rx = drSpaceL, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
 
             val rightSpaceW = keyW * 1.8f
-            val drSpaceR = rightSpaceW / 2.0f - marginX
+            val drSpaceR = rightSpaceW / 2.0f - halfGap
 
             val xEnter = u - enterW / 2.0f
             val xPeriod = u - enterW - periodW / 2.0f
@@ -1112,7 +1110,7 @@ class KeyboardLayoutEngine {
             keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = xEnter, cy = ry(3), rx = drEnter, ry = dry, keyScale = qwertyKeyScale, isRectangular = true, cornerFactor = qwertyCornerFactor)
         } else {
             val spaceW = u - (abcW + fontPageW + emojiW + periodW + enterW)
-            val drSpace = spaceW / 2.0f - marginX
+            val drSpace = spaceW / 2.0f - halfGap
 
             val xAbc = abcW / 2.0f
             val xFontPage = abcW + fontPageW / 2.0f

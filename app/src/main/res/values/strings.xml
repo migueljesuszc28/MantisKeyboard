@@ -358,11 +358,9 @@
     <string name="glass_enabled_summary">Activar efecto de cristal en la interfaz del teclado</string>
     <string name="glass_style_title">Estilo del Cristal</string>
     <string name="glass_style_liquid_summary">Cristal Líquido Real (Lente, Brillo y Refracción)</string>
-    <string name="glass_style_blur_summary">Difuminado Esmerilado (Solo Blur Suave)</string>
     <string name="glass_style_transparent_summary">Translúcido Tintado Simple</string>
     <string name="select_glass_style_dialog">Seleccionar estilo de cristal</string>
     <string name="glass_style_liquid_option">Cristal Líquido Real (Refracción M3)</string>
-    <string name="glass_style_blur_option">Difuminado Esmerilado (Blur Suave)</string>
     <string name="section_blur_refraction">Desenfoque y Refracción</string>
     <string name="glass_blur_radius">Radio de desenfoque (Blur)</string>
     <string name="glass_blur_radius_summary">Intensidad del difuminado de fondo</string>
