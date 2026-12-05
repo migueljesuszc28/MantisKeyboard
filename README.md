@@ -23,7 +23,7 @@
 ---
 
 <p align="center">
-  <img src="art/presentacion.jpg" width="28%" alt="Presentacion" />
+  <img src="art/presentacion.jpg" alt="Presentacion" />
 </p>
 
 ---
