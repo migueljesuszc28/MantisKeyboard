@@ -8,8 +8,10 @@ import com.example.mantiskeyboard.data.repository.ThemeUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -37,7 +39,8 @@ object ClipboardHistoryManager {
     }
 
     suspend fun getHistoryRaw(context: Context): List<ClipboardItem> {
-        val prefs = ThemeUtils.getDataStore(context).data.first()
+        ThemeUtils.ensureTransientDataMigrated(context)
+        val prefs = ThemeUtils.getTransientDataStore(context).data.first()
         val jsonString = prefs[ThemeUtils.CLIPBOARD_HISTORY] ?: return emptyList()
         return try {
             json.decodeFromString<List<ClipboardItem>>(jsonString)
@@ -46,26 +49,32 @@ object ClipboardHistoryManager {
         }
     }
 
-    fun getHistoryFlow(context: Context): Flow<List<ClipboardItem>> {
-        return ThemeUtils.getDataStore(context).data.map { prefs ->
-            val jsonString = prefs[ThemeUtils.CLIPBOARD_HISTORY] ?: return@map emptyList()
-            try {
-                val fullList = json.decodeFromString<List<ClipboardItem>>(jsonString)
-                val autoDelete = prefs[ThemeUtils.CLIPBOARD_AUTO_DELETE] ?: true
-                if (!autoDelete) {
-                    fullList
-                } else {
-                    val expiryHoursStr = prefs[ThemeUtils.CLIPBOARD_EXPIRY_HOURS] ?: "1"
-                    val expiryHours = expiryHoursStr.replace(',', '.').toDoubleOrNull() ?: 1.0
-                    val expiryMillis = (expiryHours * 3600000).toLong()
-                    val now = System.currentTimeMillis()
-                    
-                    fullList.filter { it.isPinned || (now - it.timestamp) < expiryMillis }
+    fun getHistoryFlow(context: Context): Flow<List<ClipboardItem>> = flow {
+        ThemeUtils.ensureTransientDataMigrated(context)
+        emitAll(
+            combine(
+                ThemeUtils.getTransientDataStore(context).data,
+                ThemeUtils.getDataStore(context).data
+            ) { transientPrefs, settingsPrefs ->
+                val jsonString = transientPrefs[ThemeUtils.CLIPBOARD_HISTORY] ?: return@combine emptyList()
+                try {
+                    val fullList = json.decodeFromString<List<ClipboardItem>>(jsonString)
+                    val autoDelete = settingsPrefs[ThemeUtils.CLIPBOARD_AUTO_DELETE] ?: true
+                    if (!autoDelete) {
+                        fullList
+                    } else {
+                        val expiryHoursStr = settingsPrefs[ThemeUtils.CLIPBOARD_EXPIRY_HOURS] ?: "1"
+                        val expiryHours = expiryHoursStr.replace(',', '.').toDoubleOrNull() ?: 1.0
+                        val expiryMillis = (expiryHours * 3600000).toLong()
+                        val now = System.currentTimeMillis()
+
+                        fullList.filter { it.isPinned || (now - it.timestamp) < expiryMillis }
+                    }
+                } catch (_: Exception) {
+                    emptyList()
                 }
-            } catch (_: Exception) {
-                emptyList()
             }
-        }
+        )
     }
 
     suspend fun getHistory(context: Context): List<ClipboardItem> = withContext(Dispatchers.IO) {
@@ -73,7 +82,8 @@ object ClipboardHistoryManager {
     }
 
     suspend fun saveHistory(context: Context, history: List<ClipboardItem>) {
-        ThemeUtils.getDataStore(context).edit { prefs ->
+        ThemeUtils.ensureTransientDataMigrated(context)
+        ThemeUtils.getTransientDataStore(context).edit { prefs ->
             val jsonString = json.encodeToString(history)
             prefs[ThemeUtils.CLIPBOARD_HISTORY] = jsonString
         }
@@ -125,7 +135,15 @@ object ClipboardHistoryManager {
         fromUserCopy: Boolean = true
     ) {
         if (text.isBlank()) return
-        ThemeUtils.getDataStore(context).edit { prefs ->
+        ThemeUtils.ensureTransientDataMigrated(context)
+        val settingsPrefs = ThemeUtils.getDataStore(context).data.first()
+        val autoDelete = settingsPrefs[ThemeUtils.CLIPBOARD_AUTO_DELETE] ?: true
+        val expiryHoursStr = settingsPrefs[ThemeUtils.CLIPBOARD_EXPIRY_HOURS] ?: "1"
+        val expiryMillis = ((expiryHoursStr.replace(',', '.').toDoubleOrNull() ?: 1.0) * 3600000).toLong()
+        val filesToDelete = mutableListOf<String>()
+        val now = System.currentTimeMillis()
+
+        ThemeUtils.getTransientDataStore(context).edit { prefs ->
             val jsonString = prefs[ThemeUtils.CLIPBOARD_HISTORY]
             val currentHistory = if (!jsonString.isNullOrEmpty()) {
                 try {
@@ -138,24 +156,22 @@ object ClipboardHistoryManager {
             }
 
             val existingIndex = currentHistory.indexOfFirst { !it.isImage && it.text == text }
-            if (existingIndex == 0) {
-                return@edit
-            }
-            if (existingIndex != -1 && !fromUserCopy) {
-                return@edit
+            val shouldInsert = existingIndex != 0 && (existingIndex == -1 || fromUserCopy)
+
+            if (shouldInsert) {
+                val wasPinned = if (existingIndex != -1) currentHistory[existingIndex].isPinned else false
+                if (existingIndex != -1) {
+                    currentHistory.removeAt(existingIndex)
+                }
+                currentHistory.add(0, ClipboardItem(text = text, isPinned = wasPinned, timestamp = timestamp))
             }
 
-            val wasPinned = if (existingIndex != -1) currentHistory[existingIndex].isPinned else false
-
-            if (existingIndex != -1) {
-                currentHistory.removeAt(existingIndex)
+            val cleaned = pruneAndDeduplicate(currentHistory, autoDelete, expiryMillis, now, filesToDelete)
+            if (shouldInsert || cleaned.size != currentHistory.size) {
+                prefs[ThemeUtils.CLIPBOARD_HISTORY] = json.encodeToString(cleaned)
             }
-            currentHistory.add(0, ClipboardItem(text = text, isPinned = wasPinned, timestamp = timestamp))
-
-            val limitedHistory = currentHistory.take(50)
-            prefs[ThemeUtils.CLIPBOARD_HISTORY] = json.encodeToString(limitedHistory)
         }
-        cleanUpExpiredItems(context)
+        filesToDelete.forEach { deleteLocalImageFile(context, it) }
     }
 
     suspend fun addImageItem(
@@ -170,8 +186,14 @@ object ClipboardHistoryManager {
         val srcString = sourceUri?.toString()
         val now = System.currentTimeMillis()
         var added = false
+        ThemeUtils.ensureTransientDataMigrated(context)
+        val settingsPrefs = ThemeUtils.getDataStore(context).data.first()
+        val autoDelete = settingsPrefs[ThemeUtils.CLIPBOARD_AUTO_DELETE] ?: true
+        val expiryHoursStr = settingsPrefs[ThemeUtils.CLIPBOARD_EXPIRY_HOURS] ?: "1"
+        val expiryMillis = ((expiryHoursStr.replace(',', '.').toDoubleOrNull() ?: 1.0) * 3600000).toLong()
+        val filesToDelete = mutableListOf<String>()
 
-        ThemeUtils.getDataStore(context).edit { prefs ->
+        ThemeUtils.getTransientDataStore(context).edit { prefs ->
             val jsonString = prefs[ThemeUtils.CLIPBOARD_HISTORY]
             val currentHistory = if (!jsonString.isNullOrEmpty()) {
                 try {
@@ -184,48 +206,49 @@ object ClipboardHistoryManager {
             }
 
             val first = currentHistory.firstOrNull()
-            if (first != null && first.isImage) {
-                val isSameTop = first.imageUri == uriString ||
+            val isSameTop = first != null && first.isImage && (
+                first.imageUri == uriString ||
                     (srcString != null && first.sourceUri == srcString) ||
                     (mediaStoreId != null && mediaStoreId != 0L && first.mediaStoreId == mediaStoreId) ||
                     ((now - first.timestamp) < 5000L && first.text == caption && caption == "Captura de pantalla")
-                if (isSameTop) {
-                    return@edit
-                }
-            }
-
-            val existingIndex = currentHistory.indexOfFirst {
-                it.isImage && (
-                    it.imageUri == uriString ||
-                    (srcString != null && it.sourceUri == srcString) ||
-                    (mediaStoreId != null && mediaStoreId != 0L && it.mediaStoreId == mediaStoreId)
                 )
-            }
-            val wasPinned = if (existingIndex != -1) currentHistory[existingIndex].isPinned else false
 
-            if (existingIndex != -1) {
-                val oldItem = currentHistory.removeAt(existingIndex)
-                if (oldItem.imageUri != uriString && !oldItem.imageUri.isNullOrEmpty()) {
-                    deleteLocalImageFile(context, oldItem.imageUri)
+            if (!isSameTop) {
+                val existingIndex = currentHistory.indexOfFirst {
+                    it.isImage && (
+                        it.imageUri == uriString ||
+                            (srcString != null && it.sourceUri == srcString) ||
+                            (mediaStoreId != null && mediaStoreId != 0L && it.mediaStoreId == mediaStoreId)
+                        )
                 }
+                val wasPinned = if (existingIndex != -1) currentHistory[existingIndex].isPinned else false
+
+                if (existingIndex != -1) {
+                    val oldItem = currentHistory.removeAt(existingIndex)
+                    if (oldItem.imageUri != uriString && !oldItem.imageUri.isNullOrEmpty()) {
+                        filesToDelete.add(oldItem.imageUri)
+                    }
+                }
+
+                val newItem = ClipboardItem(
+                    text = caption,
+                    imageUri = uriString,
+                    mimeType = mimeType,
+                    timestamp = now,
+                    isPinned = wasPinned,
+                    sourceUri = srcString,
+                    mediaStoreId = mediaStoreId
+                )
+                currentHistory.add(0, newItem)
+                added = true
             }
 
-            val newItem = ClipboardItem(
-                text = caption,
-                imageUri = uriString,
-                mimeType = mimeType,
-                timestamp = now,
-                isPinned = wasPinned,
-                sourceUri = srcString,
-                mediaStoreId = mediaStoreId
-            )
-            currentHistory.add(0, newItem)
-            added = true
-
-            val limitedHistory = currentHistory.take(50)
-            prefs[ThemeUtils.CLIPBOARD_HISTORY] = json.encodeToString(limitedHistory)
+            val cleaned = pruneAndDeduplicate(currentHistory, autoDelete, expiryMillis, now, filesToDelete)
+            if (added || cleaned.size != currentHistory.size) {
+                prefs[ThemeUtils.CLIPBOARD_HISTORY] = json.encodeToString(cleaned)
+            }
         }
-        cleanUpExpiredItems(context)
+        filesToDelete.forEach { deleteLocalImageFile(context, it) }
         return added
     }
 
@@ -234,7 +257,8 @@ object ClipboardHistoryManager {
         sourceUri: Uri? = null,
         mediaStoreId: Long? = null
     ): Boolean {
-        val prefs = ThemeUtils.getDataStore(context).data.first()
+        ThemeUtils.ensureTransientDataMigrated(context)
+        val prefs = ThemeUtils.getTransientDataStore(context).data.first()
         val jsonString = prefs[ThemeUtils.CLIPBOARD_HISTORY] ?: return false
         val srcString = sourceUri?.toString()
         val now = System.currentTimeMillis()
@@ -253,7 +277,8 @@ object ClipboardHistoryManager {
     }
 
     suspend fun deleteItem(context: Context, item: ClipboardItem) {
-        ThemeUtils.getDataStore(context).edit { prefs ->
+        ThemeUtils.ensureTransientDataMigrated(context)
+        ThemeUtils.getTransientDataStore(context).edit { prefs ->
             val jsonString = prefs[ThemeUtils.CLIPBOARD_HISTORY] ?: return@edit
             try {
                 val currentHistory = json.decodeFromString<List<ClipboardItem>>(jsonString).toMutableList()
@@ -270,7 +295,8 @@ object ClipboardHistoryManager {
     }
 
     suspend fun togglePin(context: Context, item: ClipboardItem) {
-        ThemeUtils.getDataStore(context).edit { prefs ->
+        ThemeUtils.ensureTransientDataMigrated(context)
+        ThemeUtils.getTransientDataStore(context).edit { prefs ->
             val jsonString = prefs[ThemeUtils.CLIPBOARD_HISTORY] ?: return@edit
             try {
                 val currentHistory = json.decodeFromString<List<ClipboardItem>>(jsonString)
@@ -285,7 +311,8 @@ object ClipboardHistoryManager {
     }
 
     suspend fun updateItem(context: Context, oldItem: ClipboardItem, newText: String) {
-        ThemeUtils.getDataStore(context).edit { prefs ->
+        ThemeUtils.ensureTransientDataMigrated(context)
+        ThemeUtils.getTransientDataStore(context).edit { prefs ->
             val jsonString = prefs[ThemeUtils.CLIPBOARD_HISTORY] ?: return@edit
             try {
                 val currentHistory = json.decodeFromString<List<ClipboardItem>>(jsonString).toMutableList()
@@ -315,67 +342,76 @@ object ClipboardHistoryManager {
         } catch (_: Exception) {}
     }
 
+    private fun pruneAndDeduplicate(
+        currentHistory: List<ClipboardItem>,
+        autoDelete: Boolean,
+        expiryMillis: Long,
+        now: Long,
+        filesToDelete: MutableList<String>
+    ): List<ClipboardItem> {
+        val nonExpired = if (autoDelete) {
+            val (expired, remaining) = currentHistory.partition {
+                !it.isPinned && (now - it.timestamp) >= expiryMillis
+            }
+            expired.mapNotNull { it.imageUri }.forEach { filesToDelete.add(it) }
+            remaining
+        } else {
+            currentHistory
+        }
+
+        val deduplicated = mutableListOf<ClipboardItem>()
+        val seenImageUris = mutableSetOf<String>()
+        val seenMediaIds = mutableSetOf<Long>()
+        val seenSourceUris = mutableSetOf<String>()
+        val seenTexts = mutableSetOf<String>()
+
+        for (item in nonExpired) {
+            if (item.isImage) {
+                val imgUri = item.imageUri
+                val srcUri = item.sourceUri
+                val mediaId = item.mediaStoreId
+
+                val isDup = (imgUri != null && !seenImageUris.add(imgUri)) ||
+                    (mediaId != null && mediaId != 0L && !seenMediaIds.add(mediaId)) ||
+                    (srcUri != null && !seenSourceUris.add(srcUri))
+
+                if (isDup) {
+                    if (!imgUri.isNullOrEmpty()) {
+                        filesToDelete.add(imgUri)
+                    }
+                } else {
+                    deduplicated.add(item)
+                }
+            } else {
+                val trimmed = item.text.trim()
+                if (trimmed.isNotEmpty() && seenTexts.add(trimmed)) {
+                    deduplicated.add(item)
+                } else if (trimmed.isEmpty()) {
+                    deduplicated.add(item)
+                }
+            }
+        }
+
+        return deduplicated.take(50)
+    }
+
     suspend fun cleanUpExpiredItems(context: Context) {
-        val dataStore = ThemeUtils.getDataStore(context)
+        ThemeUtils.ensureTransientDataMigrated(context)
+        val settingsPrefs = ThemeUtils.getDataStore(context).data.first()
+        val autoDelete = settingsPrefs[ThemeUtils.CLIPBOARD_AUTO_DELETE] ?: true
+        val expiryHoursStr = settingsPrefs[ThemeUtils.CLIPBOARD_EXPIRY_HOURS] ?: "1"
+        val expiryHours = expiryHoursStr.replace(',', '.').toDoubleOrNull() ?: 1.0
+        val expiryMillis = (expiryHours * 3600000).toLong()
+        val now = System.currentTimeMillis()
         val filesToDelete = mutableListOf<String>()
 
-        dataStore.edit { prefs ->
-            val autoDelete = prefs[ThemeUtils.CLIPBOARD_AUTO_DELETE] ?: true
-            val expiryHoursStr = prefs[ThemeUtils.CLIPBOARD_EXPIRY_HOURS] ?: "1"
-            val expiryHours = expiryHoursStr.replace(',', '.').toDoubleOrNull() ?: 1.0
-            val expiryMillis = (expiryHours * 3600000).toLong()
-
-            val now = System.currentTimeMillis()
+        ThemeUtils.getTransientDataStore(context).edit { prefs ->
             val jsonString = prefs[ThemeUtils.CLIPBOARD_HISTORY] ?: return@edit
             try {
                 val currentHistory = json.decodeFromString<List<ClipboardItem>>(jsonString)
-
-                val nonExpired = if (autoDelete) {
-                    val (expired, remaining) = currentHistory.partition { 
-                        !it.isPinned && (now - it.timestamp) >= expiryMillis
-                    }
-                    expired.mapNotNull { it.imageUri }.forEach { filesToDelete.add(it) }
-                    remaining
-                } else {
-                    currentHistory
-                }
-
-                // Desduplicación de capturas e imágenes con el mismo origen o ID, y textos idénticos
-                val deduplicated = mutableListOf<ClipboardItem>()
-                val seenImageUris = mutableSetOf<String>()
-                val seenMediaIds = mutableSetOf<Long>()
-                val seenSourceUris = mutableSetOf<String>()
-                val seenTexts = mutableSetOf<String>()
-
-                for (item in nonExpired) {
-                    if (item.isImage) {
-                        val imgUri = item.imageUri
-                        val srcUri = item.sourceUri
-                        val mediaId = item.mediaStoreId
-
-                        val isDup = (imgUri != null && !seenImageUris.add(imgUri)) ||
-                            (mediaId != null && mediaId != 0L && !seenMediaIds.add(mediaId)) ||
-                            (srcUri != null && !seenSourceUris.add(srcUri))
-
-                        if (isDup) {
-                            if (!imgUri.isNullOrEmpty()) {
-                                filesToDelete.add(imgUri)
-                            }
-                        } else {
-                            deduplicated.add(item)
-                        }
-                    } else {
-                        val trimmed = item.text.trim()
-                        if (trimmed.isNotEmpty() && seenTexts.add(trimmed)) {
-                            deduplicated.add(item)
-                        } else if (trimmed.isEmpty()) {
-                            deduplicated.add(item)
-                        }
-                    }
-                }
-
-                if (deduplicated.size != currentHistory.size) {
-                    prefs[ThemeUtils.CLIPBOARD_HISTORY] = json.encodeToString(deduplicated.take(50))
+                val cleaned = pruneAndDeduplicate(currentHistory, autoDelete, expiryMillis, now, filesToDelete)
+                if (cleaned.size != currentHistory.size) {
+                    prefs[ThemeUtils.CLIPBOARD_HISTORY] = json.encodeToString(cleaned)
                 }
             } catch (_: Exception) {}
         }

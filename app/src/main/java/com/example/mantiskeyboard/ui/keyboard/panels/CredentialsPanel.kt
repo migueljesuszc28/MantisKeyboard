@@ -153,7 +153,7 @@ fun CredentialsPanel(
     }
 
     CompositionLocalProvider(
-        LocalAppBackdrop provides combinedBackdrop,
+        LocalAppBackdrop provides if (glassConfig.globalEnabled) combinedBackdrop else parentBackdrop,
         LocalGlassEffectConfig provides glassConfig
     ) {
         Box(
@@ -165,7 +165,9 @@ fun CredentialsPanel(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .layerBackdrop(scrollBackdrop)
+                    .then(
+                        if (glassConfig.globalEnabled) Modifier.layerBackdrop(scrollBackdrop) else Modifier
+                    )
             ) {
                 val credentialsUiState = when {
                     isLocked -> CredentialsPanelState.LOCKED
@@ -408,7 +410,6 @@ fun CredentialKeyboardCard(
     onInsert: (String) -> Unit
 ) {
     val context = LocalContext.current
-    var showPassword by remember { mutableStateOf(false) }
 
     val btnShape = remember { RoundedCornerShape(12.dp) }
     val baseGlassConfig = LocalGlassEffectConfig.current
@@ -561,7 +562,7 @@ fun CredentialKeyboardCard(
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            text = if (showPassword) item.password else "••••••••",
+                            text = "••••••••",
                             color = resolvedBtnContentColor,
                             fontSize = 12.sp,
                             maxLines = 1

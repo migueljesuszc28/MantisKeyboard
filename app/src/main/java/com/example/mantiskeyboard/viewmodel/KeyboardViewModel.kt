@@ -219,8 +219,6 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         object InsertNewLine : Action()
         data class ReplaceLastWord(val newWord: String, val isLiteralFallback: Boolean = false) : Action()
         data class DeleteLearnedWord(val word: String) : Action()
-        data class SetEmojiSearchActive(val active: Boolean) : Action()
-        data class SetCredentialsSearchActive(val active: Boolean) : Action()
         data class OpenSettings(val type: SettingsType) : Action()
         object RefreshClipboard : Action()
         object SwitchToNextLanguage : Action()
@@ -585,13 +583,11 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
             _emojiSearchQuery.value = ""
             updateFilteredEmojiList()
         }
-        onActionRequested?.invoke(Action.SetEmojiSearchActive(active))
     }
 
     fun setCredentialsSearchActive(active: Boolean) {
         _isCredentialsSearchActive.value = active
         if (!active) _credentialsSearchQuery.value = ""
-        onActionRequested?.invoke(Action.SetCredentialsSearchActive(active))
     }
 
     fun updateCredentialsSearchQuery(query: String) {
@@ -765,7 +761,8 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         pendingRecentEmojis = newList
         val appContext = context.applicationContext
         viewModelScope.launch(Dispatchers.IO) {
-            ThemeUtils.getDataStore(appContext).edit { prefs ->
+            ThemeUtils.ensureTransientDataMigrated(appContext)
+            ThemeUtils.getTransientDataStore(appContext).edit { prefs ->
                 prefs[ThemeUtils.RECENT_EMOJIS] = newList.joinToString(",")
             }
         }

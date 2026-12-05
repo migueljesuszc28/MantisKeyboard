@@ -84,7 +84,16 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
 
     val initialConfig = remember(context) { ThemeUtils.getGlassEffectConfigSync(context) }
     val glassConfigFlow = remember { ThemeUtils.getGlassEffectConfigFlow(context) }
-    val currentConfig by glassConfigFlow.collectAsState(initial = initialConfig)
+    val persistedConfig by glassConfigFlow.collectAsState(initial = initialConfig)
+    var draggingConfig by remember { mutableStateOf<GlassEffectConfig?>(null) }
+    val currentConfig = draggingConfig ?: persistedConfig
+
+    val persistConfig: (GlassEffectConfig) -> Unit = { configToSave ->
+        draggingConfig = null
+        scope.launch {
+            ThemeUtils.saveGlassEffectConfig(context, configToSave)
+        }
+    }
 
     val surfaceColor = MaterialTheme.colorScheme.surface
     val isDark = surfaceColor.luminance() < 0.5f
@@ -279,12 +288,10 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                         icon = Icons.Default.BlurOn,
                         enabled = blurAndVibrancyEnabled,
                         onValueChange = { newValue: Float ->
-                            scope.launch {
-                                ThemeUtils.saveGlassEffectConfig(
-                                    context,
-                                    currentConfig.copy(blurRadius = newValue)
-                                )
-                            }
+                            draggingConfig = currentConfig.copy(blurRadius = newValue)
+                        },
+                        onValueChangeFinished = {
+                            draggingConfig?.let(persistConfig)
                         }
                     )
 
@@ -301,12 +308,10 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                         enabled = blurAndVibrancyEnabled,
                         onValueChange = { newValue: Float ->
                             val vibrancyVal = (newValue / 100f) * 1.2f
-                            scope.launch {
-                                ThemeUtils.saveGlassEffectConfig(
-                                    context,
-                                    currentConfig.copy(vibrancy = vibrancyVal)
-                                )
-                            }
+                            draggingConfig = currentConfig.copy(vibrancy = vibrancyVal)
+                        },
+                        onValueChangeFinished = {
+                            draggingConfig?.let(persistConfig)
                         }
                     )
 
@@ -322,12 +327,10 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                         icon = Icons.Default.Lens,
                         enabled = lensControlsEnabled,
                         onValueChange = { newValue: Float ->
-                            scope.launch {
-                                ThemeUtils.saveGlassEffectConfig(
-                                    context,
-                                    currentConfig.copy(lensHeight = newValue / 100f)
-                                )
-                            }
+                            draggingConfig = currentConfig.copy(lensHeight = newValue / 100f)
+                        },
+                        onValueChangeFinished = {
+                            draggingConfig?.let(persistConfig)
                         }
                     )
 
@@ -343,12 +346,10 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                         icon = Icons.Default.FitScreen,
                         enabled = lensControlsEnabled,
                         onValueChange = { newValue: Float ->
-                            scope.launch {
-                                ThemeUtils.saveGlassEffectConfig(
-                                    context,
-                                    currentConfig.copy(lensAmount = newValue / 100f)
-                                )
-                            }
+                            draggingConfig = currentConfig.copy(lensAmount = newValue / 100f)
+                        },
+                        onValueChangeFinished = {
+                            draggingConfig?.let(persistConfig)
                         }
                     )
                 }
@@ -368,12 +369,10 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                         icon = Icons.Default.Opacity,
                         enabled = glassEnabled,
                         onValueChange = { newValue: Float ->
-                            scope.launch {
-                                ThemeUtils.saveGlassEffectConfig(
-                                    context,
-                                    currentConfig.copy(surfaceOpacity = newValue / 100f)
-                                )
-                            }
+                            draggingConfig = currentConfig.copy(surfaceOpacity = newValue / 100f)
+                        },
+                        onValueChangeFinished = {
+                            draggingConfig?.let(persistConfig)
                         }
                     )
 
@@ -617,7 +616,8 @@ fun FloatSliderPreference(
     unit: String = "",
     icon: ImageVector? = null,
     enabled: Boolean = true,
-    onValueChange: (Float) -> Unit
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit = {}
 ) {
     val contentAlpha by animateFloatAsState(
         targetValue = if (enabled) 1f else 0.38f,
@@ -676,6 +676,7 @@ fun FloatSliderPreference(
         Slider(
             value = value,
             onValueChange = onValueChange,
+            onValueChangeFinished = onValueChangeFinished,
             valueRange = min..max,
             enabled = enabled,
             modifier = Modifier

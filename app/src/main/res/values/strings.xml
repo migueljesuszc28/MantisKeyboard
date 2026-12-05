@@ -218,6 +218,8 @@
     <string name="setting_auto_capitalize_summary">Iniciar cada oración con mayúscula</string>
     <string name="setting_double_space_period">Punto automático</string>
     <string name="setting_double_space_period_summary">Insertar punto y espacio al presionar dos veces espacio</string>
+    <string name="setting_spacebar_cursor_control">Control del cursor con espacio</string>
+    <string name="setting_spacebar_cursor_control_summary">Desliza el dedo sobre la barra espaciadora para mover el cursor</string>
     <string name="section_advanced">Ajustes Avanzados</string>
     <string name="setting_key_bounce">Animación de toque teclas</string>
     <string name="setting_key_bounce_summary">Efecto elástico al presionar las teclas</string>

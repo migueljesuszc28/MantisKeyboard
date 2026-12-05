@@ -144,9 +144,12 @@ object BackupManager {
                     Log.e(TAG, "Error exportando temas", e)
                 }
 
-                // 4. Exportar Preferencias de DataStore
+                // 4. Exportar Preferencias de DataStore (configuración + datos transitorios)
                 try {
-                    val prefsMap = ThemeUtils.getDataStore(context).data.first().asMap()
+                    ThemeUtils.ensureTransientDataMigrated(context)
+                    val prefsMap = LinkedHashMap<androidx.datastore.preferences.core.Preferences.Key<*>, Any>()
+                    prefsMap.putAll(ThemeUtils.getDataStore(context).data.first().asMap())
+                    prefsMap.putAll(ThemeUtils.getTransientDataStore(context).data.first().asMap())
                     val prefsJsonObject = buildJsonObject {
                         prefsMap.forEach { (key, value) ->
                             when (value) {
@@ -344,10 +347,21 @@ object BackupManager {
                     val prefsJson = String(bytes, Charsets.UTF_8)
                     val jsonElement = Json.parseToJsonElement(prefsJson)
                     if (jsonElement is JsonObject) {
+                        val transientEntries = mutableListOf<Pair<String, JsonPrimitive>>()
                         ThemeUtils.getDataStore(context).edit { editPrefs ->
                             jsonElement.forEach { (keyName, element) ->
                                 if (keyName == ThemeUtils.CUSTOM_THEMES.name) {
                                     // Ignorar para no sobreescribir la fusión de temas previa
+                                    return@forEach
+                                }
+
+                                if (keyName == ThemeUtils.CLIPBOARD_HISTORY.name ||
+                                    keyName == ThemeUtils.RECENT_EMOJIS.name ||
+                                    keyName.startsWith("sticky_emoji_")
+                                ) {
+                                    if (element is JsonPrimitive) {
+                                        transientEntries.add(keyName to element)
+                                    }
                                     return@forEach
                                 }
 
@@ -362,6 +376,19 @@ object BackupManager {
                                         }
                                     }
                                     else -> {}
+                                }
+                            }
+                        }
+                        if (transientEntries.isNotEmpty()) {
+                            ThemeUtils.getTransientDataStore(context).edit { transientEdit ->
+                                transientEntries.forEach { (keyName, element) ->
+                                    when {
+                                        element.isString -> transientEdit[stringPreferencesKey(keyName)] = element.content
+                                        element.booleanOrNull != null -> transientEdit[booleanPreferencesKey(keyName)] = element.boolean
+                                        element.intOrNull != null -> transientEdit[intPreferencesKey(keyName)] = element.int
+                                        element.floatOrNull != null -> transientEdit[floatPreferencesKey(keyName)] = element.float
+                                        element.longOrNull != null -> transientEdit[intPreferencesKey(keyName)] = element.long.toInt()
+                                    }
                                 }
                             }
                         }

@@ -218,6 +218,8 @@
     <string name="setting_auto_capitalize_summary">Capitalize the first word of each sentence</string>
     <string name="setting_double_space_period">Double-space period</string>
     <string name="setting_double_space_period_summary">Insert period and space when double-tapping space</string>
+    <string name="setting_spacebar_cursor_control">Spacebar cursor control</string>
+    <string name="setting_spacebar_cursor_control_summary">Slide your finger across the spacebar to move the cursor</string>
     <string name="section_advanced">Advanced Settings</string>
     <string name="setting_key_bounce">Key press animation</string>
     <string name="setting_key_bounce_summary">Bouncy effect when pressing keys</string>

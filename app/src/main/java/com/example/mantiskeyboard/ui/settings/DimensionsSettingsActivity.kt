@@ -74,6 +74,7 @@ import com.example.mantiskeyboard.ui.keyboard.components.KeyboardLayoutEngine
 import com.example.mantiskeyboard.ui.keyboard.components.KeyboardRenderer
 import com.example.mantiskeyboard.ui.keyboard.components.QWERTY_HEIGHT_SCALE
 import com.example.mantiskeyboard.ui.theme.MantisKeyboardTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.map
@@ -192,14 +193,14 @@ fun DimensionsSettingsScreen(onBack: () -> Unit) {
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val heightFactor = KeyboardLayoutEngine.heightFactorFor(keyboardHeightPercent, isLandscape)
 
-    val typeface = remember(fontPath, isInspection) {
-        if (isInspection) {
+    val typeface by produceState(initialValue = Typeface.DEFAULT, key1 = fontPath, key2 = isInspection) {
+        value = if (isInspection) {
             Typeface.DEFAULT
         } else {
             when (fontPath) {
                 "nunito" -> ResourcesCompat.getFont(context, R.font.nunito) ?: Typeface.DEFAULT
                 "system" -> Typeface.DEFAULT
-                else -> {
+                else -> withContext(Dispatchers.IO) {
                     try {
                         val file = File(fontPath)
                         if (file.exists() && file.length() > 0) {

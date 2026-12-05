@@ -760,6 +760,15 @@ fun SettingsScreen(onBack: () -> Unit) {
                         defaultValue = true,
                         context = context
                     )
+                    SettingsGap()
+                    SwitchPreference(
+                        title = stringResource(R.string.setting_spacebar_cursor_control),
+                        subtitle = stringResource(R.string.setting_spacebar_cursor_control_summary),
+                        key = ThemeUtils.SPACEBAR_CURSOR_CONTROL,
+                        defaultValue = true,
+                        icon = Icons.Default.SpaceBar,
+                        context = context
+                    )
                 }
             }
 
@@ -1164,13 +1173,17 @@ fun CategoryHeader(title: String, icon: ImageVector? = null) {
 - de lista segmentada.
  */
 @Composable
-fun SettingsCardContainer(content: @Composable ColumnScope.() -> Unit) {
+fun SettingsCardContainer(
+    shadowElevation: Dp = 0.dp,
+    content: @Composable ColumnScope.() -> Unit
+) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
         shape = RoundedCornerShape(GroupCornerRadius),
-        color = MaterialTheme.colorScheme.surfaceContainer
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shadowElevation = shadowElevation
     ) {
         Column(content = content)
     }

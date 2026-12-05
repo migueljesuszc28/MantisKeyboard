@@ -13,7 +13,13 @@ import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.FitScreen
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.rounded.Settings
+import androidx.annotation.DrawableRes
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import com.example.mantiskeyboard.R
@@ -22,8 +28,41 @@ import com.example.mantiskeyboard.ui.settings.SettingsActivity
 import com.example.mantiskeyboard.ui.settings.themes.ThemeSettingsActivity
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
 
+@Immutable
+sealed interface QuickActionIcon {
+    @Immutable
+    data class Vector(val imageVector: ImageVector) : QuickActionIcon
+
+    @Immutable
+    data class Drawable(@DrawableRes val resId: Int) : QuickActionIcon
+}
+
+@Composable
+fun QuickActionIconView(
+    icon: QuickActionIcon,
+    contentDescription: String?,
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    when (icon) {
+        is QuickActionIcon.Vector -> Icon(
+            imageVector = icon.imageVector,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = modifier
+        )
+        is QuickActionIcon.Drawable -> Icon(
+            painter = painterResource(icon.resId),
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = modifier
+        )
+    }
+}
+
+@Immutable
 data class QuickActionVisuals(
-    val icon: Any,
+    val icon: QuickActionIcon,
     val label: String
 )
 
@@ -138,27 +177,27 @@ fun QuickActionId.resolveVisuals(
     val context = LocalContext.current
     return when (this) {
         QuickActionId.SETTINGS -> QuickActionVisuals(
-            icon = Icons.Rounded.Settings,
+            icon = QuickActionIcon.Vector(Icons.Rounded.Settings),
             label = context.getKeyboardString(R.string.fn_settings, currentLocale)
         )
         QuickActionId.THEMES -> QuickActionVisuals(
-            icon = Icons.Outlined.Palette,
+            icon = QuickActionIcon.Vector(Icons.Outlined.Palette),
             label = context.getKeyboardString(R.string.fn_themes, currentLocale)
         )
         QuickActionId.CLIPBOARD -> QuickActionVisuals(
-            icon = Icons.AutoMirrored.Outlined.Assignment,
+            icon = QuickActionIcon.Vector(Icons.AutoMirrored.Outlined.Assignment),
             label = context.getKeyboardString(R.string.fn_clipboard, currentLocale)
         )
         QuickActionId.PASSWORDS -> QuickActionVisuals(
-            icon = Icons.Default.Key,
+            icon = QuickActionIcon.Vector(Icons.Default.Key),
             label = context.getKeyboardString(R.string.fn_passwords, currentLocale)
         )
         QuickActionId.LANGUAGE -> QuickActionVisuals(
-            icon = Icons.Default.Language,
+            icon = QuickActionIcon.Vector(Icons.Default.Language),
             label = context.getKeyboardString(R.string.fn_language, currentLocale)
         )
         QuickActionId.LAYOUT_TOGGLE -> QuickActionVisuals(
-            icon = if (isQwerty) painterResource(R.drawable.ic_hexagon) else painterResource(R.drawable.ic_keyboard),
+            icon = QuickActionIcon.Drawable(if (isQwerty) R.drawable.ic_hexagon else R.drawable.ic_keyboard),
             label = if (isQwerty) {
                 context.getKeyboardString(R.string.fn_layout_hexagonal, currentLocale)
             } else {
@@ -166,7 +205,7 @@ fun QuickActionId.resolveVisuals(
             }
         )
         QuickActionId.FLOATING_MODE -> QuickActionVisuals(
-            icon = if (isFloatingMode) Icons.Outlined.FitScreen else Icons.Outlined.AspectRatio,
+            icon = QuickActionIcon.Vector(if (isFloatingMode) Icons.Outlined.FitScreen else Icons.Outlined.AspectRatio),
             label = if (isFloatingMode) {
                 context.getKeyboardString(R.string.floating_keyboard_dock, currentLocale)
             } else {
@@ -174,7 +213,7 @@ fun QuickActionId.resolveVisuals(
             }
         )
         QuickActionId.SPLIT_MODE -> QuickActionVisuals(
-            icon = if (isSplitMode) Icons.AutoMirrored.Outlined.CallMerge else Icons.AutoMirrored.Outlined.CallSplit,
+            icon = QuickActionIcon.Vector(if (isSplitMode) Icons.AutoMirrored.Outlined.CallMerge else Icons.AutoMirrored.Outlined.CallSplit),
             label = if (isSplitMode) {
                 context.getKeyboardString(R.string.split_keyboard_unsplit, currentLocale)
             } else {
@@ -182,7 +221,7 @@ fun QuickActionId.resolveVisuals(
             }
         )
         QuickActionId.RESIZE -> QuickActionVisuals(
-            icon = Icons.Default.OpenWith,
+            icon = QuickActionIcon.Vector(Icons.Default.OpenWith),
             label = context.getKeyboardString(R.string.fn_resize, currentLocale)
         )
     }

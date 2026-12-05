@@ -270,7 +270,8 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
         viewModel.loadFloatingSettings(context)
         if (viewModel.recentEmojis.value.isEmpty()) {
             val recentList = withContext(Dispatchers.IO) {
-                val json = dataStore.data.map { it[ThemeUtils.RECENT_EMOJIS] ?: "" }.first()
+                ThemeUtils.ensureTransientDataMigrated(context)
+                val json = ThemeUtils.getTransientDataStore(context).data.map { it[ThemeUtils.RECENT_EMOJIS] ?: "" }.first()
                 json.split(",").filter { it.isNotEmpty() }
             }
             if (recentList.isNotEmpty()) {

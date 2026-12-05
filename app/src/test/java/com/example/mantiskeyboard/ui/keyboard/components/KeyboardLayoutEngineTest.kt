@@ -430,4 +430,83 @@ class KeyboardLayoutEngineTest {
             }
         }
     }
+
+    @Test
+    fun letterA_includesFeminineOrdinalInLongPressAlternatives() {
+        val registryAlts = LayoutRegistry.longPressAlternatives['a'] ?: emptyList()
+        assertTrue("LayoutRegistry 'a' must contain 'ª'", "ª" in registryAlts)
+
+        for (layout in listOf("qwerty", "hexagonal")) {
+            val engine = KeyboardLayoutEngine().apply {
+                layoutType = layout
+                longPressAlternatives = LayoutRegistry.longPressAlternatives
+            }
+            val keys = engine.buildLayout(width, LayoutMode.ALPHA, "basic", 0, shifted = false, capsLock = false)
+            val keyA = keys.first { it.value == "a" }
+            assertTrue("Key 'a' in $layout layout must contain 'ª' alternative", "ª" in keyA.alternatives)
+        }
+    }
+
+    @Test
+    fun hexNumericLayout_fillsTopRowWith8KeysAndReorganizesRows() {
+        for (split in listOf(false, true)) {
+            val engine = KeyboardLayoutEngine().apply {
+                layoutType = "hexagonal"
+                isSplitMode = split
+                longPressAlternatives = LayoutRegistry.longPressAlternatives
+            }
+            val keys = engine.buildLayout(width, LayoutMode.NUMERIC, "basic", 0, shifted = false, capsLock = false)
+            val rows = keys.groupBy { kotlin.math.round(it.cy * 10f) / 10f }
+                .entries
+                .sortedBy { it.key }
+                .map { entry -> entry.value.sortedBy { it.cx } }
+
+            assertEquals(5, rows.size)
+            assertEquals(listOf("1", "2", "3", "4", "5", "6", "7", "8"), rows[0].map { it.value })
+            assertEquals(listOf("9", "0", "-", "+", "=", "/", "%"), rows[1].map { it.value })
+            assertEquals(listOf("@", "#", "$", "_", "&", "(", ")", "*"), rows[2].map { it.value })
+            assertEquals(listOf("\"", "'", ":", ".", "?"), rows[3].filter { it.type == KeyboardLayoutEngine.KeyType.CHAR }.map { it.value })
+
+            // Row 0 edges must align with Row 2 (8 full columns) in both normal and split modes
+            assertEquals(rows[2].first().cx, rows[0].first().cx, epsilon)
+            assertEquals(rows[2].last().cx, rows[0].last().cx, epsilon)
+        }
+    }
+
+    @Test
+    fun hexSymbolLayout_fillsTopRowWith8KeysAndRendersAll28SymbolsPerPage() {
+        for (split in listOf(false, true)) {
+            for ((pageName, expectedSymbols) in LayoutRegistry.symbolPages) {
+                val engine = KeyboardLayoutEngine().apply {
+                    layoutType = "hexagonal"
+                    isSplitMode = split
+                    symbolPages = LayoutRegistry.symbolPages
+                    longPressAlternatives = LayoutRegistry.longPressAlternatives
+                }
+                val keys = engine.buildLayout(width, LayoutMode.SYMBOLS, pageName, 0, shifted = false, capsLock = false)
+                val rows = keys.groupBy { kotlin.math.round(it.cy * 10f) / 10f }
+                    .entries
+                    .sortedBy { it.key }
+                    .map { entry -> entry.value.sortedBy { it.cx } }
+
+                assertEquals("Expected 5 rows for page=$pageName (split=$split)", 5, rows.size)
+                assertEquals("Row 0 must have 8 keys for page=$pageName", 8, rows[0].size)
+                assertEquals("Row 1 must have 7 keys for page=$pageName", 7, rows[1].size)
+                assertEquals("Row 2 must have 8 keys for page=$pageName", 8, rows[2].size)
+                assertEquals(
+                    "Row 3 must have 5 char keys for page=$pageName",
+                    5,
+                    rows[3].count { it.type == KeyboardLayoutEngine.KeyType.CHAR }
+                )
+
+                val renderedSymbols = rows.take(4).flatten()
+                    .filter { it.type == KeyboardLayoutEngine.KeyType.CHAR }
+                    .map { it.value }
+                assertEquals("All 28 symbols must be rendered for page=$pageName", expectedSymbols, renderedSymbols)
+
+                assertEquals(rows[2].first().cx, rows[0].first().cx, epsilon)
+                assertEquals(rows[2].last().cx, rows[0].last().cx, epsilon)
+            }
+        }
+    }
 }

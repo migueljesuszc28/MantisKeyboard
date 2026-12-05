@@ -53,10 +53,12 @@ import com.example.mantiskeyboard.ui.keyboard.components.keyboardStringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -154,10 +156,18 @@ fun EmojiPanel(
         )
     }
 
+    val longPressTimeoutFlow = remember {
+        ThemeUtils.getDataStore(context).data.map { it[ThemeUtils.LONG_PRESS_DURATION] ?: 259 }
+    }
+    val longPressTimeoutMs by longPressTimeoutFlow.collectAsState(259)
+
     LaunchedEffect(Unit) {
         if (viewModel == null || viewModel.recentEmojis.value.isEmpty()) {
-            val json = ThemeUtils.getDataStore(context).data.map { it[ThemeUtils.RECENT_EMOJIS] ?: "" }.first()
-            val list = json.split(",").filter { it.isNotEmpty() }
+            val list = withContext(Dispatchers.IO) {
+                ThemeUtils.ensureTransientDataMigrated(context)
+                val json = ThemeUtils.getTransientDataStore(context).data.map { it[ThemeUtils.RECENT_EMOJIS] ?: "" }.first()
+                json.split(",").filter { it.isNotEmpty() }
+            }
             viewModel?.updateRecentEmojis(list)
         }
     }
@@ -210,7 +220,7 @@ fun EmojiPanel(
     }
 
     CompositionLocalProvider(
-        LocalAppBackdrop provides combinedBackdrop,
+        LocalAppBackdrop provides if (glassConfig.globalEnabled) combinedBackdrop else parentBackdrop,
         LocalGlassEffectConfig provides glassConfig
     ) {
         Box(
@@ -219,7 +229,9 @@ fun EmojiPanel(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .layerBackdrop(scrollBackdrop)
+                    .then(
+                        if (glassConfig.globalEnabled) Modifier.layerBackdrop(scrollBackdrop) else Modifier
+                    )
             ) {
                 val topPadding = 52.dp
                 val bottomPadding = if (effectiveInlineSearch) 8.dp else (70 + bottomOffset + navBarBottomDp).dp
@@ -253,6 +265,7 @@ fun EmojiPanel(
                                 EmojiItem(
                                     canonical = item.canonical,
                                     displayEmoji = displayEmoji,
+                                    longPressTimeoutMs = longPressTimeoutMs,
                                     onLongPressActiveChange = { active -> isEmojiLongPressActive = active },
                                     onEmojiSelected = { finalEmoji ->
                                         viewModel?.saveRecentEmoji(context, finalEmoji)
@@ -661,6 +674,7 @@ fun EmojiDeleteButton(
 fun EmojiItem(
     canonical: String,
     displayEmoji: String,
+    longPressTimeoutMs: Int = 259,
     onLongPressActiveChange: (Boolean) -> Unit,
     onEmojiSelected: (String) -> Unit,
     theme: KeyboardTheme
@@ -673,11 +687,6 @@ fun EmojiItem(
     val currentDisplayEmoji by rememberUpdatedState(displayEmoji)
     val currentOnEmojiSelected by rememberUpdatedState(onEmojiSelected)
     val currentOnLongPressActiveChange by rememberUpdatedState(onLongPressActiveChange)
-
-    val longPressTimeoutFlow = remember {
-        ThemeUtils.getDataStore(context).data.map { it[ThemeUtils.LONG_PRESS_DURATION] ?: 259 }
-    }
-    val longPressTimeoutMs by longPressTimeoutFlow.collectAsState(259)
 
     val variationGrid = remember(canonical) { EmojiProvider.getEmojiVariationGrid(canonical) }
     val hasVariations = remember(variationGrid) {
@@ -812,12 +821,16 @@ fun EmojiItem(
         Text(text = displayEmoji, fontSize = 35.sp, lineHeight = 42.sp)
 
         if (hasVariations) {
+            val trianglePath = remember { Path() }
+            val indicatorColor = remember(theme.keyTextColor) { Color(theme.keyTextColor).copy(alpha = 0.3f) }
             Box(modifier = Modifier.fillMaxSize().padding(4.dp), contentAlignment = Alignment.BottomEnd) {
                 Canvas(modifier = Modifier.size(6.dp)) {
-                    val path = Path().apply {
-                        moveTo(size.width, 0f); lineTo(size.width, size.height); lineTo(0f, size.height); close()
-                    }
-                    drawPath(path = path, color = Color(theme.keyTextColor).copy(alpha = 0.3f))
+                    trianglePath.reset()
+                    trianglePath.moveTo(size.width, 0f)
+                    trianglePath.lineTo(size.width, size.height)
+                    trianglePath.lineTo(0f, size.height)
+                    trianglePath.close()
+                    drawPath(path = trianglePath, color = indicatorColor)
                 }
             }
         }

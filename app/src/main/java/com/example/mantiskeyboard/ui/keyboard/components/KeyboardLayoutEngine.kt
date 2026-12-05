@@ -303,8 +303,6 @@ class KeyboardLayoutEngine {
             val activeR = if (dx >= 0) (if (gapRight) r else rFull) else (if (gapLeft) r else rFull)
             return dy * activeR + abs(dx) * (fullRy / 2f) <= fullRy * activeR
         }
-
-        private fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
     }
 
     var hexKeyScale: Float = 0.90f
@@ -1243,10 +1241,10 @@ class KeyboardLayoutEngine {
         fun cx6(c: Float) = getColumnX(c, 2.5f, u, hw, gapWidth)
         fun ry(row: Int) = tp + dry + row * rs
 
-        listOf("1","2","3","4","5","6").forEachIndexed { i, l ->
-            keys += Key(l, KeyType.CHAR, l, (longPressAlternatives[l[0]] ?: emptyList()), cx = cx6(i.toFloat()), cy = ry(0), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+        listOf("1","2","3","4","5","6","7","8").forEachIndexed { i, l ->
+            keys += Key(l, KeyType.CHAR, l, (longPressAlternatives[l[0]] ?: emptyList()), cx = cx8(i.toFloat()), cy = ry(0), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         }
-        listOf("7","8","9","0","-","+","=").forEachIndexed { i, l -> keys += Key(l, KeyType.CHAR, l, longPressAlternatives[l[0]] ?: emptyList(), cx = cx7(i.toFloat()), cy = ry(1), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding) }
+        listOf("9","0","-","+","=","/","%").forEachIndexed { i, l -> keys += Key(l, KeyType.CHAR, l, longPressAlternatives[l[0]] ?: emptyList(), cx = cx7(i.toFloat()), cy = ry(1), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding) }
         listOf("@", "#", "$", "_", "&", "(", ")", "*").forEachIndexed { i, l ->
             keys += Key(l, KeyType.CHAR, l, if (l.length == 1) (longPressAlternatives[l[0]] ?: emptyList()) else emptyList(), cx = cx8(i.toFloat()), cy = ry(2), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         }
@@ -1367,9 +1365,9 @@ class KeyboardLayoutEngine {
         var idx = 0
         fun nextSym(): String = if (idx < symbols.size) symbols[idx++] else ""
 
-        for (i in 0 until 6) {
+        for (i in 0 until 8) {
             val s = nextSym()
-            keys += Key(s, KeyType.CHAR, s, if (s.length == 1) longPressAlternatives[s[0]] ?: emptyList() else emptyList(), cx = cx6(i.toFloat()), cy = ry(0), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+            keys += Key(s, KeyType.CHAR, s, if (s.length == 1) longPressAlternatives[s[0]] ?: emptyList() else emptyList(), cx = cx8(i.toFloat()), cy = ry(0), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         }
         for (i in 0 until 7) {
             val s = nextSym()

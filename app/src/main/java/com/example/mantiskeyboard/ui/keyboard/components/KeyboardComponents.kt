@@ -46,7 +46,6 @@ import kotlinx.coroutines.delay
 import kotlin.time.Duration.Companion.milliseconds
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.graphicsLayer
@@ -345,19 +344,6 @@ private fun ActiveSearchBarRow(
     val searchShape = remember { RoundedCornerShape(20.dp) }
     val scrollState = rememberScrollState()
 
-    var cursorVisible by remember { mutableStateOf(true) }
-    LaunchedEffect(isSearchActive, query) {
-        if (!isSearchActive) {
-            cursorVisible = false
-            return@LaunchedEffect
-        }
-        cursorVisible = true
-        while (true) {
-            delay(530.milliseconds)
-            cursorVisible = !cursorVisible
-        }
-    }
-
     LaunchedEffect(query) {
         if (query.isNotEmpty()) {
             scrollState.scrollTo(scrollState.maxValue)
@@ -454,13 +440,7 @@ private fun ActiveSearchBarRow(
                     if (query.isEmpty()) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (isSearchActive) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(2.dp)
-                                        .height(17.dp)
-                                        .alpha(if (cursorVisible) 1f else 0f)
-                                        .background(accentColor, RoundedCornerShape(1.dp))
-                                )
+                                BlinkingSearchCursor(accentColor = accentColor, resetKey = query)
                                 Spacer(modifier = Modifier.width(2.dp))
                             }
                             Text(
@@ -489,13 +469,7 @@ private fun ActiveSearchBarRow(
                             )
                             if (isSearchActive) {
                                 Spacer(modifier = Modifier.width(1.5.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .width(2.dp)
-                                        .height(17.dp)
-                                        .alpha(if (cursorVisible) 1f else 0f)
-                                        .background(accentColor, RoundedCornerShape(1.dp))
-                                )
+                                BlinkingSearchCursor(accentColor = accentColor, resetKey = query)
                             }
                         }
                     }
@@ -538,6 +512,29 @@ private fun ActiveSearchBarRow(
             }
         }
     }
+}
+
+@Composable
+private fun BlinkingSearchCursor(
+    accentColor: Color,
+    resetKey: String
+) {
+    var cursorVisible by remember { mutableStateOf(true) }
+    LaunchedEffect(resetKey) {
+        cursorVisible = true
+        while (true) {
+            delay(530.milliseconds)
+            cursorVisible = !cursorVisible
+        }
+    }
+    val cursorShape = remember { RoundedCornerShape(1.dp) }
+    Box(
+        modifier = Modifier
+            .width(2.dp)
+            .height(17.dp)
+            .graphicsLayer { alpha = if (cursorVisible) 1f else 0f }
+            .background(accentColor, cursorShape)
+    )
 }
 
 @Composable

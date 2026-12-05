@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
@@ -14,6 +13,7 @@ import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import androidx.core.graphics.toColorInt
 import kotlin.math.max
 import kotlin.math.min
 
@@ -23,6 +23,7 @@ class CropImageView(context: Context, attrs: AttributeSet? = null) : View(contex
     private val matrix = Matrix()
     private val inverseMatrix = Matrix()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val dimOverlayColor = "#AA000000".toColorInt()
 
     private var cropRect = RectF()
 
@@ -59,15 +60,20 @@ class CropImageView(context: Context, attrs: AttributeSet? = null) : View(contex
             }
         })
 
+    fun setImageBitmap(newBitmap: Bitmap?) {
+        val oldBitmap = bitmap
+        bitmap = newBitmap
+        if (oldBitmap != null && oldBitmap !== newBitmap && !oldBitmap.isRecycled) {
+            oldBitmap.recycle()
+        }
+        centerImage()
+        invalidate()
+    }
+
     fun setImageUri(uri: Uri) {
-        try {
-            val inputStream = context.contentResolver.openInputStream(uri)
-            val original = BitmapFactory.decodeStream(inputStream)
-            bitmap = original
-            centerImage()
-            invalidate()
-        } catch (e: Exception) {
-            e.printStackTrace()
+        val decoded = decodeSampledBitmap(context, uri)
+        if (decoded != null) {
+            setImageBitmap(decoded)
         }
     }
 
@@ -79,7 +85,7 @@ class CropImageView(context: Context, attrs: AttributeSet? = null) : View(contex
 
     private fun centerImage() {
         val b = bitmap ?: return
-        if (width == 0 || height == 0 || cropRect.isEmpty) return
+        if (b.isRecycled || width == 0 || height == 0 || cropRect.isEmpty) return
 
         matrix.reset()
         val scale = max(cropRect.width() / b.width, cropRect.height() / b.height)
@@ -94,8 +100,18 @@ class CropImageView(context: Context, attrs: AttributeSet? = null) : View(contex
         if (changed) centerImage()
     }
 
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        val oldBitmap = bitmap
+        bitmap = null
+        if (oldBitmap != null && !oldBitmap.isRecycled) {
+            oldBitmap.recycle()
+        }
+    }
+
     override fun onDraw(canvas: Canvas) {
         val b = bitmap ?: return
+        if (b.isRecycled) return
         canvas.drawBitmap(b, matrix, paint)
 
         if (!cropRect.isEmpty) {
@@ -103,7 +119,7 @@ class CropImageView(context: Context, attrs: AttributeSet? = null) : View(contex
             val oldStyle = paint.style
 
             // Draw dim overlay (Darker as in GBoard)
-            paint.color = Color.parseColor("#AA000000")
+            paint.color = dimOverlayColor
             paint.style = Paint.Style.FILL
 
             // Top
@@ -117,6 +133,39 @@ class CropImageView(context: Context, attrs: AttributeSet? = null) : View(contex
 
             paint.color = oldColor
             paint.style = oldStyle
+        }
+    }
+
+    companion object {
+        fun decodeSampledBitmap(context: Context, uri: Uri, maxDim: Int = 2048): Bitmap? {
+            return try {
+                val boundsOptions = BitmapFactory.Options().apply {
+                    inJustDecodeBounds = true
+                }
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, boundsOptions)
+                }
+
+                var sampleSize = 1
+                if (boundsOptions.outWidth > maxDim || boundsOptions.outHeight > maxDim) {
+                    val halfW = boundsOptions.outWidth / 2
+                    val halfH = boundsOptions.outHeight / 2
+                    while ((halfW / sampleSize) >= maxDim && (halfH / sampleSize) >= maxDim) {
+                        sampleSize *= 2
+                    }
+                }
+
+                val decodeOptions = BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, decodeOptions)
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+                null
+            }
         }
     }
 

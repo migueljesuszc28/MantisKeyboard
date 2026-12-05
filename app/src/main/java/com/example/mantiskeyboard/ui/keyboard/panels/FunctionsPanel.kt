@@ -62,7 +62,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -76,6 +75,8 @@ import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
 import com.example.mantiskeyboard.R
+import com.example.mantiskeyboard.data.model.QuickActionIcon
+import com.example.mantiskeyboard.data.model.QuickActionIconView
 import com.example.mantiskeyboard.data.model.QuickActionId
 import com.example.mantiskeyboard.data.model.execute
 import com.example.mantiskeyboard.data.model.resolveVisuals
@@ -226,7 +227,7 @@ fun FunctionsPanel(
     val gridState = rememberLazyGridState()
 
     CompositionLocalProvider(
-        LocalAppBackdrop provides combinedBackdrop,
+        LocalAppBackdrop provides if (glassConfig.globalEnabled) combinedBackdrop else parentBackdrop,
         LocalGlassEffectConfig provides glassConfig
     ) {
         Box(
@@ -240,7 +241,9 @@ fun FunctionsPanel(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .layerBackdrop(scrollBackdrop)
+                    .then(
+                        if (glassConfig.globalEnabled) Modifier.layerBackdrop(scrollBackdrop) else Modifier
+                    )
             ) {
                 LazyVerticalGrid(
                     state = gridState,
@@ -660,7 +663,7 @@ private fun SuggestionsDropBarOverlay(
 
 @Composable
 private fun DropTargetShortcutCapsule(
-    icon: Any,
+    icon: QuickActionIcon,
     contentDescription: String,
     isHovered: Boolean,
     theme: KeyboardTheme,
@@ -726,26 +729,18 @@ private fun DropTargetShortcutCapsule(
             .border(borderStroke, shape),
         contentAlignment = Alignment.Center
     ) {
-        when (icon) {
-            is ImageVector -> Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                tint = iconColor,
-                modifier = Modifier.size(18.dp)
-            )
-            is Painter -> Icon(
-                painter = icon,
-                contentDescription = contentDescription,
-                tint = iconColor,
-                modifier = Modifier.size(18.dp)
-            )
-        }
+        QuickActionIconView(
+            icon = icon,
+            contentDescription = contentDescription,
+            tint = iconColor,
+            modifier = Modifier.size(18.dp)
+        )
     }
 }
 
 @Composable
 private fun FloatingDraggedQuickAction(
-    icon: Any,
+    icon: QuickActionIcon,
     theme: KeyboardTheme,
     accentColor: Color,
     modifier: Modifier = Modifier
@@ -782,16 +777,18 @@ private fun FloatingDraggedQuickAction(
             )
             .border(BorderStroke(1.5.dp, accentColor.copy(alpha = 0.85f)), shape)
     ) {
-        when (icon) {
-            is ImageVector -> Icon(icon, contentDescription = null, tint = iconColor)
-            is Painter -> Icon(icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(24.dp))
-        }
+        QuickActionIconView(
+            icon = icon,
+            contentDescription = null,
+            tint = iconColor,
+            modifier = Modifier.size(24.dp)
+        )
     }
 }
 
 @Composable
 fun FunctionItem(
-    icon: Any,
+    icon: QuickActionIcon,
     label: String,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
@@ -857,10 +854,12 @@ fun FunctionItem(
                         }
                     )
             ) {
-                when (icon) {
-                    is ImageVector -> Icon(icon, contentDescription = null, tint = iconColor)
-                    is Painter -> Icon(icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(24.dp))
-                }
+                QuickActionIconView(
+                    icon = icon,
+                    contentDescription = null,
+                    tint = iconColor,
+                    modifier = Modifier.size(24.dp)
+                )
             }
 
             if (isPinnedToBarHint && accentColor != Color.Unspecified) {

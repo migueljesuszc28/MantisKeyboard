@@ -101,7 +101,6 @@ class CredentialsSettingsActivity : FragmentActivity() {
             }
         }
 
-        loadCredentials()
         checkAndAuthenticate()
 
         setContent {
@@ -462,6 +461,7 @@ class CredentialsSettingsActivity : FragmentActivity() {
             showBiometricPrompt()
         } else {
             isAuthenticatedState.value = true
+            loadCredentials()
         }
     }
 
@@ -474,6 +474,7 @@ class CredentialsSettingsActivity : FragmentActivity() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                     super.onAuthenticationSucceeded(result)
                     isAuthenticatedState.value = true
+                    loadCredentials()
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {

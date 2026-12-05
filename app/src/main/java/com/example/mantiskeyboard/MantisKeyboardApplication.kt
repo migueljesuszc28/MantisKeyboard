@@ -11,7 +11,6 @@ import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -24,14 +23,14 @@ class MantisKeyboardApplication : Application() {
 
         initEmojiCompat()
 
-        // Inicialización asíncrona de EmojiProvider y aplicación del idioma de la app
+        // Inicialización asíncrona de EmojiProvider, caches de tema/cristal y aplicación del idioma de la app
         applicationScope.launch(Dispatchers.IO) {
             if (EmojiCompat.isConfigured()) {
                 runCatching { EmojiCompat.get().load() }
             }
             EmojiProvider.initialize(this@MantisKeyboardApplication)
-            val appLang = ThemeUtils.getDataStore(this@MantisKeyboardApplication).data.first()[ThemeUtils.APP_LANGUAGE] ?: "es"
-            ThemeUtils.cachedAppLanguage = appLang
+            ThemeUtils.warmUpCaches(this@MantisKeyboardApplication)
+            val appLang = ThemeUtils.cachedAppLanguage ?: "es"
             if (appLang.isNotEmpty()) {
                 withContext(Dispatchers.Main) {
                     AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(appLang))

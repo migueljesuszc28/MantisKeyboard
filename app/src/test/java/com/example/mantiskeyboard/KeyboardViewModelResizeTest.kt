@@ -181,5 +181,6 @@ class KeyboardViewModelResizeTest {
         }
         withTimeout(10_000) { viewModel.committedKeyboardHeight.first { it == null } }
         withTimeout(10_000) { viewModel.committedBottomOffset.first { it == null } }
+        Unit
     }
 }

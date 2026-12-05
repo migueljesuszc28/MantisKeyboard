@@ -24,6 +24,8 @@ import com.example.mantiskeyboard.ui.component.GlassEffectConfig
 import com.example.mantiskeyboard.ui.component.GlassStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -72,6 +74,10 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
     produceMigrations = { context ->
         listOf(SharedPreferencesMigration(context, context.packageName + "_preferences"))
     }
+)
+
+private val Context.transientDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "keyboard_transient_data"
 )
 
 object ThemeUtils {
@@ -182,6 +188,7 @@ object ThemeUtils {
     val AUTO_CAPITALIZE = booleanPreferencesKey("auto_capitalize")
     val AUTO_CORRECT = booleanPreferencesKey("auto_correct")
     val GESTURE_TYPING_ENABLED = booleanPreferencesKey("gesture_typing_enabled")
+    val SPACEBAR_CURSOR_CONTROL = booleanPreferencesKey("spacebar_cursor_control")
     val DOUBLE_SPACE_PERIOD = booleanPreferencesKey("double_space_period")
     val UNDO_CORRECTION_ON_BACKSPACE = booleanPreferencesKey("undo_correction_on_backspace")
     val SHOW_KEY_POPUP = booleanPreferencesKey("show_key_popup")
@@ -218,6 +225,68 @@ object ThemeUtils {
 
     fun getDataStore(context: Context) = context.dataStore
 
+    fun getTransientDataStore(context: Context): DataStore<Preferences> = context.transientDataStore
+
+    @Volatile
+    private var transientDataMigrated = false
+    private val transientMigrationMutex = Mutex()
+
+    suspend fun ensureTransientDataMigrated(context: Context) {
+        if (transientDataMigrated) return
+        transientMigrationMutex.withLock {
+            if (transientDataMigrated) return
+            val appContext = context.applicationContext
+            try {
+                val settingsPrefs = appContext.dataStore.data.first()
+                val clipboardJson = settingsPrefs[CLIPBOARD_HISTORY]
+                val recentEmojis = settingsPrefs[RECENT_EMOJIS]
+                val stickyEntries = settingsPrefs.asMap().entries.filter { (key, value) ->
+                    key.name.startsWith("sticky_emoji_") && value is String && value.isNotEmpty()
+                }
+                val hasLegacyData = clipboardJson != null || recentEmojis != null || stickyEntries.isNotEmpty()
+                if (hasLegacyData) {
+                    appContext.transientDataStore.edit { dest ->
+                        if (clipboardJson != null && dest[CLIPBOARD_HISTORY] == null) {
+                            dest[CLIPBOARD_HISTORY] = clipboardJson
+                        }
+                        if (recentEmojis != null && dest[RECENT_EMOJIS] == null) {
+                            dest[RECENT_EMOJIS] = recentEmojis
+                        }
+                        stickyEntries.forEach { (key, value) ->
+                            val targetKey = stringPreferencesKey(key.name)
+                            if (dest[targetKey] == null) {
+                                dest[targetKey] = value as String
+                            }
+                        }
+                    }
+                    appContext.dataStore.edit { src ->
+                        src.remove(CLIPBOARD_HISTORY)
+                        src.remove(RECENT_EMOJIS)
+                        stickyEntries.forEach { (key, _) ->
+                            src.remove(key)
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                transientDataMigrated = true
+            }
+        }
+    }
+
+    suspend fun warmUpCaches(context: Context) = withContext(Dispatchers.IO) {
+        try {
+            val appContext = context.applicationContext
+            val prefs = appContext.dataStore.data.first()
+            cachedPrefs = prefs
+            cachedAppTheme = prefs[APP_THEME] ?: "system"
+            cachedAppLanguage = prefs[APP_LANGUAGE] ?: "es"
+            cachedGlassEffectConfig = parseGlassEffectConfig(prefs)
+            ensureTransientDataMigrated(appContext)
+        } catch (_: Exception) {
+        }
+    }
+
     fun Activity.enableMaxRefreshRate() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
@@ -248,20 +317,34 @@ object ThemeUtils {
     }
 
     @Volatile
+    private var cachedPrefs: Preferences? = null
+
+    @Volatile
     private var cachedAppTheme: String? = null
 
     @Volatile
     var cachedAppLanguage: String? = null
 
-    fun getAppThemeSync(context: Context): String {
-        cachedAppTheme?.let { return it }
-        val theme = try {
+    fun updateCachedPrefs(prefs: Preferences) {
+        cachedPrefs = prefs
+    }
+
+    fun getPreferencesSync(context: Context): Preferences {
+        cachedPrefs?.let { return it }
+        val prefs = try {
             runBlocking(Dispatchers.IO) {
-                context.dataStore.data.first()[APP_THEME] ?: "system"
+                context.applicationContext.dataStore.data.first()
             }
         } catch (_: Exception) {
-            "system"
+            emptyPreferences()
         }
+        cachedPrefs = prefs
+        return prefs
+    }
+
+    fun getAppThemeSync(context: Context): String {
+        cachedAppTheme?.let { return it }
+        val theme = getPreferencesSync(context)[APP_THEME] ?: "system"
         cachedAppTheme = theme
         return theme
     }
@@ -269,12 +352,17 @@ object ThemeUtils {
     fun getAppThemeFlow(context: Context): Flow<String> = context.dataStore.data
         .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
         .map {
+            cachedPrefs = it
             val theme = it[APP_THEME] ?: "system"
             cachedAppTheme = theme
             theme
         }
 
-
+    fun getKeyboardThemeSync(context: Context): KeyboardTheme {
+        val prefs = getPreferencesSync(context)
+        val themeId = prefs[KEYBOARD_THEME] ?: "default"
+        return getThemeById(context, themeId, prefs)
+    }
 
     fun getKeyboardThemeFlow(context: Context): Flow<KeyboardTheme> = combine(
         context.dataStore.data.catch { exception ->
@@ -283,6 +371,7 @@ object ThemeUtils {
         themeRefreshTrigger,
     ) { prefs, _ -> prefs }
         .map { prefs ->
+            cachedPrefs = prefs
             val themeId = prefs[KEYBOARD_THEME] ?: "default"
             getThemeById(context, themeId, prefs)
         }
@@ -572,34 +661,9 @@ object ThemeUtils {
         context.dataStore.edit { it[APP_THEME] = theme }
     }
 
-    fun getAllThemesFlow(context: Context): Flow<List<KeyboardTheme>> = combine(
-        context.dataStore.data.catch { if (it is IOException) emit(emptyPreferences()) else throw it },
-        themeRefreshTrigger
-    ) { prefs, _ -> prefs }
-        .map { prefs ->
-            val themes = mutableListOf<KeyboardTheme>()
-            themes.add(getDefaultTheme(context))
-            // Re-generar los predefinidos
-            themes.add(getThemeById(context, "light", prefs))
-            themes.add(getThemeById(context, "dark", prefs))
-            themes.add(getThemeById(context, "glass", prefs))
-            themes.add(getThemeById(context, "m3_dynamic", prefs))
-            themes.add(getThemeById(context, "terminal", prefs))
-            themes.add(getThemeById(context, "linux", prefs))
-
-            val customThemesJson = prefs[CUSTOM_THEMES] ?: "[]"
-            val customThemes: List<KeyboardTheme> = try {
-                json.decodeFromString(customThemesJson)
-            } catch (_: Exception) { emptyList() }
-            themes.addAll(customThemes)
-            themes
-        }
-
-    suspend fun getAllThemes(context: Context): List<KeyboardTheme> = withContext(Dispatchers.IO) {
-        val prefs = context.dataStore.data.first()
+    private fun buildAllThemes(context: Context, prefs: Preferences): List<KeyboardTheme> {
         val themes = mutableListOf<KeyboardTheme>()
         themes.add(getDefaultTheme(context))
-        // Re-generar los predefinidos
         themes.add(getThemeById(context, "light", prefs))
         themes.add(getThemeById(context, "dark", prefs))
         themes.add(getThemeById(context, "glass", prefs))
@@ -612,7 +676,25 @@ object ThemeUtils {
             json.decodeFromString(customThemesJson)
         } catch (_: Exception) { emptyList() }
         themes.addAll(customThemes)
-        themes
+        return themes
+    }
+
+    fun getAllThemesSync(context: Context): List<KeyboardTheme> =
+        buildAllThemes(context, getPreferencesSync(context))
+
+    fun getAllThemesFlow(context: Context): Flow<List<KeyboardTheme>> = combine(
+        context.dataStore.data.catch { if (it is IOException) emit(emptyPreferences()) else throw it },
+        themeRefreshTrigger
+    ) { prefs, _ -> prefs }
+        .map { prefs ->
+            cachedPrefs = prefs
+            buildAllThemes(context, prefs)
+        }
+
+    suspend fun getAllThemes(context: Context): List<KeyboardTheme> = withContext(Dispatchers.IO) {
+        val prefs = context.dataStore.data.first()
+        cachedPrefs = prefs
+        buildAllThemes(context, prefs)
     }
 
     suspend fun saveCustomTheme(context: Context, theme: KeyboardTheme) {
@@ -631,6 +713,7 @@ object ThemeUtils {
 
             prefs[CUSTOM_THEMES] = json.encodeToString(customThemes)
         }
+        cleanupOrphanedBackgroundImages(context)
     }
 
     suspend fun deleteCustomTheme(context: Context, themeId: String) {
@@ -647,6 +730,37 @@ object ThemeUtils {
                 prefs[KEYBOARD_THEME] = "default"
             }
         }
+        cleanupOrphanedBackgroundImages(context)
+    }
+
+    suspend fun cleanupOrphanedBackgroundImages(
+        context: Context,
+        activeThemeImageUris: Set<String> = emptySet()
+    ) = withContext(Dispatchers.IO) {
+        try {
+            val prefs = context.dataStore.data.first()
+            val customThemesJson = prefs[CUSTOM_THEMES] ?: "[]"
+            val customThemes: List<KeyboardTheme> = try {
+                json.decodeFromString(customThemesJson)
+            } catch (_: Exception) { emptyList() }
+
+            val referencedPaths = buildSet {
+                customThemes.mapNotNull { it.backgroundImageUri }.forEach { uriStr ->
+                    uriStr.toUri().path?.let { add(it) }
+                }
+                activeThemeImageUris.forEach { uriStr ->
+                    uriStr.toUri().path?.let { add(it) }
+                }
+            }
+
+            context.filesDir.listFiles { file ->
+                file.isFile && file.name.startsWith("keyboard_bg_") && file.name.endsWith(".jpg")
+            }?.forEach { file ->
+                if (file.absolutePath !in referencedPaths) {
+                    file.delete()
+                }
+            }
+        } catch (_: Exception) {}
     }
 
     fun loadBitmapFromUri(context: Context, uriString: String): Bitmap? {
@@ -1112,6 +1226,7 @@ object ThemeUtils {
             prefs.remove(AUTO_CAPITALIZE)
             prefs.remove(AUTO_CORRECT)
             prefs.remove(GESTURE_TYPING_ENABLED)
+            prefs.remove(SPACEBAR_CURSOR_CONTROL)
             prefs.remove(DOUBLE_SPACE_PERIOD)
             prefs.remove(UNDO_CORRECTION_ON_BACKSPACE)
             prefs.remove(SHOW_KEY_POPUP)

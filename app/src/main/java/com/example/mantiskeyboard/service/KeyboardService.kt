@@ -74,6 +74,7 @@ import com.example.mantiskeyboard.ui.keyboard.KeyboardScreen
 import com.example.mantiskeyboard.ui.keyboard.components.KeyboardView
 import com.example.mantiskeyboard.ui.keyboard.components.KeyboardLayoutEngine
 import com.example.mantiskeyboard.ui.keyboard.components.LayoutRegistry
+import com.example.mantiskeyboard.ui.keyboard.panels.ClipboardThumbnailCache
 import com.example.mantiskeyboard.ui.settings.PermissionActivity
 import com.example.mantiskeyboard.ui.settings.SettingsActivity
 import com.example.mantiskeyboard.ui.settings.themes.ThemeSettingsActivity
@@ -741,16 +742,6 @@ class KeyboardService : InputMethodService(),
 
                 viewModel.updateCurrentLocale(lang)
                 viewModel.syncPersistedLayoutType(layoutType)
-                val loadedSticky = mutableMapOf<String, String>()
-                for ((prefKey, prefValue) in prefs.asMap()) {
-                    if (prefKey.name.startsWith("sticky_emoji_") && prefValue is String && prefValue.isNotEmpty()) {
-                        val canonical = prefKey.name.removePrefix("sticky_emoji_")
-                        loadedSticky[canonical] = prefValue
-                    }
-                }
-                stickyEmojiCache.clear()
-                stickyEmojiCache.putAll(loadedSticky)
-                viewModel.updateStickyEmojiVariants(loadedSticky)
                 
                 predictionEngine.initialize(lang = lang, secondaryLangs = secondaryLangs)
                 predictionEngine.setLayoutType(layoutType)
@@ -775,6 +766,21 @@ class KeyboardService : InputMethodService(),
             ThemeUtils.getKeyboardThemeFlow(this@KeyboardService).collect { theme ->
                 viewModel.updateKeyboardTheme(theme)
             }
+        }
+
+        serviceScope.launch(Dispatchers.IO) {
+            ThemeUtils.ensureTransientDataMigrated(this@KeyboardService)
+            val transientPrefs = ThemeUtils.getTransientDataStore(this@KeyboardService).data.first()
+            val loadedSticky = mutableMapOf<String, String>()
+            for ((prefKey, prefValue) in transientPrefs.asMap()) {
+                if (prefKey.name.startsWith("sticky_emoji_") && prefValue is String && prefValue.isNotEmpty()) {
+                    val canonical = prefKey.name.removePrefix("sticky_emoji_")
+                    loadedSticky[canonical] = prefValue
+                }
+            }
+            stickyEmojiCache.clear()
+            stickyEmojiCache.putAll(loadedSticky)
+            viewModel.updateStickyEmojiVariants(loadedSticky)
         }
 
         serviceScope.launch(Dispatchers.IO) {
@@ -803,10 +809,6 @@ class KeyboardService : InputMethodService(),
                     predictionEngine.removeLearnedWord(action.word)
                     updateSuggestions(force = true)
                     FeedbackManager.triggerFeedback(this@KeyboardService, FeedbackManager.HapticType.DELETE)
-                }
-                is KeyboardViewModel.Action.SetEmojiSearchActive,
-                is KeyboardViewModel.Action.SetCredentialsSearchActive -> {
-                    // La lógica ya se maneja en el ViewModel
                 }
                 is KeyboardViewModel.Action.OpenSettings -> {
                     val intent = when (action.type) {
@@ -999,6 +1001,9 @@ class KeyboardService : InputMethodService(),
             } catch (_: Exception) {}
         }
         voiceRecognitionHelper.destroy()
+        if (::predictionEngine.isInitialized) {
+            predictionEngine.flushPendingWrites()
+        }
         serviceScope.cancel()
         
         mKeyboardView = null
@@ -1629,17 +1634,42 @@ class KeyboardService : InputMethodService(),
 
     fun isLearnedWord(word: String): Boolean = predictionEngine.isLearnedWord(word)
 
-    fun handleLiveGesture(points: List<PointF>, keys: List<KeyboardLayoutEngine.Key>, timestamps: List<Long> = emptyList()) {
+    @Volatile
+    private var cachedGestureLayoutGen: Long = -1L
+    @Volatile
+    private var cachedGestureCharPoints: List<PredictionEngine.CharPoint> = emptyList()
+
+    private fun resolveGestureCharPoints(
+        keys: List<KeyboardLayoutEngine.Key>,
+        layoutGeneration: Long
+    ): List<PredictionEngine.CharPoint> {
+        if (layoutGeneration > 0L && layoutGeneration == cachedGestureLayoutGen && cachedGestureCharPoints.isNotEmpty()) {
+            return cachedGestureCharPoints
+        }
+        val computed = keys
+            .filter { it.type == KeyboardLayoutEngine.KeyType.CHAR && it.value.length == 1 && it.value[0].isLetter() }
+            .map { PredictionEngine.CharPoint(it.value[0], it.cx, it.cy) }
+        if (layoutGeneration > 0L) {
+            cachedGestureCharPoints = computed
+            cachedGestureLayoutGen = layoutGeneration
+        }
+        return computed
+    }
+
+    fun handleLiveGesture(
+        points: List<PointF>,
+        keys: List<KeyboardLayoutEngine.Key>,
+        timestamps: List<Long> = emptyList(),
+        layoutGeneration: Long = -1L
+    ) {
         if (points.size < 2) return
 
         val beforeNow = currentInputConnection?.getTextBeforeCursor(80, 0)?.toString() ?: ""
         val (prev1, prev2) = WordSanitizer.extractPreviousContext(beforeNow, hasActiveCurrentToken = false)
+        val charPoints = resolveGestureCharPoints(keys, layoutGeneration)
 
         liveGestureJob?.cancel()
         liveGestureJob = serviceScope.launch(Dispatchers.IO) {
-            val charPoints = keys.filter { it.type == KeyboardLayoutEngine.KeyType.CHAR && it.value.length == 1 && it.value[0].isLetter() }
-                .map { PredictionEngine.CharPoint(it.value[0], it.cx, it.cy) }
-
             val suggestions = predictionEngine.getGestureSuggestions(
                 points = points,
                 keyMap = charPoints,
@@ -1659,19 +1689,22 @@ class KeyboardService : InputMethodService(),
         }
     }
 
-    fun handleGesture(points: List<PointF>, keys: List<KeyboardLayoutEngine.Key>, timestamps: List<Long> = emptyList()) {
+    fun handleGesture(
+        points: List<PointF>,
+        keys: List<KeyboardLayoutEngine.Key>,
+        timestamps: List<Long> = emptyList(),
+        layoutGeneration: Long = -1L
+    ) {
         if (points.size < 2) return
 
         val beforeSnapshot = currentInputConnection?.getTextBeforeCursor(80, 0)?.toString() ?: ""
         val (prev1Context, prev2Context) = WordSanitizer.extractPreviousContext(beforeSnapshot, hasActiveCurrentToken = false)
+        val charPoints = resolveGestureCharPoints(keys, layoutGeneration)
 
         val isShiftAtGesture = mKeyboardView?.shifted == true
         liveGestureJob?.cancel()
         mKeyboardView?.livePredictedWord = ""
         commitGestureJob = serviceScope.launch(Dispatchers.IO) {
-            val charPoints = keys.filter { it.type == KeyboardLayoutEngine.KeyType.CHAR && it.value.length == 1 && it.value[0].isLetter() }
-                .map { PredictionEngine.CharPoint(it.value[0], it.cx, it.cy) }
-
             val suggestions = predictionEngine.getGestureSuggestions(
                 points = points,
                 keyMap = charPoints,
@@ -1941,9 +1974,9 @@ class KeyboardService : InputMethodService(),
         if (level >= TRIM_MEMORY_MODERATE) {
             mKeyboardView?.clearCaches()
             predictionEngine.clearCaches()
+            ClipboardThumbnailCache.clear()
             viewModel.updateSuggestions(emptyList())
             viewModel.updateClipboardHistory(emptyList())
-            System.gc()
         }
     }
 
@@ -1970,8 +2003,9 @@ class KeyboardService : InputMethodService(),
     fun saveStickyVariant(canonicalEmoji: String, variant: String) {
         stickyEmojiCache[canonicalEmoji] = variant
         viewModel.setStickyEmojiVariant(canonicalEmoji, variant)
-        serviceScope.launch {
-            ThemeUtils.getDataStore(this@KeyboardService).edit { prefs ->
+        serviceScope.launch(Dispatchers.IO) {
+            ThemeUtils.ensureTransientDataMigrated(this@KeyboardService)
+            ThemeUtils.getTransientDataStore(this@KeyboardService).edit { prefs ->
                 prefs[stringPreferencesKey("sticky_emoji_$canonicalEmoji")] = variant
             }
         }

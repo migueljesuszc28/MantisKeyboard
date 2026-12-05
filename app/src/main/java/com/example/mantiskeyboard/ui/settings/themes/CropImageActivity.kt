@@ -51,6 +51,9 @@ import com.example.mantiskeyboard.ui.settings.applyPendingCloseSlideTransition
 import com.example.mantiskeyboard.ui.settings.registerSettingsChildTransitions
 import com.example.mantiskeyboard.ui.settings.rememberMorphingShape
 import com.example.mantiskeyboard.ui.theme.MantisKeyboardTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 
@@ -100,7 +103,19 @@ fun CropImageScreen(
     onDone: (Uri) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var cropImageViewInstance by remember { mutableStateOf<CropImageView?>(null) }
+    var isSaving by remember { mutableStateOf(false) }
+
+    LaunchedEffect(imageUri, cropImageViewInstance) {
+        val view = cropImageViewInstance ?: return@LaunchedEffect
+        val decoded = withContext(Dispatchers.IO) {
+            CropImageView.decodeSampledBitmap(context, imageUri)
+        }
+        if (decoded != null) {
+            view.setImageBitmap(decoded)
+        }
+    }
 
     val keyboardAspectRatio by produceState(initialValue = 1.0f, context) {
         value = ThemeUtils.getKeyboardAspectRatio(context)
@@ -148,7 +163,6 @@ fun CropImageScreen(
             AndroidView(
                 factory = { ctx ->
                     CropImageView(ctx).apply {
-                        setImageUri(imageUri)
                         cropImageViewInstance = this
                     }
                 },
@@ -298,12 +312,22 @@ fun CropImageScreen(
 
                     LiquidGlassButton(
                         onClick = {
+                            if (isSaving) return@LiquidGlassButton
                             val cropped = cropImageViewInstance?.getCroppedBitmap()
                             if (cropped != null) {
-                                val savedUri = saveBitmap(context, cropped)
-                                cropped.recycle()
-                                if (savedUri != null) {
-                                    onDone(savedUri)
+                                isSaving = true
+                                scope.launch {
+                                    val savedUri = try {
+                                        withContext(Dispatchers.IO) {
+                                            saveBitmap(context, cropped)
+                                        }
+                                    } finally {
+                                        if (!cropped.isRecycled) cropped.recycle()
+                                        isSaving = false
+                                    }
+                                    if (savedUri != null) {
+                                        onDone(savedUri)
+                                    }
                                 }
                             }
                         },

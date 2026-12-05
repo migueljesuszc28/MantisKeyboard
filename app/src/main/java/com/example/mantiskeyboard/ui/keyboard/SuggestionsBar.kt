@@ -29,8 +29,6 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.painter.Painter
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import com.example.mantiskeyboard.ui.keyboard.components.LocalKeyboardLocale
 import androidx.compose.ui.text.font.FontWeight
@@ -39,6 +37,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.mantiskeyboard.R
+import com.example.mantiskeyboard.data.model.QuickActionIcon
+import com.example.mantiskeyboard.data.model.QuickActionIconView
 import com.example.mantiskeyboard.data.model.execute
 import com.example.mantiskeyboard.data.model.resolveVisuals
 import com.example.mantiskeyboard.data.repository.KeyboardTheme
@@ -637,7 +637,7 @@ fun GboardCapsule(
  */
 @Composable
 fun ShortcutIconCapsule(
-    icon: Any,
+    icon: QuickActionIcon,
     contentDescription: String,
     theme: KeyboardTheme,
     modifier: Modifier = Modifier,
@@ -674,20 +674,12 @@ fun ShortcutIconCapsule(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
         ) {
-            when (icon) {
-                is ImageVector -> Icon(
-                    imageVector = icon,
-                    contentDescription = contentDescription,
-                    tint = iconColor,
-                    modifier = Modifier.size(18.dp)
-                )
-                is Painter -> Icon(
-                    painter = icon,
-                    contentDescription = contentDescription,
-                    tint = iconColor,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
+            QuickActionIconView(
+                icon = icon,
+                contentDescription = contentDescription,
+                tint = iconColor,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }

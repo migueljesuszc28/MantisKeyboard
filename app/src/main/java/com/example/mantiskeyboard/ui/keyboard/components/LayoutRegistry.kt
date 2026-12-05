@@ -2,7 +2,7 @@ package com.example.mantiskeyboard.ui.keyboard.components
 
 object LayoutRegistry {
     val longPressAlternatives = mapOf(
-        'a' to listOf("á", "à", "â", "ä", "ã", "å", "æ", "@"),
+        'a' to listOf("á", "à", "â", "ä", "ã", "å", "æ", "ª", "@"),
         'e' to listOf("é", "è", "ê", "ë", "ē", "ę", "€"),
         'i' to listOf("í", "ì", "î", "ï", "ī", "į"),
         'o' to listOf("ó", "ò", "ô", "ö", "õ", "ø", "œ", "°"),

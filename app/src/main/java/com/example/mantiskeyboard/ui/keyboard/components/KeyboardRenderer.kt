@@ -46,13 +46,7 @@ class KeyboardRenderer(private val context: Context) {
         strokeJoin = Paint.Join.ROUND
     }
     val pText = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
-    val pPopupText = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
-    val pEmojiText = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     val pPopupBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    val pShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        maskFilter = BlurMaskFilter(8f, BlurMaskFilter.Blur.NORMAL)
-    }
     val pBackground = Paint(Paint.ANTI_ALIAS_FLAG).apply { isFilterBitmap = true }
 
     private fun imageVectorToDrawable(imageVector: ImageVector): Drawable {
@@ -214,8 +208,6 @@ class KeyboardRenderer(private val context: Context) {
                 field = value
                 boldTypeface = Typeface.create(value, Typeface.BOLD)
                 pText.typeface = value
-                pPopupText.typeface = value
-                pEmojiText.typeface = value
             }
         }
 
@@ -273,7 +265,6 @@ class KeyboardRenderer(private val context: Context) {
         pStroke.color = colorStroke
         pStroke.strokeWidth = strokeWidth
         pText.color = colorText
-        pPopupText.color = colorPopupText
         pPopupBg.color = colorPopupBg
 
         val fillAlpha = ((Color.alpha(colorFill) / 255f) * theme.keysOpacity * 255).toInt().coerceIn(0, 255)

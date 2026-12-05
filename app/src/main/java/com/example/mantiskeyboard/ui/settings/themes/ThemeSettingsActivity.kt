@@ -111,8 +111,10 @@ fun ThemeSettingsScreen(
     val scope = rememberCoroutineScope()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
-    val currentTheme by ThemeUtils.getKeyboardThemeFlow(context).collectAsState(initial = null)
-    val themes by ThemeUtils.getAllThemesFlow(context).collectAsState(initial = emptyList())
+    val initialTheme = remember(context) { ThemeUtils.getKeyboardThemeSync(context) }
+    val initialThemes = remember(context) { ThemeUtils.getAllThemesSync(context) }
+    val currentTheme by ThemeUtils.getKeyboardThemeFlow(context).collectAsState(initial = initialTheme)
+    val themes by ThemeUtils.getAllThemesFlow(context).collectAsState(initial = initialThemes)
     var showDeleteDialog by remember { mutableStateOf<KeyboardTheme?>(null) }
 
     val systemThemes = remember(themes) { themes.filter { !it.id.startsWith("custom_") } }
@@ -195,45 +197,43 @@ fun ThemeSettingsScreen(
             )
         ) {
             // Live Preview Hero Section
-            currentTheme?.let { theme ->
-                stickyHeader {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.background)
-                            .padding(top = 8.dp, bottom = 8.dp)
-                    ) {
-                        SettingsCardContainer {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(bottom = 12.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Outlined.Palette,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Crossfade(
-                                        targetState = getLocalizedThemeName(theme),
-                                        animationSpec = tween(180),
-                                        label = "active_theme_label"
-                                    ) { localizedName ->
-                                        Text(
-                                            text = stringResource(R.string.theme_active_label, localizedName),
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                }
-                                KeyboardPreview(
-                                    theme = theme,
-                                    modifier = Modifier.fillMaxWidth().wrapContentHeight()
+            stickyHeader {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.background)
+                        .padding(top = 8.dp, bottom = 8.dp)
+                ) {
+                    SettingsCardContainer {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(bottom = 12.dp)
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Palette,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
                                 )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Crossfade(
+                                    targetState = getLocalizedThemeName(currentTheme),
+                                    animationSpec = tween(180),
+                                    label = "active_theme_label"
+                                ) { localizedName ->
+                                    Text(
+                                        text = stringResource(R.string.theme_active_label, localizedName),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                             }
+                            KeyboardPreview(
+                                theme = currentTheme,
+                                modifier = Modifier.fillMaxWidth().wrapContentHeight()
+                            )
                         }
                     }
                 }
@@ -246,7 +246,7 @@ fun ThemeSettingsScreen(
                     systemThemes.forEachIndexed { index, theme ->
                         ThemeItem(
                             theme = theme,
-                            isSelected = theme.id == currentTheme?.id,
+                            isSelected = theme.id == currentTheme.id,
                             onSelect = { scope.launch { ThemeUtils.saveThemeSelection(context, theme.id) } },
                             onEdit = { onEditTheme(theme.id) },
                             onDelete = { showDeleteDialog = theme }
@@ -275,7 +275,7 @@ fun ThemeSettingsScreen(
                         customThemes.forEachIndexed { index, theme ->
                             ThemeItem(
                                 theme = theme,
-                                isSelected = theme.id == currentTheme?.id,
+                                isSelected = theme.id == currentTheme.id,
                                 onSelect = { scope.launch { ThemeUtils.saveThemeSelection(context, theme.id) } },
                                 onEdit = { onEditTheme(theme.id) },
                                 onDelete = { showDeleteDialog = theme }

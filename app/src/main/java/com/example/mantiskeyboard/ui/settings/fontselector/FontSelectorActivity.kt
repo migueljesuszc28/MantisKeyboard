@@ -2,6 +2,7 @@ package com.example.mantiskeyboard.ui.settings.fontselector
 
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -46,7 +47,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.stringPreferencesKey
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.repository.ThemeUtils
@@ -104,9 +104,8 @@ fun FontSelectorScreen(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val isPreview = LocalInspectionMode.current
     val dataStore = ThemeUtils.getDataStore(context)
-    val customFontKey = stringPreferencesKey("custom_font_path")
 
-    val selectedFontPathFlow = remember { dataStore.data.map { it[customFontKey] ?: "system" } }
+    val selectedFontPathFlow = remember { dataStore.data.map { it[ThemeUtils.CUSTOM_FONT_PATH] ?: "system" } }
     val selectedFontPath by selectedFontPathFlow.collectAsState("system")
     var customFonts by remember { mutableStateOf(emptyList<File>()) }
     var isLoading by remember { mutableStateOf(false) }
@@ -117,11 +116,11 @@ fun FontSelectorScreen(onBack: () -> Unit) {
             withContext(Dispatchers.IO) {
                 val list = FontManager.listCustomFonts(context)
                 customFonts = list
-                val currentPath = dataStore.data.first()[customFontKey] ?: "system"
+                val currentPath = dataStore.data.first()[ThemeUtils.CUSTOM_FONT_PATH] ?: "system"
                 if (currentPath != "system" && currentPath != "nunito") {
                     val file = File(currentPath)
                     if (!file.exists() || file.length() == 0L) {
-                        dataStore.edit { it[customFontKey] = "system" }
+                        dataStore.edit { it[ThemeUtils.CUSTOM_FONT_PATH] = "system" }
                     }
                 }
             }
@@ -339,7 +338,7 @@ fun FontSelectorScreen(onBack: () -> Unit) {
                                         name = stringResource(R.string.font_system),
                                         isSelected = selectedFontPath == "system",
                                         fontFamily = FontFamily.Default,
-                                        onClick = { scope.launch { dataStore.edit { it[customFontKey] = "system" } } }
+                                        onClick = { scope.launch { dataStore.edit { it[ThemeUtils.CUSTOM_FONT_PATH] = "system" } } }
                                     )
                                 }
                                 if (showDefaultSystem && showDefaultNunito) {
@@ -350,7 +349,7 @@ fun FontSelectorScreen(onBack: () -> Unit) {
                                         name = "Nunito",
                                         isSelected = selectedFontPath == "nunito",
                                         fontFamily = NunitoFontFamily,
-                                        onClick = { scope.launch { dataStore.edit { it[customFontKey] = "nunito" } } }
+                                        onClick = { scope.launch { dataStore.edit { it[ThemeUtils.CUSTOM_FONT_PATH] = "nunito" } } }
                                     )
                                 }
                             }
@@ -376,7 +375,14 @@ fun FontSelectorScreen(onBack: () -> Unit) {
                                         )
                                     }
                                 } else {
-                                    val customFontTypefaces = remember(filteredCustomFonts) { filteredCustomFonts.associateWith { FontManager.loadTypeface(it) } }
+                                    val customFontTypefaces by produceState<Map<File, Typeface?>>(
+                                        initialValue = emptyMap(),
+                                        key1 = filteredCustomFonts
+                                    ) {
+                                        value = withContext(Dispatchers.IO) {
+                                            filteredCustomFonts.associateWith { FontManager.loadTypeface(it) }
+                                        }
+                                    }
                                     filteredCustomFonts.forEachIndexed { index, fontFile ->
                                         val tf = customFontTypefaces[fontFile]
                                         FontOptionItem(
@@ -391,12 +397,12 @@ fun FontSelectorScreen(onBack: () -> Unit) {
                                                         customFonts = list
                                                     }
                                                     if (selectedFontPath == fontFile.absolutePath) {
-                                                        dataStore.edit { it[customFontKey] = "system" }
+                                                        dataStore.edit { it[ThemeUtils.CUSTOM_FONT_PATH] = "system" }
                                                     }
                                                 }
                                             },
                                             onClick = {
-                                                scope.launch { dataStore.edit { it[customFontKey] = fontFile.absolutePath } }
+                                                scope.launch { dataStore.edit { it[ThemeUtils.CUSTOM_FONT_PATH] = fontFile.absolutePath } }
                                             }
                                         )
                                         if (index < filteredCustomFonts.lastIndex) {

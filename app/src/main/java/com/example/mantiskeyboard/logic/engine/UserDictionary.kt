@@ -5,6 +5,7 @@ import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -40,7 +41,7 @@ class UserDictionary(private val context: Context) {
     private val userWordsMap = LinkedHashMap<String, UserWordData>()
     private val wordCounts = mutableMapOf<String, Int>()
 
-    private val ioScope = CoroutineScope(Dispatchers.IO)
+    private val ioScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var saveJob: Job? = null
 
     data class UserWordData(
@@ -238,6 +239,7 @@ class UserDictionary(private val context: Context) {
 
     fun evictOldAutoLearnedWords(maxAgeMs: Long = 60L * 24 * 3600 * 1000L) {
         val now = System.currentTimeMillis()
+        var removedAny = false
         rwLock.write {
             val toRemove = userWordsMap.filter { (word, data) ->
                 val count = wordCounts[word] ?: 0
@@ -250,9 +252,12 @@ class UserDictionary(private val context: Context) {
                     wordCounts.remove(word)
                 }
                 rebuildTrieLocked()
+                removedAny = true
             }
         }
-        saveUserDictionaryDebounced()
+        if (removedAny) {
+            saveUserDictionaryDebounced()
+        }
     }
 
     private fun rebuildTrieLocked() {

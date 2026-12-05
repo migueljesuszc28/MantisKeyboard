@@ -1,8 +1,6 @@
 package com.example.mantiskeyboard.ui.settings.themes
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.net.Uri
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import android.view.ViewGroup
 import androidx.compose.animation.animateColorAsState
@@ -22,7 +20,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.datastore.preferences.core.emptyPreferences
 import com.example.mantiskeyboard.data.repository.KeyboardTheme
 import com.example.mantiskeyboard.ui.keyboard.components.KeyboardView
 import com.example.mantiskeyboard.ui.keyboard.components.KeyboardLayoutEngine
@@ -35,7 +32,8 @@ fun KeyboardPreview(
     onKeyClick: ((KeyboardLayoutEngine.Key) -> Unit)? = null
 ) {
     val context = LocalContext.current
-    val prefs by ThemeUtils.getDataStore(context).data.collectAsState(initial = emptyPreferences())
+    val initialPrefs = remember(context) { ThemeUtils.getPreferencesSync(context) }
+    val prefs by ThemeUtils.getDataStore(context).data.collectAsState(initial = initialPrefs)
     val layoutType = ThemeUtils.getLayoutType(prefs)
     val numberRowMode = ThemeUtils.getNumberRowMode(prefs)
     val showNumberRow = (numberRowMode == ThemeUtils.NUMBER_ROW_ALWAYS)
@@ -52,24 +50,69 @@ fun KeyboardPreview(
     )
 
     var backgroundImage by remember(theme.backgroundImageUri) { mutableStateOf<Bitmap?>(null) }
-    var backgroundBlurImage by remember(theme.backgroundImageUri, theme.backgroundBlur) { mutableStateOf<Bitmap?>(null) }
+    var backgroundBlurImage by remember(theme.backgroundImageUri) { mutableStateOf<Bitmap?>(null) }
 
-    LaunchedEffect(theme.backgroundImageUri, theme.backgroundBlur) {
-        if (theme.backgroundImageUri != null) {
-            withContext(Dispatchers.IO) {
-                try {
-                    val uri = Uri.parse(theme.backgroundImageUri)
-                    val inputStream = context.contentResolver.openInputStream(uri)
-                    val original = BitmapFactory.decodeStream(inputStream)
-                    backgroundImage = original
-                    backgroundBlurImage = if (theme.backgroundBlur > 0) ThemeUtils.blurBitmap(original, theme.backgroundBlur) else null
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                }
+    LaunchedEffect(theme.backgroundImageUri) {
+        val uriStr = theme.backgroundImageUri
+        if (uriStr != null) {
+            val loaded = withContext(Dispatchers.IO) {
+                ThemeUtils.loadBitmapFromUri(context, uriStr)
+            }
+            val oldBg = backgroundImage
+            backgroundImage = loaded
+            if (loaded == null) {
+                val oldBlur = backgroundBlurImage
+                backgroundBlurImage = null
+                withFrameNanos {}
+                oldBlur?.let { if (!it.isRecycled) it.recycle() }
+            } else {
+                withFrameNanos {}
+            }
+            if (oldBg != null && oldBg !== loaded && !oldBg.isRecycled) {
+                oldBg.recycle()
             }
         } else {
+            val oldBg = backgroundImage
+            val oldBlur = backgroundBlurImage
             backgroundImage = null
             backgroundBlurImage = null
+            withFrameNanos {}
+            oldBg?.let { if (!it.isRecycled) it.recycle() }
+            oldBlur?.let { if (!it.isRecycled) it.recycle() }
+        }
+    }
+
+    LaunchedEffect(backgroundImage, theme.backgroundBlur) {
+        val base = backgroundImage
+        val blurRadius = theme.backgroundBlur
+        if (base != null && !base.isRecycled && blurRadius > 0f) {
+            val blurred = withContext(Dispatchers.IO) {
+                ThemeUtils.blurBitmap(base, blurRadius)
+            }
+            val oldBlur = backgroundBlurImage
+            backgroundBlurImage = blurred
+            withFrameNanos {}
+            if (oldBlur != null && oldBlur !== blurred && oldBlur !== base && !oldBlur.isRecycled) {
+                oldBlur.recycle()
+            }
+        } else {
+            val oldBlur = backgroundBlurImage
+            backgroundBlurImage = null
+            withFrameNanos {}
+            if (oldBlur != null && oldBlur !== base && !oldBlur.isRecycled) {
+                oldBlur.recycle()
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            val bg = backgroundImage
+            val blur = backgroundBlurImage
+            backgroundImage = null
+            backgroundBlurImage = null
+            blur?.let { if (it !== bg && !it.isRecycled) it.recycle() }
+            bg?.let { if (!it.isRecycled) it.recycle() }
         }
     }
 
@@ -118,6 +161,9 @@ fun KeyboardPreview(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.WRAP_CONTENT
                         )
+                        applyPrefs(prefs)
+                        this.keyboardTheme = theme
+                        this.drawBackground = false
                         this.layoutType = layoutType
                         this.showNumberRow = showNumberRow
                         listener = object : KeyboardView.Listener {

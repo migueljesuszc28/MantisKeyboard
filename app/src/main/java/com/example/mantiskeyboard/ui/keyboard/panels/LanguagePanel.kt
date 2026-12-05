@@ -147,7 +147,7 @@ fun LanguagePanel(
     val bottomPadding = (70 + bottomOffset + navBarBottomDp).dp
 
     CompositionLocalProvider(
-        LocalAppBackdrop provides combinedBackdrop,
+        LocalAppBackdrop provides if (glassConfig.globalEnabled) combinedBackdrop else parentBackdrop,
         LocalGlassEffectConfig provides glassConfig
     ) {
         Box(
@@ -158,7 +158,9 @@ fun LanguagePanel(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .layerBackdrop(scrollBackdrop)
+                    .then(
+                        if (glassConfig.globalEnabled) Modifier.layerBackdrop(scrollBackdrop) else Modifier
+                    )
             ) {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),

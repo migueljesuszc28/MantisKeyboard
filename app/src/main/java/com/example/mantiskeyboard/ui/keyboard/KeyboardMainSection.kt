@@ -24,7 +24,6 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
-import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
@@ -44,7 +43,9 @@ import com.example.mantiskeyboard.ui.keyboard.components.KeyboardLayoutEngine
 import com.example.mantiskeyboard.ui.keyboard.components.KeyboardView
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
 import com.example.mantiskeyboard.data.repository.ThemeUtils
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import java.io.File
 
 @Composable
@@ -82,7 +83,7 @@ fun KeyboardMainSection(
     val service = context as? KeyboardService
     val dataStore = ThemeUtils.getDataStore(context)
     
-    val fontPathFlow = remember { dataStore.data.map { it[stringPreferencesKey("custom_font_path")] ?: "system" } }
+    val fontPathFlow = remember { dataStore.data.map { it[ThemeUtils.CUSTOM_FONT_PATH] ?: "system" } }
     val fontPath by fontPathFlow.collectAsState("system")
 
     val layoutType by viewModel.layoutType.collectAsState()
@@ -99,11 +100,11 @@ fun KeyboardMainSection(
     val appliedResizeKeyboardHeight by viewModel.appliedResizeKeyboardHeight.collectAsState()
     val committedKeyboardHeight by viewModel.committedKeyboardHeight.collectAsState()
 
-    val nunitoTypeface = remember(fontPath) {
-        when (fontPath) {
+    val selectedTypeface by produceState(initialValue = Typeface.DEFAULT, key1 = fontPath) {
+        value = when (fontPath) {
             "nunito" -> ResourcesCompat.getFont(context, R.font.nunito) ?: Typeface.DEFAULT
             "system" -> Typeface.DEFAULT
-            else -> {
+            else -> withContext(Dispatchers.IO) {
                 try {
                     val file = File(fontPath)
                     if (file.exists() && file.length() > 0) {
@@ -163,25 +164,25 @@ fun KeyboardMainSection(
             override fun onGesture(points: List<PointF>) {
                 val kbView = currentService?.mKeyboardView ?: return
                 if (!currentIsResizeMode && !currentViewModel.isSearchModeActive()) {
-                    currentService?.handleGesture(points, kbView.allKeys)
+                    currentService?.handleGesture(points, kbView.allKeys, layoutGeneration = kbView.layoutGeneration)
                 }
             }
             override fun onGestureWithTimestamps(points: List<PointF>, timestamps: List<Long>) {
                 val kbView = currentService?.mKeyboardView ?: return
                 if (!currentIsResizeMode && !currentViewModel.isSearchModeActive()) {
-                    currentService?.handleGesture(points, kbView.allKeys, timestamps)
+                    currentService?.handleGesture(points, kbView.allKeys, timestamps, kbView.layoutGeneration)
                 }
             }
             override fun onLiveGesture(points: List<PointF>) {
                 val kbView = currentService?.mKeyboardView ?: return
                 if (!currentIsResizeMode && !currentViewModel.isSearchModeActive()) {
-                    currentService?.handleLiveGesture(points, kbView.allKeys)
+                    currentService?.handleLiveGesture(points, kbView.allKeys, layoutGeneration = kbView.layoutGeneration)
                 }
             }
             override fun onLiveGestureWithTimestamps(points: List<PointF>, timestamps: List<Long>) {
                 val kbView = currentService?.mKeyboardView ?: return
                 if (!currentIsResizeMode && !currentViewModel.isSearchModeActive()) {
-                    currentService?.handleLiveGesture(points, kbView.allKeys, timestamps)
+                    currentService?.handleLiveGesture(points, kbView.allKeys, timestamps, kbView.layoutGeneration)
                 }
             }
             override fun onKeyClick(key: KeyboardLayoutEngine.Key) {
@@ -200,7 +201,7 @@ fun KeyboardMainSection(
     AndroidView(
         factory = { ctx ->
             KeyboardView(ctx).apply {
-                this.sharedTypeface = nunitoTypeface
+                this.sharedTypeface = selectedTypeface
                 this.symbolPages = service?.symbolPages ?: emptyMap()
                 this.fontPages = service?.fontPages ?: emptyList()
                 this.longPressAlternatives = service?.longPressAlternatives ?: emptyMap()
@@ -216,7 +217,7 @@ fun KeyboardMainSection(
         update = { view ->
             view.isResizeMode = isResizeMode
             view.hasPendingCommittedHeight = committedKeyboardHeight != null
-            view.sharedTypeface = nunitoTypeface
+            view.sharedTypeface = selectedTypeface
             view.drawBackground = !hasBackgroundImage
             view.keyboardTheme = theme
             view.language = currentLocale

@@ -199,6 +199,8 @@ fun FloatingKeyboardContainer(
         label = "floating_scaled_width"
     )
 
+    var lastReportedRect by remember { mutableStateOf<android.graphics.Rect?>(null) }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -229,7 +231,10 @@ fun FloatingKeyboardContainer(
                         bounds.right.roundToInt(),
                         bounds.bottom.roundToInt()
                     )
-                    viewModel.updateFloatingCardRect(rect)
+                    if (rect != lastReportedRect) {
+                        lastReportedRect = rect
+                        viewModel.updateFloatingCardRect(rect)
+                    }
                 }
         ) {
             // Tarjeta principal del teclado
@@ -454,6 +459,10 @@ private fun CornerHandlesOverlay(
     val cornerSizePx = with(LocalDensity.current) { 16.dp.toPx() }
     val currentOnResizeActiveChange by rememberUpdatedState(onResizeActiveChange)
     val currentOnResizeScaleDelta by rememberUpdatedState(onResizeScaleDelta)
+    val blPath = remember { Path() }
+    val brPath = remember { Path() }
+    val tlPath = remember { Path() }
+    val trPath = remember { Path() }
 
     Box(
         modifier = modifier
@@ -476,14 +485,13 @@ private fun CornerHandlesOverlay(
                 }
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val path = Path().apply {
-                    moveTo(0f, 0f)
-                    lineTo(0f, size.height - cornerSizePx)
-                    quadraticTo(0f, size.height, cornerSizePx, size.height)
-                    lineTo(size.width, size.height)
-                }
+                blPath.reset()
+                blPath.moveTo(0f, 0f)
+                blPath.lineTo(0f, size.height - cornerSizePx)
+                blPath.quadraticTo(0f, size.height, cornerSizePx, size.height)
+                blPath.lineTo(size.width, size.height)
                 drawPath(
-                    path = path,
+                    path = blPath,
                     color = accentColor,
                     style = Stroke(width = strokeWidthPx, cap = StrokeCap.Round)
                 )
@@ -508,13 +516,12 @@ private fun CornerHandlesOverlay(
                 }
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val path = Path().apply {
-                    moveTo(size.width - cornerSizePx, size.height)
-                    quadraticTo(size.width, size.height, size.width, size.height - cornerSizePx)
-                    lineTo(size.width, 0f)
-                }
+                brPath.reset()
+                brPath.moveTo(size.width - cornerSizePx, size.height)
+                brPath.quadraticTo(size.width, size.height, size.width, size.height - cornerSizePx)
+                brPath.lineTo(size.width, 0f)
                 drawPath(
-                    path = path,
+                    path = brPath,
                     color = accentColor,
                     style = Stroke(width = strokeWidthPx, cap = StrokeCap.Round)
                 )
@@ -539,14 +546,13 @@ private fun CornerHandlesOverlay(
                 }
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val path = Path().apply {
-                    moveTo(0f, size.height)
-                    lineTo(0f, cornerSizePx)
-                    quadraticTo(0f, 0f, cornerSizePx, 0f)
-                    lineTo(size.width, 0f)
-                }
+                tlPath.reset()
+                tlPath.moveTo(0f, size.height)
+                tlPath.lineTo(0f, cornerSizePx)
+                tlPath.quadraticTo(0f, 0f, cornerSizePx, 0f)
+                tlPath.lineTo(size.width, 0f)
                 drawPath(
-                    path = path,
+                    path = tlPath,
                     color = accentColor,
                     style = Stroke(width = strokeWidthPx, cap = StrokeCap.Round)
                 )
@@ -571,13 +577,12 @@ private fun CornerHandlesOverlay(
                 }
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val path = Path().apply {
-                    moveTo(size.width - cornerSizePx, 0f)
-                    quadraticTo(size.width, 0f, size.width, cornerSizePx)
-                    lineTo(size.width, size.height)
-                }
+                trPath.reset()
+                trPath.moveTo(size.width - cornerSizePx, 0f)
+                trPath.quadraticTo(size.width, 0f, size.width, cornerSizePx)
+                trPath.lineTo(size.width, size.height)
                 drawPath(
-                    path = path,
+                    path = trPath,
                     color = accentColor,
                     style = Stroke(width = strokeWidthPx, cap = StrokeCap.Round)
                 )

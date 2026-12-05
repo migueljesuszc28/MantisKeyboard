@@ -17,7 +17,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -88,12 +87,17 @@ import com.example.mantiskeyboard.ui.component.LiquidGlassExtendedFloatingAction
 import com.example.mantiskeyboard.ui.component.LiquidGlassIconButton
 import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.example.mantiskeyboard.ui.settings.CategoryHeader
+import com.example.mantiskeyboard.ui.settings.SettingsCardContainer
+import com.example.mantiskeyboard.ui.settings.SettingsGap
 import com.example.mantiskeyboard.ui.settings.applyPendingCloseSlideTransition
 import com.example.mantiskeyboard.ui.settings.registerSettingsChildTransitions
+import com.example.mantiskeyboard.ui.settings.rememberMorphingShape
 import com.example.mantiskeyboard.ui.settings.settingsSlideEnterOptions
 import com.example.mantiskeyboard.ui.theme.MantisKeyboardTheme
 import com.example.mantiskeyboard.data.repository.ThemeUtils.enableMaxRefreshRate
 import com.github.skydoves.colorpicker.compose.*
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -105,41 +109,6 @@ import kotlin.time.Duration.Companion.milliseconds
 // ---------------------------------------------------------------------------
 // Material 3 Expressive Utils
 // ---------------------------------------------------------------------------
-private val GroupCornerRadius = 28.dp
-private val SegmentGapHeight = 2.dp
-
-@Composable
-fun rememberMorphingShape(
-    interactionSource: MutableInteractionSource,
-    restCorner: Dp,
-    pressedCorner: Dp
-): CornerBasedShape {
-    val pressed by interactionSource.collectIsPressedAsState()
-    val corner by animateDpAsState(
-        targetValue = if (pressed) pressedCorner else restCorner,
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = 800f),
-        label = "shapeMorph"
-    )
-    return RoundedCornerShape(corner.value.coerceAtLeast(0f).dp)
-}
-
-@Composable
-fun SettingsCardContainer(
-    shadowElevation: Dp = 0.dp,
-    content: @Composable ColumnScope.() -> Unit
-) {
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        shape = RoundedCornerShape(GroupCornerRadius),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shadowElevation = shadowElevation
-    ) {
-        Column(content = content)
-    }
-}
-
 private fun lerpFloat(start: Float, stop: Float, fraction: Float): Float =
     start + ((stop - start) * fraction)
 
@@ -201,51 +170,6 @@ private fun ThemeNameCard(
         }
     }
 }
-
-@Composable
-fun SettingsGap() {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(SegmentGapHeight)
-            .background(MaterialTheme.colorScheme.background)
-    )
-}
-
-@Composable
-fun CategoryHeader(title: String, icon: ImageVector? = null) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 10.dp)
-            .semantics { heading() }
-    ) {
-        if (icon != null) {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.size(32.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-        }
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.primary
-        )
-    }
-}
 // ---------------------------------------------------------------------------
 
 class ThemeEditorActivity : ComponentActivity() {
@@ -280,6 +204,16 @@ class ThemeEditorActivity : ComponentActivity() {
     override fun finish() {
         super.finish()
         applyPendingCloseSlideTransition()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (isFinishing) {
+            val appCtx = applicationContext
+            CoroutineScope(Dispatchers.IO).launch {
+                ThemeUtils.cleanupOrphanedBackgroundImages(appCtx)
+            }
+        }
     }
 }
 
@@ -509,6 +443,12 @@ fun ThemeEditorScreen(
                         }
                     }
                     currentTheme = updatedTheme
+                    if (baseTheme.backgroundImageUri != null && baseTheme.backgroundImageUri != uriString) {
+                        ThemeUtils.cleanupOrphanedBackgroundImages(
+                            context,
+                            setOfNotNull(updatedTheme.backgroundImageUri)
+                        )
+                    }
                 }
             }
         }

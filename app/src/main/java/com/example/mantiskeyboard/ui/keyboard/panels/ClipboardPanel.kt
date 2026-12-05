@@ -2,6 +2,7 @@ package com.example.mantiskeyboard.ui.keyboard.panels
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -228,7 +229,9 @@ fun ClipboardPanel(
                     onCursorPositionChange = { offset -> viewModel.setClipboardEditCursor(offset) }
                 )
             } else {
-                CompositionLocalProvider(LocalAppBackdrop provides combinedBackdrop) {
+                CompositionLocalProvider(
+                    LocalAppBackdrop provides if (glassConfig.globalEnabled) combinedBackdrop else parentBackdrop
+                ) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -238,7 +241,9 @@ fun ClipboardPanel(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .layerBackdrop(scrollBackdrop)
+                            .then(
+                                if (glassConfig.globalEnabled) Modifier.layerBackdrop(scrollBackdrop) else Modifier
+                            )
                     ) {
                     AnimatedContent(
                         targetState = history.isEmpty(),
@@ -523,13 +528,39 @@ private fun ClipboardInlineEditor(
     }
 }
 
+object ClipboardThumbnailCache {
+    private const val MAX_CACHE_BYTES = 4 * 1024 * 1024 // 4 MiB
+    private val cache = object : LruCache<String, Bitmap>(MAX_CACHE_BYTES) {
+        override fun sizeOf(key: String, value: Bitmap): Int {
+            return value.allocationByteCount.coerceAtLeast(1)
+        }
+    }
+
+    fun get(key: String): Bitmap? = cache.get(key)?.takeUnless { it.isRecycled }
+
+    fun put(key: String, bitmap: Bitmap) {
+        if (!bitmap.isRecycled) {
+            cache.put(key, bitmap)
+        }
+    }
+
+    fun clear() {
+        cache.evictAll()
+    }
+}
+
 @Composable
 fun ClipboardImageThumbnail(imageUriString: String, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    var bitmap by remember(imageUriString) { mutableStateOf<Bitmap?>(null) }
+    var bitmap by remember(imageUriString) { mutableStateOf(ClipboardThumbnailCache.get(imageUriString)) }
 
     LaunchedEffect(imageUriString) {
-        withContext(Dispatchers.IO) {
+        val cached = ClipboardThumbnailCache.get(imageUriString)
+        if (cached != null) {
+            bitmap = cached
+            return@LaunchedEffect
+        }
+        val decoded = withContext(Dispatchers.IO) {
             try {
                 val uri = imageUriString.toUri()
                 val boundsOptions = BitmapFactory.Options().apply {
@@ -556,11 +587,16 @@ fun ClipboardImageThumbnail(imageUriString: String, modifier: Modifier = Modifie
                         inSampleSize = sampleSize.coerceAtLeast(2)
                         inPreferredConfig = Bitmap.Config.RGB_565
                     }
-                    bitmap = BitmapFactory.decodeStream(inputStream, null, decodeOptions)
+                    BitmapFactory.decodeStream(inputStream, null, decodeOptions)
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
+                null
             }
+        }
+        if (decoded != null) {
+            ClipboardThumbnailCache.put(imageUriString, decoded)
+            bitmap = decoded
         }
     }
 
