@@ -14,6 +14,8 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import androidx.core.graphics.toColorInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.max
 import kotlin.math.min
 
@@ -21,7 +23,6 @@ class CropImageView(context: Context, attrs: AttributeSet? = null) : View(contex
 
     private var bitmap: Bitmap? = null
     private val matrix = Matrix()
-    private val inverseMatrix = Matrix()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val dimOverlayColor = "#AA000000".toColorInt()
 
@@ -78,7 +79,8 @@ class CropImageView(context: Context, attrs: AttributeSet? = null) : View(contex
     }
 
     fun setCropRect(rect: RectF) {
-        cropRect = rect
+        if (cropRect == rect) return
+        cropRect = RectF(rect)
         centerImage()
         invalidate()
     }
@@ -180,23 +182,23 @@ class CropImageView(context: Context, attrs: AttributeSet? = null) : View(contex
         return true
     }
 
-    fun getCroppedBitmap(): Bitmap? {
+    suspend fun createCroppedBitmapAsync(): Bitmap? {
         val b = bitmap ?: return null
-        if (cropRect.isEmpty) return null
-
-        matrix.invert(inverseMatrix)
-
-        val mappedRect = RectF()
-        inverseMatrix.mapRect(mappedRect, cropRect)
-
-        // Ensure within bitmap bounds
-        val left = max(0f, mappedRect.left).toInt()
-        val top = max(0f, mappedRect.top).toInt()
-        val right = min(b.width.toFloat(), mappedRect.right).toInt()
-        val bottom = min(b.height.toFloat(), mappedRect.bottom).toInt()
-
-        if (right <= left || bottom <= top) return null
-
-        return Bitmap.createBitmap(b, left, top, right - left, bottom - top)
+        if (b.isRecycled || cropRect.isEmpty) return null
+        val matrixCopy = Matrix(matrix)
+        val cropCopy = RectF(cropRect)
+        return withContext(Dispatchers.Default) {
+            if (b.isRecycled) return@withContext null
+            val inv = Matrix()
+            if (!matrixCopy.invert(inv)) return@withContext null
+            val mappedRect = RectF()
+            inv.mapRect(mappedRect, cropCopy)
+            val left = max(0f, mappedRect.left).toInt()
+            val top = max(0f, mappedRect.top).toInt()
+            val right = min(b.width.toFloat(), mappedRect.right).toInt()
+            val bottom = min(b.height.toFloat(), mappedRect.bottom).toInt()
+            if (right <= left || bottom <= top) return@withContext null
+            Bitmap.createBitmap(b, left, top, right - left, bottom - top)
+        }
     }
 }

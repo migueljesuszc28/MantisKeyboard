@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
@@ -16,8 +17,10 @@ import android.graphics.PointF
 import android.inputmethodservice.InputMethodService
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
 import android.text.InputType
@@ -63,6 +66,7 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.example.mantiskeyboard.data.repository.CredentialsManager
 import com.example.mantiskeyboard.data.repository.EmojiProvider
 import com.example.mantiskeyboard.data.repository.ThemeUtils
+import com.example.mantiskeyboard.data.repository.ThemeUtils.getKeyboardString
 import com.example.mantiskeyboard.logic.engine.PredictionEngine
 import com.example.mantiskeyboard.logic.engine.TouchPoint
 import com.example.mantiskeyboard.logic.engine.WordSanitizer
@@ -88,7 +92,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -105,6 +111,37 @@ class KeyboardService : InputMethodService(),
 
     companion object {
         private const val CLIPBOARD_SUGGESTION_MAX_AGE_MS = 15 * 60 * 1000L // 15 minutos
+
+        internal fun resolveClipboardSuggestionPayload(
+            topHistoryItem: ClipboardItem?,
+            lastUsedOrDismissedIdentifier: String?,
+            now: Long,
+            copiedImageLabel: String,
+            screenshotLabel: String
+        ): String? {
+            if (topHistoryItem == null) return null
+            val topClipIdentifier = if (topHistoryItem.isImage) {
+                topHistoryItem.imageUri
+            } else {
+                topHistoryItem.text.trim().takeIf { it.isNotEmpty() }
+            }
+            if (topClipIdentifier.isNullOrEmpty()) return null
+            val isRecentClip = (now - topHistoryItem.timestamp) < CLIPBOARD_SUGGESTION_MAX_AGE_MS
+            if (!isRecentClip) return null
+            if (topClipIdentifier == lastUsedOrDismissedIdentifier?.trim()) return null
+
+            val displayLabel = if (topHistoryItem.isImage) {
+                val rawCaption = topHistoryItem.text.trim()
+                when {
+                    rawCaption.isEmpty() -> copiedImageLabel
+                    rawCaption == "Captura de pantalla" -> screenshotLabel
+                    else -> rawCaption
+                }
+            } else {
+                topHistoryItem.text.trim()
+            }
+            return "CLIPBOARD:${topHistoryItem.timestamp}#$displayLabel"
+        }
 
         fun hasMediaPermission(context: Context): Boolean {
             val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -126,6 +163,15 @@ class KeyboardService : InputMethodService(),
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
+        }
+
+        internal fun isClipSensitive(description: ClipDescription?): Boolean {
+            val extras = description?.extras ?: return false
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                extras.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false)
+            } else {
+                extras.getBoolean("android.content.extra.IS_SENSITIVE", false)
+            }
         }
     }
 
@@ -149,6 +195,7 @@ class KeyboardService : InputMethodService(),
     private var inMemoryLastProcessedScreenshotUri: String? = null
     private var checkScreenshotJob: Job? = null
     private val screenshotLock = Mutex()
+    private val clipboardSyncLock = Mutex()
 
     private val clipboardListener = ClipboardManager.OnPrimaryClipChangedListener {
         if (isSettingInternalClip || (System.currentTimeMillis() - internalClipSetTimestamp < 800L)) {
@@ -188,133 +235,138 @@ class KeyboardService : InputMethodService(),
     }
 
     private fun syncSystemClipboard(fromListener: Boolean = false) {
-        val clip = try {
-            if (::clipboardManager.isInitialized && clipboardManager.hasPrimaryClip()) {
-                clipboardManager.primaryClip
-            } else null
-        } catch (_: Exception) {
-            null
-        }
+        serviceScope.launch(Dispatchers.IO) {
+            clipboardSyncLock.withLock {
+                val clip = try {
+                    if (::clipboardManager.isInitialized && clipboardManager.hasPrimaryClip()) {
+                        clipboardManager.primaryClip
+                    } else null
+                } catch (_: Exception) {
+                    null
+                }
 
-        if (clip == null || clip.itemCount <= 0) {
-            return
-        }
+                if (clip == null || clip.itemCount <= 0) {
+                    return@withLock
+                }
 
-        val desc = clip.description
-        val clipTimestamp = desc?.timestamp ?: 0L
-        var foundUri: Uri? = null
-        var foundText = ""
+                val desc = clip.description
+                if (isClipSensitive(desc)) {
+                    return@withLock
+                }
 
-        for (i in 0 until clip.itemCount) {
-            val item = clip.getItemAt(i) ?: continue
-            if (foundUri == null && item.uri != null) {
-                foundUri = item.uri
-            }
-            val itemText = item.text?.toString() ?: try { item.coerceToText(this)?.toString() } catch (_: Exception) { null }
-            if (foundText.isBlank() && !itemText.isNullOrBlank()) {
-                foundText = itemText
-            }
-        }
+                val clipTimestamp = desc?.timestamp ?: 0L
+                var foundUri: Uri? = null
+                var foundText = ""
 
-        // Evitar re-importar nuestro propio FileProvider URI
-        if (foundUri?.authority == "${packageName}.fileprovider") {
-            return
-        }
+                for (i in 0 until clip.itemCount) {
+                    val item = clip.getItemAt(i) ?: continue
+                    if (foundUri == null && item.uri != null) {
+                        foundUri = item.uri
+                    }
+                    val itemText = item.text?.toString()
+                        ?: try { item.coerceToText(this@KeyboardService)?.toString() } catch (_: Exception) { null }
+                    if (foundText.isBlank() && !itemText.isNullOrBlank()) {
+                        foundText = itemText
+                    }
+                }
 
-        val mimeType = foundUri?.let { resolveImageMimeType(it, desc) }
-        if (foundUri != null && mimeType != null) {
-            val uriToSave = foundUri
-            val label = desc?.label?.toString().orEmpty()
-            val uriLower = uriToSave.toString().lowercase()
-            val isScreenshotClip = label.contains("screenshot", ignoreCase = true) ||
-                label.contains("captura", ignoreCase = true) ||
-                uriLower.contains("screenshot") ||
-                uriLower.contains("captura")
-            val caption = when {
-                foundText.isNotBlank() -> foundText
-                isScreenshotClip -> "Captura de pantalla"
-                else -> ""
-            }
+                // Evitar re-importar nuestro propio FileProvider URI
+                if (foundUri?.authority == "${this@KeyboardService.packageName}.fileprovider") {
+                    return@withLock
+                }
 
-            val signature = "${uriToSave}#$caption"
-            if (signature == lastImportedImageClipSignature && (clipTimestamp == 0L || clipTimestamp == lastImportedImageClipTimestamp)) {
-                return
-            }
+                val mimeType = foundUri?.let { resolveImageMimeType(it, desc) }
+                if (foundUri != null && mimeType != null) {
+                    val uriToSave = foundUri
+                    val label = desc?.label?.toString().orEmpty()
+                    val uriLower = uriToSave.toString().lowercase()
+                    val isScreenshotClip = label.contains("screenshot", ignoreCase = true) ||
+                        label.contains("captura", ignoreCase = true) ||
+                        uriLower.contains("screenshot") ||
+                        uriLower.contains("captura")
+                    val caption = when {
+                        foundText.isNotBlank() -> foundText
+                        isScreenshotClip -> "Captura de pantalla"
+                        else -> ""
+                    }
 
-            serviceScope.launch(Dispatchers.IO) {
-                if (isScreenshotClip) {
-                    val autoCopyScreenshots = ThemeUtils.getDataStore(this@KeyboardService)
-                        .data.first()[ThemeUtils.AUTO_COPY_SCREENSHOTS] ?: true
-                    if (!autoCopyScreenshots) return@launch
+                    val signature = "${uriToSave}#$caption"
+                    if (signature == lastImportedImageClipSignature && (clipTimestamp == 0L || clipTimestamp == lastImportedImageClipTimestamp)) {
+                        return@withLock
+                    }
 
-                    val mediaId = try { ContentUris.parseId(uriToSave) } catch (_: Exception) { null }
-                    if (ClipboardHistoryManager.isRecentScreenshotCached(this@KeyboardService, uriToSave, mediaId)) {
+                    if (isScreenshotClip) {
+                        val autoCopyScreenshots = ThemeUtils.getDataStore(this@KeyboardService)
+                            .data.first()[ThemeUtils.AUTO_COPY_SCREENSHOTS] ?: true
+                        if (!autoCopyScreenshots) return@withLock
+
+                        val mediaId = try { ContentUris.parseId(uriToSave) } catch (_: Exception) { null }
+                        if (ClipboardHistoryManager.isRecentScreenshotCached(this@KeyboardService, uriToSave, mediaId)) {
+                            lastImportedImageClipSignature = signature
+                            lastImportedImageClipTimestamp = clipTimestamp
+                            return@withLock
+                        }
+                    }
+
+                    val cachedUri = ClipboardHistoryManager.saveImageToCache(this@KeyboardService, uriToSave, mimeType)
+                    if (cachedUri != null) {
                         lastImportedImageClipSignature = signature
                         lastImportedImageClipTimestamp = clipTimestamp
-                        return@launch
+                        val mediaId = try { ContentUris.parseId(uriToSave) } catch (_: Exception) { null }
+                        val added = ClipboardHistoryManager.addImageItem(
+                            this@KeyboardService,
+                            cachedUri,
+                            mimeType,
+                            caption,
+                            sourceUri = uriToSave,
+                            mediaStoreId = mediaId
+                        )
+                        if (added) {
+                            lastUsedClipboardText = null
+                            refreshClipboardHistory(triggerSuggestionsUpdate = true)
+                        }
                     }
-                }
+                } else if (foundText.isNotBlank()) {
+                    val signature = "#${foundText.trim()}"
+                    if (signature == lastImportedTextClipSignature && (clipTimestamp == 0L || clipTimestamp == lastImportedTextClipTimestamp)) {
+                        return@withLock
+                    }
 
-                val cachedUri = ClipboardHistoryManager.saveImageToCache(this@KeyboardService, uriToSave, mimeType)
-                if (cachedUri != null) {
-                    lastImportedImageClipSignature = signature
-                    lastImportedImageClipTimestamp = clipTimestamp
-                    val mediaId = try { ContentUris.parseId(uriToSave) } catch (_: Exception) { null }
-                    val added = ClipboardHistoryManager.addImageItem(
+                    val effectiveTimestamp = if (clipTimestamp > 0L) clipTimestamp else System.currentTimeMillis()
+                    val currentHistory = ClipboardHistoryManager.getHistoryRaw(this@KeyboardService)
+                    val topItem = currentHistory.firstOrNull()
+
+                    // Si no es un evento directo de copia de usuario (sync pasivo) y el texto ya existe en historial,
+                    // no lo desplazamos al índice 0 para no tapar capturas recientes.
+                    val alreadyExists = currentHistory.any { !it.isImage && it.text == foundText }
+                    if (!fromListener && alreadyExists) {
+                        lastImportedTextClipSignature = signature
+                        lastImportedTextClipTimestamp = clipTimestamp
+                        return@withLock
+                    }
+
+                    // Si hay un item superior más reciente (ej. captura) y este clip tiene timestamp más antiguo, no desplazar
+                    if (topItem != null && clipTimestamp > 0L && clipTimestamp < topItem.timestamp && alreadyExists) {
+                        lastImportedTextClipSignature = signature
+                        lastImportedTextClipTimestamp = clipTimestamp
+                        return@withLock
+                    }
+
+                    lastImportedTextClipSignature = signature
+                    lastImportedTextClipTimestamp = clipTimestamp
+
+                    ClipboardHistoryManager.addItem(
                         this@KeyboardService,
-                        cachedUri,
-                        mimeType,
-                        caption,
-                        sourceUri = uriToSave,
-                        mediaStoreId = mediaId
+                        foundText,
+                        timestamp = effectiveTimestamp,
+                        fromUserCopy = fromListener
                     )
-                    if (added) {
+
+                    if (fromListener || foundText.trim() != lastUsedClipboardText?.trim()) {
                         lastUsedClipboardText = null
-                        refreshClipboardHistory(triggerSuggestionsUpdate = true)
                     }
+                    refreshClipboardHistory(triggerSuggestionsUpdate = true)
                 }
-            }
-        } else if (foundText.isNotBlank()) {
-            val signature = "#${foundText.trim()}"
-            if (signature == lastImportedTextClipSignature && (clipTimestamp == 0L || clipTimestamp == lastImportedTextClipTimestamp)) {
-                return
-            }
-
-            serviceScope.launch(Dispatchers.IO) {
-                val effectiveTimestamp = if (clipTimestamp > 0L) clipTimestamp else System.currentTimeMillis()
-                val currentHistory = ClipboardHistoryManager.getHistoryRaw(this@KeyboardService)
-                val topItem = currentHistory.firstOrNull()
-
-                // Si no es un evento directo de copia de usuario (sync pasivo) y el texto ya existe en historial,
-                // no lo desplazamos al índice 0 para no tapar capturas recientes.
-                val alreadyExists = currentHistory.any { !it.isImage && it.text == foundText }
-                if (!fromListener && alreadyExists) {
-                    lastImportedTextClipSignature = signature
-                    lastImportedTextClipTimestamp = clipTimestamp
-                    return@launch
-                }
-
-                // Si hay un item superior más reciente (ej. captura) y este clip tiene timestamp más antiguo, no desplazar
-                if (topItem != null && clipTimestamp > 0L && clipTimestamp < topItem.timestamp && alreadyExists) {
-                    lastImportedTextClipSignature = signature
-                    lastImportedTextClipTimestamp = clipTimestamp
-                    return@launch
-                }
-
-                lastImportedTextClipSignature = signature
-                lastImportedTextClipTimestamp = clipTimestamp
-
-                ClipboardHistoryManager.addItem(
-                    this@KeyboardService,
-                    foundText,
-                    timestamp = effectiveTimestamp,
-                    fromUserCopy = fromListener
-                )
-
-                if (fromListener || foundText.trim() != lastUsedClipboardText?.trim()) {
-                    lastUsedClipboardText = null
-                }
-                refreshClipboardHistory(triggerSuggestionsUpdate = true)
             }
         }
     }
@@ -387,15 +439,30 @@ class KeyboardService : InputMethodService(),
                         MediaStore.Images.Media.MIME_TYPE
                     )
                 }
-                val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
+                val cursorQuery = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val queryArgs = Bundle().apply {
+                        putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, arrayOf(MediaStore.Images.Media.DATE_ADDED))
+                        putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_DESCENDING)
+                        putInt(ContentResolver.QUERY_ARG_LIMIT, 1)
+                    }
+                    contentResolver.query(
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        projection,
+                        queryArgs,
+                        null
+                    )
+                } else {
+                    val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
+                    contentResolver.query(
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        projection,
+                        null,
+                        null,
+                        sortOrder
+                    )
+                }
 
-                contentResolver.query(
-                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                    projection,
-                    null,
-                    null,
-                    sortOrder
-                )?.use { cursor ->
+                cursorQuery?.use { cursor ->
                     if (cursor.moveToFirst()) {
                         val idColumn = cursor.getColumnIndex(MediaStore.Images.Media._ID)
                         val nameColumn = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME)
@@ -577,6 +644,10 @@ class KeyboardService : InputMethodService(),
     private var autoCorrect = true
     private var doubleSpacePeriod = true
     private var undoCorrectionOnBackspace = true
+    @Volatile
+    private var resetOnCloseEnabled = true
+    private var isInputSessionActive = false
+    private var currentFieldKey: String? = null
 
     var isCurrentFieldPassword = false
         private set
@@ -682,81 +753,110 @@ class KeyboardService : InputMethodService(),
         }
     }
 
-    private fun switchToLanguage(langCode: String) {
-        val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
-        val token = window?.window?.attributes?.token ?: return
-        
-        val currentSubtype = imm.currentInputMethodSubtype
-        val currentLang = currentSubtype?.languageTag?.split("-")?.get(0)
-        
-        if (currentLang == langCode) return
-
-        val list = imm.getEnabledInputMethodSubtypeList(null, true)
-        for (subtype in list) {
-            val sLang = subtype.languageTag.split("-")[0]
-            
-            if (sLang == langCode) {
-                @Suppress("DEPRECATION")
-                imm.setInputMethodAndSubtype(token, null, subtype)
-                break
-            }
-        }
+    private fun buildFieldKey(info: EditorInfo?): String? {
+        if (info == null) return null
+        return "${info.packageName.orEmpty()}:${info.fieldId}:${info.inputType}"
     }
 
     private val wallpaperReceiver = object : BroadcastReceiver() {
         @Suppress("DEPRECATION")
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == Intent.ACTION_WALLPAPER_CHANGED) {
-                ThemeUtils.notifyDynamicColorsChanged()
+            when (intent?.action) {
+                Intent.ACTION_WALLPAPER_CHANGED -> ThemeUtils.notifyDynamicColorsChanged()
+                Intent.ACTION_SCREEN_OFF -> CredentialsManager.setKeyboardUnlocked(false)
             }
         }
     }
+
+    private data class EngineServicePrefs(
+        val lang: String,
+        val secondaryLangs: List<String>,
+        val layoutType: String,
+        val numberRowMode: String,
+        val autoCapitalize: Boolean,
+        val autoCorrect: Boolean,
+        val doubleSpacePeriod: Boolean,
+        val undoCorrectionOnBackspace: Boolean,
+        val resetOnClose: Boolean
+    )
+
+    @Volatile private var lastPassiveSyncElapsedMs: Long = 0L
+    @Volatile private var lastWarmedLangs: Pair<String, List<String>>? = null
+    @Volatile private var cachedLiveGestureContext: Pair<String, String>? = null
 
     override fun onCreate() {
         super.onCreate()
         viewModel = ViewModelProvider(this)[KeyboardViewModel::class.java]
         setupViewModelCallbacks()
-        registerScreenshotObserver()
+
+        @Suppress("DEPRECATION")
+        val filter = IntentFilter(Intent.ACTION_WALLPAPER_CHANGED).apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+        }
+        try {
+            ContextCompat.registerReceiver(this, wallpaperReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        } catch (e: Exception) {
+            Log.e("KeyboardService", "Error registering wallpaper receiver", e)
+        }
+
         serviceScope.launch(Dispatchers.IO) {
             EmojiProvider.initialize(this@KeyboardService)
         }
 
-        @Suppress("DEPRECATION")
-        val filter = IntentFilter(Intent.ACTION_WALLPAPER_CHANGED)
-        registerReceiver(wallpaperReceiver, filter)
-        
         serviceScope.launch {
-            dataStore.data.collectLatest { prefs ->
-                val lang = prefs[ThemeUtils.KEYBOARD_LANGUAGE] ?: "es"
-                val secLang = prefs[ThemeUtils.SECONDARY_LANGUAGE] ?: ""
-                val multilingualEnabled = prefs[ThemeUtils.MULTILINGUAL_ENABLED] ?: true
-                val secondaryLangs = if (multilingualEnabled && secLang.isNotBlank() && secLang != lang) listOf(secLang) else emptyList()
-                val layoutType = ThemeUtils.getLayoutType(prefs)
-                val numberRowMode = ThemeUtils.getNumberRowMode(prefs)
-                val showNumberRow = ThemeUtils.isNumberRowEffective(numberRowMode, isCurrentFieldPassword)
-                
-                autoCapitalize = prefs[ThemeUtils.AUTO_CAPITALIZE] ?: true
-                autoCorrect = prefs[ThemeUtils.AUTO_CORRECT] ?: true
-                doubleSpacePeriod = prefs[ThemeUtils.DOUBLE_SPACE_PERIOD] ?: true
-                undoCorrectionOnBackspace = prefs[ThemeUtils.UNDO_CORRECTION_ON_BACKSPACE] ?: true
+            var lastInitializedLangPair: Pair<String, List<String>>? = null
+            var lastEngineLayoutType: String? = null
+            dataStore.data
+                .map { prefs ->
+                    val lang = prefs[ThemeUtils.KEYBOARD_LANGUAGE] ?: "es"
+                    val secLang = prefs[ThemeUtils.SECONDARY_LANGUAGE] ?: ""
+                    val multilingualEnabled = prefs[ThemeUtils.MULTILINGUAL_ENABLED] ?: true
+                    val secondaryLangs = if (multilingualEnabled && secLang.isNotBlank() && secLang != lang) listOf(secLang) else emptyList()
+                    EngineServicePrefs(
+                        lang = lang,
+                        secondaryLangs = secondaryLangs,
+                        layoutType = ThemeUtils.getLayoutType(prefs),
+                        numberRowMode = ThemeUtils.getNumberRowMode(prefs),
+                        autoCapitalize = prefs[ThemeUtils.AUTO_CAPITALIZE] ?: true,
+                        autoCorrect = prefs[ThemeUtils.AUTO_CORRECT] ?: true,
+                        doubleSpacePeriod = prefs[ThemeUtils.DOUBLE_SPACE_PERIOD] ?: true,
+                        undoCorrectionOnBackspace = prefs[ThemeUtils.UNDO_CORRECTION_ON_BACKSPACE] ?: true,
+                        resetOnClose = prefs[ThemeUtils.RESET_ON_CLOSE] ?: true
+                    )
+                }
+                .distinctUntilChanged()
+                .collectLatest { cfg ->
+                    val showNumberRow = ThemeUtils.isNumberRowEffective(cfg.numberRowMode, isCurrentFieldPassword)
 
-                viewModel.updateCurrentLocale(lang)
-                viewModel.syncPersistedLayoutType(layoutType)
-                
-                predictionEngine.initialize(lang = lang, secondaryLangs = secondaryLangs)
-                predictionEngine.setLayoutType(layoutType)
-                
-                withContext(Dispatchers.Main) {
-                    switchToLanguage(lang)
-                    mKeyboardView?.let { view ->
-                        if (view.language != lang || view.layoutType != layoutType || view.showNumberRow != showNumberRow) {
-                            view.language = lang
-                            view.layoutType = layoutType
-                            view.showNumberRow = showNumberRow
+                    autoCapitalize = cfg.autoCapitalize
+                    autoCorrect = cfg.autoCorrect
+                    doubleSpacePeriod = cfg.doubleSpacePeriod
+                    undoCorrectionOnBackspace = cfg.undoCorrectionOnBackspace
+                    resetOnCloseEnabled = cfg.resetOnClose
+
+                    viewModel.updateCurrentLocale(cfg.lang)
+                    viewModel.syncPersistedLayoutType(cfg.layoutType)
+
+                    val langPair = cfg.lang to cfg.secondaryLangs
+                    if (lastInitializedLangPair != langPair) {
+                        lastInitializedLangPair = langPair
+                        predictionEngine.initialize(lang = cfg.lang, secondaryLangs = cfg.secondaryLangs)
+                    }
+                    if (lastEngineLayoutType != cfg.layoutType) {
+                        lastEngineLayoutType = cfg.layoutType
+                        predictionEngine.setLayoutType(cfg.layoutType)
+                    }
+
+                    withContext(Dispatchers.Main) {
+                        mKeyboardView?.let { view ->
+                            if (view.language != cfg.lang || view.layoutType != cfg.layoutType || view.showNumberRow != showNumberRow) {
+                                view.language = cfg.lang
+                                view.layoutType = cfg.layoutType
+                                view.showNumberRow = showNumberRow
+                            }
                         }
                     }
                 }
-            }
         }
 
         clipboardManager = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
@@ -778,9 +878,16 @@ class KeyboardService : InputMethodService(),
                     loadedSticky[canonical] = prefValue
                 }
             }
-            stickyEmojiCache.clear()
-            stickyEmojiCache.putAll(loadedSticky)
-            viewModel.updateStickyEmojiVariants(loadedSticky)
+            for ((canonical, variant) in loadedSticky) {
+                stickyEmojiCache.putIfAbsent(canonical, variant)
+            }
+            val mergedSticky = stickyEmojiCache.toMap()
+            withContext(Dispatchers.Main) {
+                viewModel.updateStickyEmojiVariants(mergedSticky)
+                if (isInputViewShown) {
+                    updateSuggestions(force = true)
+                }
+            }
         }
 
         serviceScope.launch(Dispatchers.IO) {
@@ -800,6 +907,7 @@ class KeyboardService : InputMethodService(),
             when (action) {
                 is KeyboardViewModel.Action.InsertText -> handleChar(action.text)
                 is KeyboardViewModel.Action.UseClipboardItem -> useClipboardItem(action.item)
+                is KeyboardViewModel.Action.DismissClipboardSuggestion -> dismissClipboardSuggestion(action.item)
                 is KeyboardViewModel.Action.UpdateClipboardItem -> updateClipboardItem(action.oldItem, action.newText)
                 is KeyboardViewModel.Action.DeleteBackward -> handleDelete()
                 is KeyboardViewModel.Action.DeleteWordBackward -> handleDeleteWord()
@@ -829,9 +937,6 @@ class KeyboardService : InputMethodService(),
                         isAutoLandscapeFloating = false
                     }
                     updateImeWindowForFloatingMode(action.enabled)
-                }
-                is KeyboardViewModel.Action.UpdateFloatingWindowPosition -> {
-                    // Posición manejada por Compose + touchableRegion
                 }
                 is KeyboardViewModel.Action.UpdateFloatingCardRect -> {
                     window?.window?.decorView?.post {
@@ -954,7 +1059,6 @@ class KeyboardService : InputMethodService(),
     }
 
     override fun onCreateInputView(): View {
-        mLifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
         window?.window?.let { win ->
             win.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
             win.decorView.setBackgroundColor(Color.TRANSPARENT)
@@ -991,6 +1095,7 @@ class KeyboardService : InputMethodService(),
 
     override fun onDestroy() {
         super.onDestroy()
+        CredentialsManager.setKeyboardUnlocked(false)
         unregisterScreenshotObserver()
         try {
             unregisterReceiver(wallpaperReceiver)
@@ -1002,26 +1107,39 @@ class KeyboardService : InputMethodService(),
         }
         voiceRecognitionHelper.destroy()
         if (::predictionEngine.isInitialized) {
-            predictionEngine.flushPendingWrites()
+            predictionEngine.flushPendingWrites(blocking = false)
         }
         serviceScope.cancel()
         
         mKeyboardView = null
         mComposeView = null
         
-        mLifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+        if (mLifecycleRegistry.currentState.isAtLeast(Lifecycle.State.CREATED) &&
+            mLifecycleRegistry.currentState != Lifecycle.State.DESTROYED
+        ) {
+            mLifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+        }
         mViewModelStore.clear()
     }
 
     override fun onWindowShown() {
         super.onWindowShown()
         consecutiveInputConnectionFailures = 0
-        mLifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
-        mLifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
-        syncSystemClipboard(fromListener = false)
-        scheduleScreenshotCheck(delayMs = 0L)
+        if (!mLifecycleRegistry.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            mLifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+        }
+        if (!mLifecycleRegistry.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            mLifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        }
+        registerScreenshotObserver()
         updateShiftState()
-        updateSuggestions(force = true)
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (nowElapsed - lastPassiveSyncElapsedMs > 350L) {
+            lastPassiveSyncElapsedMs = nowElapsed
+            syncSystemClipboard(fromListener = false)
+            scheduleScreenshotCheck(delayMs = 0L)
+            updateSuggestions(force = true)
+        }
 
         val isFloating = viewModel.isFloatingMode.value
         updateImeWindowForFloatingMode(isFloating)
@@ -1044,6 +1162,12 @@ class KeyboardService : InputMethodService(),
 
         serviceScope.launch(Dispatchers.IO) {
             ClipboardHistoryManager.cleanUpExpiredItems(this@KeyboardService)
+            if (viewModel.clipboardHistory.value.isEmpty()) {
+                val history = ClipboardHistoryManager.getHistory(this@KeyboardService)
+                withContext(Dispatchers.Main) {
+                    viewModel.updateClipboardHistory(history)
+                }
+            }
         }
 
         mComposeView?.setBackgroundColor(Color.TRANSPARENT)
@@ -1087,27 +1211,31 @@ class KeyboardService : InputMethodService(),
     override fun onWindowHidden() {
         super.onWindowHidden()
         consecutiveInputConnectionFailures = 0
+        lastPassiveSyncElapsedMs = 0L
+        cachedLiveGestureContext = null
+        unregisterScreenshotObserver()
         viewModel.cancelResizeMode()
         voiceRecognitionHelper.stopListening()
-        predictionEngine.flushPendingWrites()
+        predictionEngine.flushPendingWrites(blocking = false)
 
         symbolsTypedCount = 0
-        serviceScope.launch {
-            val resetOnClose = ThemeUtils.getDataStore(this@KeyboardService).data.first()[ThemeUtils.RESET_ON_CLOSE] ?: true
-            if (resetOnClose) {
-                withContext(Dispatchers.Main) {
-                    mKeyboardView?.let {
-                        it.capsLock = false
-                        it.shifted = false
-                        it.resetState()
-                    }
-                    viewModel.setCurrentView("keyboard")
-                    updateShiftState()
-                }
+        if (resetOnCloseEnabled) {
+            mKeyboardView?.let {
+                it.capsLock = false
+                it.shifted = false
+                it.resetState()
             }
+            viewModel.setCurrentView("keyboard")
+            updateShiftState()
+        } else {
+            mKeyboardView?.resetState()
         }
-        mLifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
-        mLifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+        if (mLifecycleRegistry.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            mLifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+        }
+        if (mLifecycleRegistry.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            mLifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+        }
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
@@ -1117,40 +1245,118 @@ class KeyboardService : InputMethodService(),
             viewModel.setIsPasswordField(false)
         }
         viewModel.cancelResizeMode()
-        serviceScope.launch {
-            val resetOnClose = ThemeUtils.getDataStore(this@KeyboardService).data.first()[ThemeUtils.RESET_ON_CLOSE] ?: true
-            withContext(Dispatchers.Main) {
-                viewModel.setClipboardItemWithOptions(null)
-                if (resetOnClose && finishingInput && !viewModel.isCredentialsSearchActive.value) {
-                    viewModel.setCurrentView("keyboard")
-                    mKeyboardView?.resetState()
-                }
-            }
+        viewModel.setClipboardItemWithOptions(null)
+        val preserveCredsSearch = viewModel.currentView.value == "credentials" && viewModel.isCredentialsSearchActive.value
+        if (resetOnCloseEnabled && finishingInput && !preserveCredsSearch) {
+            viewModel.setCurrentView("keyboard")
+            mKeyboardView?.resetState()
+        } else if (finishingInput) {
+            viewModel.clearInternalInputCapture(
+                preserveCredentialsSearch = preserveCredsSearch
+            )
+            mKeyboardView?.resetState()
         }
+    }
+
+    override fun onFinishInput() {
+        super.onFinishInput()
+        isInputSessionActive = false
+        consecutiveInputConnectionFailures = 0
+        pendingGestureState = null
+        cachedLiveGestureContext = null
+        currentWordTouchPoints.clear()
+        lastProcessedTextBefore = null
+        updateSuggestionsDebounceJob?.cancel()
+        updateSuggestionsComputeJob?.cancel()
+        liveGestureJob?.cancel()
+        commitGestureJob?.cancel()
+        textEditingEngine.resetSessionState()
+        mKeyboardView?.resetState()
+        viewModel.clearInternalInputCapture(
+            preserveCredentialsSearch = viewModel.currentView.value == "credentials" && viewModel.isCredentialsSearchActive.value
+        )
+    }
+
+    override fun onUnbindInput() {
+        super.onUnbindInput()
+        isInputSessionActive = false
+        currentFieldKey = null
+        consecutiveInputConnectionFailures = 0
+        pendingGestureState = null
+        cachedLiveGestureContext = null
+        currentWordTouchPoints.clear()
+        lastProcessedTextBefore = null
+        updateSuggestionsDebounceJob?.cancel()
+        updateSuggestionsComputeJob?.cancel()
+        liveGestureJob?.cancel()
+        commitGestureJob?.cancel()
+        textEditingEngine.resetSessionState()
+        mKeyboardView?.resetState()
+        viewModel.clearInternalInputCapture()
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
         consecutiveInputConnectionFailures = 0
-        if (attribute == null) return
+        isInputSessionActive = attribute != null
+        if (attribute == null) {
+            currentFieldKey = null
+            cachedLiveGestureContext = null
+            textEditingEngine.resetSessionState()
+            viewModel.clearInternalInputCapture()
+            return
+        }
+        val newFieldKey = buildFieldKey(attribute)
+        val switchedField = !restarting || newFieldKey != currentFieldKey
+        currentFieldKey = newFieldKey
+
         val isPasswordForField = isPasswordField(attribute)
         isCurrentFieldPassword = isPasswordForField
         viewModel.setIsPasswordField(isPasswordForField)
         val effectiveAction = getEffectiveImeAction(attribute)
         mKeyboardView?.setImeAction(effectiveAction)
-        if (restarting) {
+        if (switchedField) {
             pendingGestureState = null
+            cachedLiveGestureContext = null
             currentWordTouchPoints.clear()
             lastProcessedTextBefore = null
-            updateSuggestions(force = true)
+            textEditingEngine.resetSessionState()
+            viewModel.clearInternalInputCapture(
+                preserveCredentialsSearch = CredentialsManager.isKeyboardUnlocked.value && viewModel.currentView.value == "credentials"
+            )
+            if (!restarting) {
+                mKeyboardView?.resetState()
+            }
+            if (isInputViewShown) {
+                updateSuggestions(force = true)
+            }
+        } else if (restarting) {
+            pendingGestureState = null
+            cachedLiveGestureContext = null
+            currentWordTouchPoints.clear()
+            lastProcessedTextBefore = null
+            if (isInputViewShown) {
+                updateSuggestions(force = true)
+            }
         }
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         consecutiveInputConnectionFailures = 0
+        isInputSessionActive = info != null
         if (info == null) return
-        
+
+        val newFieldKey = buildFieldKey(info)
+        val switchedField = !restarting || newFieldKey != currentFieldKey
+        currentFieldKey = newFieldKey
+        if (switchedField) {
+            textEditingEngine.resetSessionState()
+            viewModel.clearInternalInputCapture(
+                preserveCredentialsSearch = CredentialsManager.isKeyboardUnlocked.value && viewModel.currentView.value == "credentials"
+            )
+        }
+
         val isPasswordForField = isPasswordField(info)
         isCurrentFieldPassword = isPasswordForField
         viewModel.setIsPasswordField(isPasswordForField)
@@ -1178,6 +1384,7 @@ class KeyboardService : InputMethodService(),
         autoCorrectForField = !isPassword && !isUrlOrEmail
         allowPersonalizedLearning = !isPassword && !isUrlOrEmail && !noPersonalizedLearning
         pendingGestureState = null
+        cachedLiveGestureContext = null
         currentWordTouchPoints.clear()
         lastProcessedTextBefore = null
 
@@ -1190,7 +1397,8 @@ class KeyboardService : InputMethodService(),
         } else {
             mKeyboardView?.layoutMode = KeyboardLayoutEngine.LayoutMode.ALPHA
         }
-        
+
+        lastPassiveSyncElapsedMs = SystemClock.elapsedRealtime()
         syncSystemClipboard(fromListener = false)
         scheduleScreenshotCheck(delayMs = 0L)
         updateShiftState()
@@ -1209,7 +1417,8 @@ class KeyboardService : InputMethodService(),
             val layoutType = ThemeUtils.getLayoutType(prefs)
             val numberRowMode = ThemeUtils.getNumberRowMode(prefs)
             val showNumberRow = ThemeUtils.isNumberRowEffective(numberRowMode, isCurrentFieldPassword)
-            
+            resetOnCloseEnabled = prefs[ThemeUtils.RESET_ON_CLOSE] ?: true
+
             withContext(Dispatchers.Main) {
                 viewModel.syncPersistedLayoutType(layoutType)
                 mKeyboardView?.let { view ->
@@ -1220,10 +1429,13 @@ class KeyboardService : InputMethodService(),
                 }
                 viewModel.updateCurrentLocale(lang)
                 serviceScope.launch(Dispatchers.IO) {
-                    predictionEngine.initialize(lang = lang, secondaryLangs = secondaryLangs, forceUserDictReload = true)
-                    predictionEngine.warmBigramIndices()
+                    predictionEngine.initialize(lang = lang, secondaryLangs = secondaryLangs, forceUserDictReload = false)
+                    val langPair = lang to secondaryLangs
+                    if (lastWarmedLangs != langPair) {
+                        lastWarmedLangs = langPair
+                        predictionEngine.warmBigramIndices()
+                    }
                 }
-                switchToLanguage(lang)
             }
         }
     }
@@ -1284,25 +1496,14 @@ class KeyboardService : InputMethodService(),
 
             val history = viewModel.clipboardHistory.value
             val topHistoryItem = history.firstOrNull()
-            val topClipIdentifier = when {
-                topHistoryItem == null -> null
-                topHistoryItem.isImage -> topHistoryItem.imageUri
-                else -> topHistoryItem.text.trim().takeIf { it.isNotEmpty() }
-            }
-            val now = System.currentTimeMillis()
-            val isRecentClip = topHistoryItem != null && (now - topHistoryItem.timestamp) < CLIPBOARD_SUGGESTION_MAX_AGE_MS
-
-            val clipToSuggest = if (topHistoryItem != null &&
-                !topClipIdentifier.isNullOrEmpty() &&
-                isRecentClip &&
-                topClipIdentifier != lastUsedClipboardText?.trim()
-            ) {
-                if (topHistoryItem.isImage) {
-                    topHistoryItem.text.trim().ifEmpty { "Captura de pantalla" }
-                } else {
-                    topHistoryItem.text.trim()
-                }
-            } else null
+            val locale = viewModel.currentLocale.value
+            val clipSuggestionPayload = resolveClipboardSuggestionPayload(
+                topHistoryItem = topHistoryItem,
+                lastUsedOrDismissedIdentifier = lastUsedClipboardText,
+                now = System.currentTimeMillis(),
+                copiedImageLabel = getKeyboardString(R.string.clip_copied_image, locale),
+                screenshotLabel = getKeyboardString(R.string.clip_screenshot, locale)
+            )
 
             val hasActiveToken = textBefore.isNotEmpty() && !textBefore.last().isWhitespace()
             val rawTokens = textBefore.trim().split(" ", "\n", "\t").filter { it.isNotEmpty() }
@@ -1372,24 +1573,14 @@ class KeyboardService : InputMethodService(),
                     localSuggestions.addAll(gestureState.alternatives)
                 } else if (textBefore.isEmpty()) {
                     currentWordTouchPoints.clear()
-                    if (clipToSuggest != null && topHistoryItem != null) {
-                        val displayLabel = if (topHistoryItem.isImage) {
-                            topHistoryItem.text.trim().ifEmpty { "Imagen copiada" }
-                        } else {
-                            topHistoryItem.text.trim()
-                        }
-                        localSuggestions.add("CLIPBOARD:${topHistoryItem.timestamp}#$displayLabel")
+                    if (clipSuggestionPayload != null) {
+                        localSuggestions.add(clipSuggestionPayload)
                     }
                     // Si el campo está vacío y no hay portapapeles reciente, localSuggestions queda vacío
                     // para que SuggestionsBar muestre los 3 accesos directos personalizables sin sugerencias residuales.
                 } else {
-                    if (clipToSuggest != null && topHistoryItem != null) {
-                        val displayLabel = if (topHistoryItem.isImage) {
-                            topHistoryItem.text.trim().ifEmpty { "Imagen copiada" }
-                        } else {
-                            topHistoryItem.text.trim()
-                        }
-                        localSuggestions.add("CLIPBOARD:${topHistoryItem.timestamp}#$displayLabel")
+                    if (clipSuggestionPayload != null) {
+                        localSuggestions.add(clipSuggestionPayload)
                     } else if (prev1.isNotEmpty()) {
                         val nextWordPredictions = predictionEngine.getSuggestions("", previousWord = prev1, prev2 = prev2, limit = 3).map { it.text }.distinct()
                         localSuggestions.addAll(nextWordPredictions.take(3))
@@ -1403,7 +1594,8 @@ class KeyboardService : InputMethodService(),
                     val matchingEmojis = emojiProvider.searchContextualEmojis(
                         query = cleanLastWord,
                         locale = viewModel.currentLocale.value,
-                        limit = 1
+                        limit = 1,
+                        stickyVariants = stickyEmojiCache
                     )
                     if (matchingEmojis.isNotEmpty()) {
                         val emojiToAdd = matchingEmojis.first()
@@ -1458,18 +1650,20 @@ class KeyboardService : InputMethodService(),
         icPresent: Boolean,
         succeeded: Boolean
     ): Boolean {
-        if (succeeded) {
+        val editorInfo = currentInputEditorInfo
+        val sessionDisconnected = !isInputSessionActive || editorInfo == null
+        if (succeeded && !sessionDisconnected) {
             consecutiveInputConnectionFailures = 0
             return true
         }
         consecutiveInputConnectionFailures++
-        val pkg = currentInputEditorInfo?.packageName
+        val pkg = editorInfo?.packageName
         val hasFocus = window?.window?.decorView?.hasWindowFocus()
         Log.w(
             "KeyboardService",
-            "InputConnection fallo en $operation (icPresent=$icPresent, pkg=$pkg, shown=$isInputViewShown, windowFocus=$hasFocus, failures=$consecutiveInputConnectionFailures)"
+            "InputConnection fallo en $operation (icPresent=$icPresent, succeeded=$succeeded, sessionActive=$isInputSessionActive, hasEditorInfo=${editorInfo != null}, pkg=$pkg, shown=$isInputViewShown, windowFocus=$hasFocus, view=${viewModel.currentView.value}, capture=${viewModel.isSearchModeActive()}, failures=$consecutiveInputConnectionFailures)"
         )
-        if (isInputViewShown && (!icPresent || consecutiveInputConnectionFailures >= 2)) {
+        if (isInputViewShown && (!icPresent || sessionDisconnected || consecutiveInputConnectionFailures >= 2)) {
             Log.w("KeyboardService", "Ocultando teclado huérfano tras pérdida de InputConnection ($operation)")
             consecutiveInputConnectionFailures = 0
             requestHideSelf(0)
@@ -1490,6 +1684,7 @@ class KeyboardService : InputMethodService(),
             return
         }
         pendingGestureState = null
+        cachedLiveGestureContext = null
         val isSeparator = text == " " || text == "\n"
         val succeeded = textEditingEngine.handleChar(
             text = text,
@@ -1517,6 +1712,7 @@ class KeyboardService : InputMethodService(),
             return
         }
         pendingGestureState = null
+        cachedLiveGestureContext = null
         val succeeded = textEditingEngine.handleDelete(
             ic = ic,
             keyboardView = mKeyboardView,
@@ -1540,6 +1736,7 @@ class KeyboardService : InputMethodService(),
             return
         }
         pendingGestureState = null
+        cachedLiveGestureContext = null
         val succeeded = textEditingEngine.handleDeleteWord(
             ic = ic,
             keyboardView = mKeyboardView,
@@ -1559,6 +1756,7 @@ class KeyboardService : InputMethodService(),
             return
         }
         pendingGestureState = null
+        cachedLiveGestureContext = null
         val previousSwiped = textEditingEngine.lastSwipedWord
         val latestClip = viewModel.clipboardHistory.value.firstOrNull()?.text ?: ""
         if (newWord.trim() == latestClip.trim()) {
@@ -1602,6 +1800,7 @@ class KeyboardService : InputMethodService(),
             return
         }
         pendingGestureState = null
+        cachedLiveGestureContext = null
         val action = getEffectiveImeAction(ei)
         val isEditorAction = action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED
 
@@ -1664,8 +1863,12 @@ class KeyboardService : InputMethodService(),
     ) {
         if (points.size < 2) return
 
-        val beforeNow = currentInputConnection?.getTextBeforeCursor(80, 0)?.toString() ?: ""
-        val (prev1, prev2) = WordSanitizer.extractPreviousContext(beforeNow, hasActiveCurrentToken = false)
+        val (prev1, prev2) = cachedLiveGestureContext ?: run {
+            val beforeNow = currentInputConnection?.getTextBeforeCursor(80, 0)?.toString() ?: ""
+            WordSanitizer.extractPreviousContext(beforeNow, hasActiveCurrentToken = false).also {
+                cachedLiveGestureContext = it
+            }
+        }
         val charPoints = resolveGestureCharPoints(keys, layoutGeneration)
 
         liveGestureJob?.cancel()
@@ -1697,6 +1900,7 @@ class KeyboardService : InputMethodService(),
     ) {
         if (points.size < 2) return
 
+        cachedLiveGestureContext = null
         val beforeSnapshot = currentInputConnection?.getTextBeforeCursor(80, 0)?.toString() ?: ""
         val (prev1Context, prev2Context) = WordSanitizer.extractPreviousContext(beforeSnapshot, hasActiveCurrentToken = false)
         val charPoints = resolveGestureCharPoints(keys, layoutGeneration)
@@ -1735,9 +1939,12 @@ class KeyboardService : InputMethodService(),
                             (lastCh.isLetterOrDigit() || lastCh in setOf('.', ',', '!', '?', ';', ':', ')', ']', '}', '"', '\''))
                         val commitPayload = if (needsLeadingSpace) " $textToCommit " else "$textToCommit "
 
-                        ic.beginBatchEdit()
-                        val committed = ic.commitText(commitPayload, 1)
-                        ic.endBatchEdit()
+                        val committed = try {
+                            ic.commitText(commitPayload, 1)
+                        } catch (t: Throwable) {
+                            Log.w("KeyboardService", "handleGesture commitText failed", t)
+                            false
+                        }
                         if (!handleInputConnectionResult("handleGesture", icPresent = true, succeeded = committed)) {
                             return@withContext
                         }
@@ -1758,6 +1965,7 @@ class KeyboardService : InputMethodService(),
                             null
                         }
                         learnFromInputSafely(textToCommit, prev1Context, prev2Context)
+                        cachedLiveGestureContext = null
                         currentWordTouchPoints.clear()
 
                         if (mKeyboardView?.shifted == true && mKeyboardView?.capsLock == false) {
@@ -1784,12 +1992,28 @@ class KeyboardService : InputMethodService(),
         pendingGestureState = null
         currentWordTouchPoints.clear()
         val keyCode = if (direction > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
-        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
-        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+        val sent = try {
+            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode)) &&
+                ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+        } catch (t: Throwable) {
+            Log.w("KeyboardService", "moveCursor sendKeyEvent failed", t)
+            false
+        }
+        handleInputConnectionResult("moveCursor", icPresent = true, succeeded = sent)
+    }
+
+    fun dismissClipboardSuggestion(item: ClipboardItem) {
+        val itemIdentifier = if (item.isImage) item.imageUri else item.text.trim()
+        if (itemIdentifier.isNullOrEmpty()) return
+        pendingGestureState = null
+        lastUsedClipboardText = itemIdentifier
+        currentWordTouchPoints.clear()
+        updateSuggestions(force = true, immediate = true)
     }
 
     fun useClipboardItem(item: ClipboardItem) {
         pendingGestureState = null
+        cachedLiveGestureContext = null
         if (item.isImage) {
             commitImageContent(item)
         } else {
@@ -1800,9 +2024,12 @@ class KeyboardService : InputMethodService(),
                 handleInputConnectionResult("useClipboardItem", icPresent = false, succeeded = false)
                 return
             }
-            ic.beginBatchEdit()
-            val committed = ic.commitText(item.text, 1)
-            ic.endBatchEdit()
+            val committed = try {
+                ic.commitText(item.text, 1)
+            } catch (t: Throwable) {
+                Log.w("KeyboardService", "useClipboardItem commitText failed", t)
+                false
+            }
             if (!handleInputConnectionResult("useClipboardItem", icPresent = true, succeeded = committed)) {
                 return
             }
@@ -1970,30 +2197,17 @@ class KeyboardService : InputMethodService(),
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        @Suppress("DEPRECATION")
-        if (level >= TRIM_MEMORY_MODERATE) {
+        if (level >= TRIM_MEMORY_UI_HIDDEN) {
             mKeyboardView?.clearCaches()
-            predictionEngine.clearCaches()
             ClipboardThumbnailCache.clear()
-            viewModel.updateSuggestions(emptyList())
-            viewModel.updateClipboardHistory(emptyList())
         }
-    }
-
-    fun setSkinTone(modifier: String) {
-        viewModel.setSkinTone(modifier)
-        serviceScope.launch {
-            ThemeUtils.getDataStore(this@KeyboardService).edit { prefs ->
-                prefs[ThemeUtils.SELECTED_SKIN_TONE] = modifier
+        if (level >= TRIM_MEMORY_BACKGROUND) {
+            if (::predictionEngine.isInitialized) {
+                predictionEngine.clearCaches()
             }
-        }
-    }
-
-    fun setGenderIndex(index: Int) {
-        viewModel.setGenderIndex(index)
-        serviceScope.launch {
-            ThemeUtils.getDataStore(this@KeyboardService).edit { prefs ->
-                prefs[ThemeUtils.SELECTED_GENDER_INDEX] = index
+            if (::viewModel.isInitialized) {
+                viewModel.updateSuggestions(emptyList())
+                viewModel.updateClipboardHistory(emptyList())
             }
         }
     }
@@ -2003,6 +2217,9 @@ class KeyboardService : InputMethodService(),
     fun saveStickyVariant(canonicalEmoji: String, variant: String) {
         stickyEmojiCache[canonicalEmoji] = variant
         viewModel.setStickyEmojiVariant(canonicalEmoji, variant)
+        if (isInputViewShown) {
+            updateSuggestions(force = true)
+        }
         serviceScope.launch(Dispatchers.IO) {
             ThemeUtils.ensureTransientDataMigrated(this@KeyboardService)
             ThemeUtils.getTransientDataStore(this@KeyboardService).edit { prefs ->

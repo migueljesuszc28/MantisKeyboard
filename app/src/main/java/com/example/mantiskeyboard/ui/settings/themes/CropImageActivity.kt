@@ -313,21 +313,24 @@ fun CropImageScreen(
                     LiquidGlassButton(
                         onClick = {
                             if (isSaving) return@LiquidGlassButton
-                            val cropped = cropImageViewInstance?.getCroppedBitmap()
-                            if (cropped != null) {
-                                isSaving = true
-                                scope.launch {
-                                    val savedUri = try {
-                                        withContext(Dispatchers.IO) {
-                                            saveBitmap(context, cropped)
+                            isSaving = true
+                            scope.launch {
+                                try {
+                                    val cropped = cropImageViewInstance?.createCroppedBitmapAsync()
+                                    if (cropped != null) {
+                                        val savedUri = try {
+                                            withContext(Dispatchers.IO) {
+                                                saveBitmap(context, cropped)
+                                            }
+                                        } finally {
+                                            if (!cropped.isRecycled) cropped.recycle()
                                         }
-                                    } finally {
-                                        if (!cropped.isRecycled) cropped.recycle()
-                                        isSaving = false
+                                        if (savedUri != null) {
+                                            onDone(savedUri)
+                                        }
                                     }
-                                    if (savedUri != null) {
-                                        onDone(savedUri)
-                                    }
+                                } finally {
+                                    isSaving = false
                                 }
                             }
                         },

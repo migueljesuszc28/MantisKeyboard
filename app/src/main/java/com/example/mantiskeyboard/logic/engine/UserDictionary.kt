@@ -138,12 +138,16 @@ class UserDictionary(private val context: Context) {
         }
     }
 
-    fun flushPendingSave() {
+    fun flushPendingSave(blocking: Boolean = false) {
         val hadPending = saveJob?.isActive == true
         saveJob?.cancel()
         saveJob = null
         if (hadPending) {
-            ioScope.launch { saveUserDictionaryNow() }
+            if (blocking) {
+                saveUserDictionaryNow()
+            } else {
+                ioScope.launch { saveUserDictionaryNow() }
+            }
         }
     }
 
@@ -162,9 +166,10 @@ class UserDictionary(private val context: Context) {
     fun removeUserWord(word: String) {
         rwLock.write {
             val lower = word.lowercase().trim()
-            userWordsMap.remove(lower)
-            wordCounts.remove(lower)
-            rebuildTrieLocked()
+            if (userWordsMap.remove(lower) != null) {
+                wordCounts.remove(lower)
+                unmarkAndPruneLocked(lower)
+            }
         }
         saveUserDictionaryDebounced()
     }
@@ -221,6 +226,7 @@ class UserDictionary(private val context: Context) {
 
     fun unlearnAutoLearnedWord(word: String) {
         val lower = word.lowercase().trim()
+        var modified = false
         rwLock.write {
             val data = userWordsMap[lower]
             if (data != null && data.frequency <= 350) {
@@ -228,13 +234,40 @@ class UserDictionary(private val context: Context) {
                 if (count <= 0) {
                     userWordsMap.remove(lower)
                     wordCounts.remove(lower)
-                    rebuildTrieLocked()
+                    unmarkAndPruneLocked(lower)
                 } else {
                     wordCounts[lower] = count
                 }
+                modified = true
             }
         }
-        saveUserDictionaryDebounced()
+        if (modified) {
+            saveUserDictionaryDebounced()
+        }
+    }
+
+    private fun unmarkAndPruneLocked(word: String) {
+        if (word.isEmpty()) return
+        val path = ArrayList<Pair<TrieNode, Char>>(word.length)
+        var current = root
+        for (ch in word) {
+            val child = current.children[ch] ?: return
+            path.add(current to ch)
+            current = child
+        }
+        if (!current.isWord) return
+        current.isWord = false
+        current.isUserWord = false
+        current.frequency = 0
+        current.originalWord = null
+
+        var node = current
+        for (i in path.lastIndex downTo 0) {
+            if (node.isWord || node.children.isNotEmpty()) break
+            val (parent, ch) = path[i]
+            parent.children.remove(ch)
+            node = parent
+        }
     }
 
     fun evictOldAutoLearnedWords(maxAgeMs: Long = 60L * 24 * 3600 * 1000L) {

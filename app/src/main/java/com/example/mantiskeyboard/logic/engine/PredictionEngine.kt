@@ -175,8 +175,20 @@ class PredictionEngine(private val context: Context) {
         }
     }
 
+    private fun areKeyCentersEquivalent(a: Map<Char, PointF>, b: Map<Char, PointF>): Boolean {
+        if (a === b) return true
+        if (a.size != b.size) return false
+        for ((ch, ptA) in a) {
+            val ptB = b[ch] ?: return false
+            if (kotlin.math.abs(ptA.x - ptB.x) > 1.0f || kotlin.math.abs(ptA.y - ptB.y) > 1.0f) {
+                return false
+            }
+        }
+        return true
+    }
+
     fun updateKeyCenters(centers: Map<Char, PointF>) {
-        if (this.keyCenters == centers) return
+        if (areKeyCentersEquivalent(this.keyCenters, centers)) return
         this.keyCenters = centers
 
         var effectivePitch = avgKeyPitch
@@ -540,7 +552,13 @@ class PredictionEngine(private val context: Context) {
         val normPrev1 = previousWord?.trim()?.lowercase().orEmpty()
         val normPrev2 = prev2?.trim()?.lowercase().orEmpty()
         val tpHash = if (touchPoints.isNotEmpty()) {
-            touchPoints.joinToString(";") { "${(it.x / 20).toInt()},${(it.y / 20).toInt()}" }
+            StringBuilder(touchPoints.size * 8).apply {
+                for (i in touchPoints.indices) {
+                    if (i > 0) append(';')
+                    val pt = touchPoints[i]
+                    append((pt.x / 20).toInt()).append(',').append((pt.y / 20).toInt())
+                }
+            }.toString()
         } else ""
 
         val storeLimit = maxOf(limit, 15)
@@ -967,11 +985,13 @@ class PredictionEngine(private val context: Context) {
         }
     }
 
+    private val fuzzyRowPool = ThreadLocal.withInitial { Array(64) { DoubleArray(64) } }
+
     private fun findFuzzyMatches(typed: String, maxDist: Double): List<Suggestion> {
         val fuzzyResults = mutableListOf<Suggestion>()
         val target = typed.lowercase()
         val m = target.length
-        val rowPool = Array(64) { DoubleArray(m + 1) }
+        val rowPool = if (m < 64) fuzzyRowPool.get()!! else Array(64) { DoubleArray(m + 1) }
         val initialRow = rowPool[0]
         for (j in 0..m) initialRow[j] = j * 0.75
 
@@ -1275,6 +1295,8 @@ class PredictionEngine(private val context: Context) {
         return 0.85
     }
 
+    private val distanceDpPool = ThreadLocal.withInitial { Array(64) { DoubleArray(64) } }
+
     private fun weightedDistance(s1: String, s2: String): Double {
         if (s1 == s2) return 0.0
         val n1 = stripAccents(s1)
@@ -1283,7 +1305,11 @@ class PredictionEngine(private val context: Context) {
 
         val len1 = s1.length
         val len2 = s2.length
-        val dp = Array(len1 + 1) { DoubleArray(len2 + 1) }
+        val dp = if (len1 < 64 && len2 < 64) {
+            distanceDpPool.get()!!
+        } else {
+            Array(len1 + 1) { DoubleArray(len2 + 1) }
+        }
 
         for (i in 0..len1) dp[i][0] = i * 0.75
         for (j in 0..len2) dp[0][j] = j * 0.75
@@ -1560,8 +1586,9 @@ class PredictionEngine(private val context: Context) {
         }
     }
 
-    fun flushPendingWrites() {
-        userDictionary.flushPendingSave()
+    fun flushPendingWrites(blocking: Boolean = false) {
+        userDictionary.flushPendingSave(blocking)
+        patternLearningManager.flushPendingSave(blocking)
     }
 
     fun isLearnedWord(word: String): Boolean {

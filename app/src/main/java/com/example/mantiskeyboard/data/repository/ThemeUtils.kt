@@ -125,9 +125,6 @@ object ThemeUtils {
             else -> false
         }
     }
-    val SELECTED_SKIN_TONE = stringPreferencesKey("selected_skin_tone")
-    val SELECTED_GENDER_INDEX = intPreferencesKey("selected_gender_index")
-    
     val CLIPBOARD_HISTORY = stringPreferencesKey("clipboard_history_json")
     val RECENT_EMOJIS = stringPreferencesKey("recent_emojis")
     
@@ -379,30 +376,6 @@ object ThemeUtils {
     private fun getThemeById(context: Context, themeId: String, prefs: Preferences): KeyboardTheme {
         return when (themeId) {
             "default" -> getDefaultTheme(context)
-            "terminal" -> {
-                val isDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-                val base = getDefaultTheme(context)
-                base.copy(
-                    id = "terminal",
-                    name = "Terminal (Tokyo Night)",
-                    backgroundColor = if (isDark) "#0F111A".toColorInt() else Color.WHITE,
-                    keyBackgroundColor = if (isDark) "#1A1B26".toColorInt() else "#F1F3F5".toColorInt(),
-                    keyBackgroundSpecialColor = if (isDark) "#1A1B26".toColorInt() else "#F1F3F5".toColorInt(),
-                    popupBackgroundColor = if (isDark) "#1A1B26".toColorInt() else "#F1F3F5".toColorInt(),
-                    popupSelectedBackgroundColor = "#7AA2F7".toColorInt(),
-                    popupSelectedTextColor = if (isDark) Color.BLACK else Color.WHITE,
-                    keyStrokeColor = Color.TRANSPARENT,
-                    keyShiftActiveColor = Color.LTGRAY,
-                    keyShiftInactiveColor = if (isDark) "#1A1B26".toColorInt() else "#F1F3F5".toColorInt(),
-                    deletePressedIconColor = "#F7768E".toColorInt(),
-                    keyTextColor = if (isDark) "#C0CAF5".toColorInt() else Color.BLACK,
-                    keyboardIconTint = "#7AA2F7".toColorInt(),
-                    individualKeyColors = mapOf(
-                        "ENTER" to "#7AA2F7".toColorInt(),
-                        "DELETE" to "#FF3030".toColorInt()
-                    )
-                )
-            }
             "light" -> KeyboardTheme(
                 id = "light",
                 name = "Claro",
@@ -541,6 +514,7 @@ object ThemeUtils {
     private fun getDefaultTheme(context: Context): KeyboardTheme {
         val isDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         return if (isDark) {
+            val numericKeyColor = "#45454B".toColorInt()
             KeyboardTheme(
                 id = "default",
                 name = "Predeterminado",
@@ -562,9 +536,10 @@ object ThemeUtils {
                     "ENTER" to "#1976D2".toColorInt(),
                     "DELETE" to "#E31212".toColorInt(),
                     "SHIFT" to "#323236".toColorInt() // Will be updated dynamically for active state if needed, or kept as spec
-                )
+                ) + ('0'..'9').associate { it.toString() to numericKeyColor }
             )
         } else {
+            val numericKeyColor = "#DDE3EA".toColorInt()
             KeyboardTheme(
                 id = "default",
                 name = "Predeterminado",
@@ -582,7 +557,7 @@ object ThemeUtils {
                     "ENTER" to "#2196F3".toColorInt(),
                     "DELETE" to Color.RED,
                     "SHIFT" to "#F1F3F5".toColorInt()
-                )
+                ) + ('0'..'9').associate { it.toString() to numericKeyColor }
             )
         }
     }
@@ -668,7 +643,6 @@ object ThemeUtils {
         themes.add(getThemeById(context, "dark", prefs))
         themes.add(getThemeById(context, "glass", prefs))
         themes.add(getThemeById(context, "m3_dynamic", prefs))
-        themes.add(getThemeById(context, "terminal", prefs))
         themes.add(getThemeById(context, "linux", prefs))
 
         val customThemesJson = prefs[CUSTOM_THEMES] ?: "[]"
@@ -1207,8 +1181,6 @@ object ThemeUtils {
             prefs.remove(KEYBOARD_LAYOUT_TYPE)
             prefs.remove(SHOW_NUMBER_ROW)
             prefs.remove(NUMBER_ROW_MODE)
-            prefs.remove(SELECTED_SKIN_TONE)
-            prefs.remove(SELECTED_GENDER_INDEX)
             prefs.remove(KEYBOARD_VIBRATION)
             prefs.remove(KEYBOARD_VIBRATION_INTENSITY)
             prefs.remove(KEYBOARD_SOUND)

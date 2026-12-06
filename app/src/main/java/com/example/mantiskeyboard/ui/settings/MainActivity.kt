@@ -108,6 +108,9 @@ fun MainScreen(
 
     var isImeEnabled by remember { mutableStateOf(false) }
     var isImeSelected by remember { mutableStateOf(false) }
+    var isBatteryUnrestricted by remember { mutableStateOf(false) }
+    var showBatteryDialog by remember { mutableStateOf(false) }
+    val oemFamily = remember { BatteryOptimizationHelper.detectOemFamily() }
 
     fun checkImeState() {
         if (isPreview) return
@@ -117,6 +120,7 @@ fun MainScreen(
 
         val defaultIme = Settings.Secure.getString(context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
         isImeSelected = defaultIme?.contains(context.packageName) == true
+        isBatteryUnrestricted = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)
     }
 
     LaunchedEffect(Unit) {
@@ -480,6 +484,20 @@ fun MainScreen(
 
                                 SetupStepButton(
                                     stepNumber = "3",
+                                    text = stringResource(R.string.step_battery_title),
+                                    subtitle = if (isBatteryUnrestricted) {
+                                        stringResource(R.string.step_battery_done)
+                                    } else {
+                                        stringResource(R.string.step_battery_pending)
+                                    },
+                                    icon = if (isBatteryUnrestricted) Icons.Default.VerifiedUser else Icons.Default.BatterySaver,
+                                    isCompleted = isBatteryUnrestricted,
+                                    isTonal = true,
+                                    onClick = { showBatteryDialog = true }
+                                )
+
+                                SetupStepButton(
+                                    stepNumber = "4",
                                     text = stringResource(R.string.step_customize_title),
                                     subtitle = stringResource(R.string.step_customize_subtitle),
                                     icon = Icons.Outlined.Palette,
@@ -491,6 +509,23 @@ fun MainScreen(
                         }
                     }
                 }
+            }
+
+            if (showBatteryDialog) {
+                BatteryProtectionDialog(
+                    isBatteryUnrestricted = isBatteryUnrestricted,
+                    oemFamily = oemFamily,
+                    onDismiss = { showBatteryDialog = false },
+                    onRequestBatteryUnrestricted = {
+                        BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(context)
+                    },
+                    onOpenOemSettings = {
+                        BatteryOptimizationHelper.openOemBackgroundSettings(context, oemFamily)
+                    },
+                    onOpenAppDetails = {
+                        BatteryOptimizationHelper.openAppDetailsSettings(context)
+                    }
+                )
             }
 
             // Sombra / máscara de degradado superior sobre la barra de estado

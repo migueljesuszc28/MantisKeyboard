@@ -198,4 +198,41 @@ class EmojiSearchTest {
             EmojiProvider.setEmojiSupportEvaluatorForTest(null)
         }
     }
+
+    @Test
+    fun testContextualEmojiRespectsStickyVariantAndFallsBackIfUnsupported() {
+        val basePolice = EmojiProvider.searchContextualEmojis("policia", locale = "es", limit = 1).single()
+        val canonical = EmojiProvider.getCanonicalEmoji(basePolice)
+        val malePolice = EmojiProvider.getGenderedVariant(canonical, genderIndex = 1)
+        val darkMalePolice = EmojiProvider.applySkinTone(malePolice, "\uD83C\uDFFE")
+
+        assertNotEquals("Debe existir una variante masculina con tono de piel distinto al base", basePolice, darkMalePolice)
+
+        val stickyMap = mapOf(canonical to darkMalePolice)
+        val resolved = EmojiProvider.searchContextualEmojis(
+            query = "policia",
+            locale = "es",
+            limit = 1,
+            stickyVariants = stickyMap
+        )
+        assertEquals(listOf(darkMalePolice), resolved)
+
+        // También debe resolver cuando se consulta desde cualquier miembro de la familia
+        assertEquals(darkMalePolice, EmojiProvider.resolvePreferredVariant(malePolice, stickyMap))
+        assertEquals(basePolice, EmojiProvider.resolvePreferredVariant(basePolice, emptyMap()))
+
+        // Si el dispositivo no soporta la variante combinada guardada, debe hacer fallback seguro al emoji base
+        try {
+            EmojiProvider.setEmojiSupportEvaluatorForTest { emoji -> emoji != darkMalePolice }
+            val fallback = EmojiProvider.searchContextualEmojis(
+                query = "policia",
+                locale = "es",
+                limit = 1,
+                stickyVariants = stickyMap
+            )
+            assertEquals(listOf(basePolice), fallback)
+        } finally {
+            EmojiProvider.setEmojiSupportEvaluatorForTest(null)
+        }
+    }
 }

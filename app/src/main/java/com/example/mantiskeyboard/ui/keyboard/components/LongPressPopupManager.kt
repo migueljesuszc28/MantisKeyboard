@@ -796,6 +796,9 @@ class LongPressPopupManager(private val context: Context) {
     private fun closePopupWindowInternal() {
         cancelEntryAnimation()
         isStickyOpen = false
+        contentView?.clearCache()
+        contentView?.onStickyTouchEvent = null
+        popupWindow?.setTouchInterceptor(null)
         try {
             if (popupWindow?.isShowing == true) {
                 popupWindow?.dismiss()
@@ -891,6 +894,10 @@ class LongPressPopupManager(private val context: Context) {
             selectedIndex = initialIndex
             emojiLayoutCache.clear()
             invalidate()
+        }
+
+        fun clearCache() {
+            emojiLayoutCache.clear()
         }
 
         private fun getEmojiCompatLayout(

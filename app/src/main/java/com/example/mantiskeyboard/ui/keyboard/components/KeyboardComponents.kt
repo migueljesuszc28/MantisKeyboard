@@ -37,13 +37,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
-import kotlinx.coroutines.delay
-import kotlin.time.Duration.Companion.milliseconds
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -52,7 +48,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.annotation.StringRes
 import com.example.mantiskeyboard.data.repository.ThemeUtils.getKeyboardString
 import androidx.compose.ui.text.font.FontWeight
@@ -69,6 +64,8 @@ import com.example.mantiskeyboard.ui.component.LiquidGlassSurfaceBox
 import com.example.mantiskeyboard.ui.component.LocalGlassEffectConfig
 import com.example.mantiskeyboard.ui.component.rememberAdaptiveGlassContentColor
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 import androidx.compose.animation.core.animateDpAsState
@@ -144,12 +141,13 @@ fun rememberMorphingShape(
     pressedCorner: Dp = 10.dp
 ): Shape {
     val pressed by interactionSource.collectIsPressedAsState()
+    val restShape = remember(restCorner) { RoundedCornerShape(restCorner) }
     val corner by animateDpAsState(
         targetValue = if (pressed) pressedCorner else restCorner,
         animationSpec = spring(dampingRatio = 0.6f, stiffness = 800f),
         label = "expressiveShapeMorph"
     )
-    return RoundedCornerShape(corner.value.coerceAtLeast(0f).dp)
+    return if (corner == restCorner) restShape else RoundedCornerShape(corner.value.coerceAtLeast(0f).dp)
 }
 
 @Composable
@@ -519,12 +517,13 @@ private fun BlinkingSearchCursor(
     accentColor: Color,
     resetKey: String
 ) {
-    var cursorVisible by remember { mutableStateOf(true) }
+    val cursorAlpha = remember { Animatable(1f) }
     LaunchedEffect(resetKey) {
-        cursorVisible = true
-        while (true) {
-            delay(530.milliseconds)
-            cursorVisible = !cursorVisible
+        while (isActive) {
+            cursorAlpha.snapTo(1f)
+            delay(530L)
+            cursorAlpha.snapTo(0f)
+            delay(530L)
         }
     }
     val cursorShape = remember { RoundedCornerShape(1.dp) }
@@ -532,7 +531,7 @@ private fun BlinkingSearchCursor(
         modifier = Modifier
             .width(2.dp)
             .height(17.dp)
-            .graphicsLayer { alpha = if (cursorVisible) 1f else 0f }
+            .graphicsLayer { alpha = if (cursorAlpha.value > 0.5f) 1f else 0f }
             .background(accentColor, cursorShape)
     )
 }

@@ -38,18 +38,11 @@ object CredentialsManager {
             val prefs = try {
                 createEncryptedPrefs(appCtx)
             } catch (_: Exception) {
-                // Reintentar una vez antes de asumir corrupción de Keystore
+                // Reintentar una vez antes de fallar sin degradar a texto plano
                 try {
                     createEncryptedPrefs(appCtx)
-                } catch (_: Exception) {
-                    try {
-                        appCtx.deleteSharedPreferences(PREFS_FILENAME)
-                    } catch (_: Exception) {}
-                    try {
-                        createEncryptedPrefs(appCtx)
-                    } catch (_: Exception) {
-                        appCtx.getSharedPreferences(PREFS_FILENAME, Context.MODE_PRIVATE)
-                    }
+                } catch (e: Exception) {
+                    throw SecurityException("No se pudo inicializar el almacenamiento cifrado de credenciales", e)
                 }
             }
             cachedPrefs = prefs
@@ -106,23 +99,55 @@ object CredentialsManager {
             .sortedWith(compareBy({ it.title.lowercase() }, { it.username.lowercase() }))
     }
 
-    private fun parseCsvLine(line: String): List<String> {
+    private fun readNextCsvRecord(reader: BufferedReader): String? {
+        val firstLine = reader.readLine() ?: return null
+        val sb = StringBuilder(firstLine)
+        var inQuotes = false
+        var i = 0
+        while (true) {
+            while (i < sb.length) {
+                if (sb[i] == '"') {
+                    if (inQuotes && i + 1 < sb.length && sb[i + 1] == '"') {
+                        i += 2
+                        continue
+                    }
+                    inQuotes = !inQuotes
+                }
+                i++
+            }
+            if (!inQuotes) break
+            val nextLine = reader.readLine() ?: break
+            sb.append('\n').append(nextLine)
+            i++
+        }
+        return sb.toString()
+    }
+
+    private fun parseCsvRecord(record: String): List<String> {
         val result = mutableListOf<String>()
         val sb = StringBuilder()
         var inQuotes = false
-        for (char in line) {
-            when (char) {
-                '"' -> inQuotes = !inQuotes
-                ',' -> if (!inQuotes) {
-                    result.add(sb.toString().trim(' ', '"'))
-                    sb.clear()
-                } else {
-                    sb.append(char)
+        var i = 0
+        while (i < record.length) {
+            val c = record[i]
+            when {
+                c == '"' -> {
+                    if (inQuotes && i + 1 < record.length && record[i + 1] == '"') {
+                        sb.append('"')
+                        i += 2
+                        continue
+                    }
+                    inQuotes = !inQuotes
                 }
-                else -> sb.append(char)
+                c == ',' && !inQuotes -> {
+                    result.add(sb.toString())
+                    sb.clear()
+                }
+                else -> sb.append(c)
             }
+            i++
         }
-        result.add(sb.toString().trim(' ', '"'))
+        result.add(sb.toString())
         return result
     }
 
@@ -164,63 +189,60 @@ object CredentialsManager {
 
             context.contentResolver.openInputStream(uri)?.use { inputStream ->
                 BufferedReader(InputStreamReader(inputStream)).use { reader ->
-                    val lines = reader.readLines()
-                    if (lines.isEmpty()) return@use Result.success(0)
+                    val firstRecord = readNextCsvRecord(reader)?.removePrefix("\uFEFF")
+                        ?: return@use Result.success(0)
 
-                    // Detectar si la primera línea es la cabecera
-                    var startIndex = 0
-                    val header = lines[0].lowercase()
-                    if (header.contains("name") || header.contains("url") || header.contains("username") || header.contains("password")) {
-                        startIndex = 1
-                    }
+                    val header = firstRecord.lowercase()
+                    val isHeader = header.contains("name") ||
+                        header.contains("url") ||
+                        header.contains("username") ||
+                        header.contains("password")
 
                     val prefs = getPrefs(context)
                     prefs.edit {
-                        for (i in startIndex until lines.size) {
-                            val line = lines[i]
-                            if (line.isBlank()) continue
+                        var currentRecord: String? = if (isHeader) readNextCsvRecord(reader) else firstRecord
+                        while (currentRecord != null) {
+                            if (currentRecord.isNotBlank()) {
+                                val parts = parseCsvRecord(currentRecord)
 
-                            val parts = parseCsvLine(line)
+                                // Google Chrome format: name, url, username, password (4 columns)
+                                // Generic format: title, username, password (3 columns)
+                                val title: String
+                                val username: String
+                                val password: String
 
-                            // Google Chrome format: name, url, username, password (4 columns)
-                            // Generic format: title, username, password (3 columns)
-                            val title: String
-                            val username: String
-                            val password: String
+                                if (parts.size >= 4) {
+                                    val rawName = parts[0].trim().ifBlank { extractDomain(parts[1].trim()) }
+                                    title = rawName.ifBlank { "Sitio web" }
+                                    username = parts[2].trim()
+                                    password = parts[3]
+                                } else if (parts.size >= 3) {
+                                    title = parts[0].trim()
+                                    username = parts[1].trim()
+                                    password = parts[2]
+                                } else {
+                                    currentRecord = readNextCsvRecord(reader)
+                                    continue
+                                }
 
-                            if (parts.size >= 4) {
-                                val rawName = parts[0].ifBlank { extractDomain(parts[1]) }
-                                title = rawName.ifBlank { "Sitio web" }
-                                username = parts[2]
-                                password = parts[3]
-                            } else if (parts.size >= 3) {
-                                title = parts[0]
-                                username = parts[1]
-                                password = parts[2]
-                            } else {
-                                continue
+                                if (title.isEmpty() && username.isEmpty() && password.isEmpty()) {
+                                    currentRecord = readNextCsvRecord(reader)
+                                    continue
+                                }
+
+                                val lookupKey = "${title.lowercase()}|${username.lowercase()}"
+                                if (!existingKeys.contains(lookupKey)) {
+                                    existingKeys.add(lookupKey)
+                                    val item = CredentialItem(
+                                        title = title,
+                                        username = username,
+                                        password = password
+                                    )
+                                    putString(item.id, Json.encodeToString(item))
+                                    importedCount++
+                                }
                             }
-
-                            if (title.isEmpty() && username.isEmpty() && password.isEmpty()) continue
-
-                            val normTitle = title.trim()
-                            val normUsername = username.trim()
-                            val lookupKey = "${normTitle.lowercase()}|${normUsername.lowercase()}"
-
-                            if (existingKeys.contains(lookupKey)) {
-                                // Omitir duplicado
-                                continue
-                            }
-                            existingKeys.add(lookupKey)
-
-                            val item = CredentialItem(
-                                title = normTitle,
-                                username = normUsername,
-                                password = password
-                            )
-
-                            putString(item.id, Json.encodeToString(item))
-                            importedCount++
+                            currentRecord = readNextCsvRecord(reader)
                         }
                     }
                 }

@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -172,26 +173,39 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                 ThemeUtils.loadBitmapFromUri(context, bgUri)
             }
             if (newBitmap != null) {
-                val oldBg = backgroundBitmap
-                val oldBlur = blurredBitmap
-
-                backgroundBitmap = newBitmap
-                blurredBitmap = if (keyboardTheme.backgroundBlur > 0) {
+                val newBlurred = if (keyboardTheme.backgroundBlur > 0) {
                     withContext(Dispatchers.IO) {
                         ThemeUtils.blurBitmap(newBitmap, keyboardTheme.backgroundBlur)
                     }
                 } else {
                     null
                 }
+                val oldBg = backgroundBitmap
+                val oldBlur = blurredBitmap
 
-                oldBg?.recycle()
-                oldBlur?.recycle()
+                backgroundBitmap = newBitmap
+                blurredBitmap = newBlurred
+
+                withFrameNanos {}
+                if (oldBg != null && oldBg !== newBitmap && oldBg !== newBlurred) {
+                    oldBg.recycle()
+                }
+                if (oldBlur != null && oldBlur !== oldBg && oldBlur !== newBitmap && oldBlur !== newBlurred) {
+                    oldBlur.recycle()
+                }
             }
         } else {
-            backgroundBitmap?.recycle()
-            blurredBitmap?.recycle()
+            val oldBg = backgroundBitmap
+            val oldBlur = blurredBitmap
             backgroundBitmap = null
             blurredBitmap = null
+            if (oldBg != null || oldBlur != null) {
+                withFrameNanos {}
+                oldBg?.recycle()
+                if (oldBlur != null && oldBlur !== oldBg) {
+                    oldBlur.recycle()
+                }
+            }
         }
     }
 
@@ -243,10 +257,10 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
     val isEmojiSearchActive by viewModel.isEmojiSearchActive.collectAsState()
     val isCredentialsSearchActive by viewModel.isCredentialsSearchActive.collectAsState()
     val editingClipboardItem by viewModel.editingClipboardItem.collectAsState()
-    val isClipboardEditActive = editingClipboardItem != null
+    val isClipboardEditActive = currentView == "clipboard" && editingClipboardItem != null
     val isFullPanel = currentView == "emoji" || currentView == "credentials" || currentView == "languages" || currentView == "clipboard" || currentView == "functions"
-    val isInlineSearchOverlay = isFullPanel && (isEmojiSearchActive || isCredentialsSearchActive)
-    val isSearchActive = isEmojiSearchActive || isCredentialsSearchActive || isClipboardEditActive
+    val isInlineSearchOverlay = (currentView == "emoji" && isEmojiSearchActive) || (currentView == "credentials" && isCredentialsSearchActive)
+    val isSearchActive = isInlineSearchOverlay || isClipboardEditActive
     val inlineSearchOverlayHeightState = animateDpAsState(
         targetValue = if (isInlineSearchOverlay) 226.dp else 46.dp,
         animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
@@ -460,6 +474,7 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                     val maxW = if (maxDockedWidth != Dp.Unspecified) minOf(maxWidth, maxDockedWidth) else maxWidth
                     maxW.toPx()
                 }
+                val maxResizeLayoutEngine = remember { KeyboardLayoutEngine() }
                 val maxResizeContainerHeightDp = if (isResizeMode) {
                     val maxHeightFactor = KeyboardLayoutEngine.heightFactorFor(100, isLandscape)
                     val maxKbHeightPx = remember(
@@ -470,7 +485,7 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                         resizeShowNumberRow,
                         containerMaxWidthPx
                     ) {
-                        KeyboardLayoutEngine().also { engine ->
+                        maxResizeLayoutEngine.also { engine ->
                             engine.layoutType = resizeLayoutType
                             engine.keyScale = resizeKeySizePercent / 100f
                             engine.isSplitMode = isSplitMode

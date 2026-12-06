@@ -149,4 +149,15 @@ class ClipboardInlineEditTest {
         assertFalse(viewModel.isClipboardEditActive)
         assertEquals("", viewModel.clipboardEditText.value)
     }
+
+    @Test
+    fun isClipboardEditActive_isFalseWhenCurrentViewIsNotClipboard() {
+        val viewModel = KeyboardViewModel()
+        val item = ClipboardItem(text = "Prueba", timestamp = 6L)
+        viewModel.setCurrentView("keyboard")
+        viewModel.startClipboardEdit(item)
+
+        assertFalse(viewModel.isClipboardEditActive)
+        assertFalse(viewModel.isSearchModeActive())
+    }
 }

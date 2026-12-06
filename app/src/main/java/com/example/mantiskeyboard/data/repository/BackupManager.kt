@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import android.provider.OpenableColumns
 import com.example.mantiskeyboard.data.model.CredentialItem
@@ -52,6 +53,25 @@ object BackupManager {
     private const val PREFERENCES_ENTRY = "preferences.json"
     private const val USER_DICT_ENTRY = "user_dict.txt"
     private const val LEARNED_NGRAMS_ENTRY = "learned_ngrams.json"
+    private const val MAX_ENTRY_BYTES = 32L * 1024L * 1024L
+    private const val MAX_TOTAL_BYTES = 128L * 1024L * 1024L
+
+    private fun readBoundedEntryBytes(input: InputStream, remainingTotalBytes: Long): ByteArray {
+        val maxAllowed = minOf(MAX_ENTRY_BYTES, remainingTotalBytes)
+        val baos = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var entryTotal = 0L
+        while (true) {
+            val read = input.read(buffer)
+            if (read == -1) break
+            entryTotal += read
+            if (entryTotal > maxAllowed) {
+                throw IOException("El archivo de respaldo excede el tamaño máximo permitido")
+            }
+            baos.write(buffer, 0, read)
+        }
+        return baos.toByteArray()
+    }
 
     suspend fun exportBackup(context: Context, destinationUri: Uri): Result<BackupExportSummary> = withContext(Dispatchers.IO) {
         try {
@@ -80,7 +100,6 @@ object BackupManager {
 
                 // 2. Exportar Fuentes Personalizadas
                 try {
-                    val fontsDir = FontManager.getCustomFontsDir(context)
                     val fontFiles = FontManager.listCustomFonts(context)
                     fontFiles.forEach { fontFile ->
                         if (fontFile.exists() && fontFile.isFile) {
@@ -251,23 +270,28 @@ object BackupManager {
             var userDictRestored = false
             var ngramsRestored = false
 
+            var credentialsFailed = false
+            var themesFailed = false
+            var prefsFailed = false
+
             val inputStream = context.contentResolver.openInputStream(sourceUri)
                 ?: return@withContext Result.failure(IOException("No se pudo abrir el stream de lectura de la copia de seguridad"))
 
             // 1. Primera pasada para descomprimir archivos locales (fuentes, imágenes, diccionarios) y buffers de JSON
             val byteEntries = mutableMapOf<String, ByteArray>()
+            var totalUncompressedBytes = 0L
 
             ZipInputStream(BufferedInputStream(inputStream)).use { zipIn ->
                 var entry = zipIn.nextEntry
                 while (entry != null) {
                     val entryName = entry.name
                     if (!entry.isDirectory) {
-                        val baos = ByteArrayOutputStream()
-                        zipIn.copyTo(baos)
-                        val bytes = baos.toByteArray()
+                        val remaining = MAX_TOTAL_BYTES - totalUncompressedBytes
+                        val bytes = readBoundedEntryBytes(zipIn, remaining)
+                        totalUncompressedBytes += bytes.size
 
                         if (entryName.startsWith(FONTS_DIR_ENTRY)) {
-                            val fontName = entryName.substringAfterLast("/")
+                            val fontName = entryName.substringAfterLast("/").substringAfterLast("\\")
                             if (fontName.isNotBlank() && !fontName.startsWith(".")) {
                                 val fontsDir = FontManager.getCustomFontsDir(context)
                                 fontsDir.mkdirs()
@@ -278,7 +302,7 @@ object BackupManager {
                                 }
                             }
                         } else if (entryName.startsWith(THEME_IMAGES_DIR_ENTRY)) {
-                            val imageName = entryName.substringAfterLast("/")
+                            val imageName = entryName.substringAfterLast("/").substringAfterLast("\\")
                             if (imageName.isNotBlank() && !imageName.startsWith(".")) {
                                 val targetDir = context.filesDir
                                 val destFile = File(targetDir, imageName)
@@ -314,6 +338,7 @@ object BackupManager {
                     }
                 } catch (e: Exception) {
                     Log.e(TAG, "Error restaurando credenciales", e)
+                    credentialsFailed = true
                 }
             }
 
@@ -338,6 +363,7 @@ object BackupManager {
                     }
                 } catch (e: Exception) {
                     Log.e(TAG, "Error restaurando temas personalizados", e)
+                    themesFailed = true
                 }
             }
 
@@ -371,8 +397,8 @@ object BackupManager {
                                             element.isString -> editPrefs[stringPreferencesKey(keyName)] = element.content
                                             element.booleanOrNull != null -> editPrefs[booleanPreferencesKey(keyName)] = element.boolean
                                             element.intOrNull != null -> editPrefs[intPreferencesKey(keyName)] = element.int
+                                            element.longOrNull != null -> editPrefs[longPreferencesKey(keyName)] = element.long
                                             element.floatOrNull != null -> editPrefs[floatPreferencesKey(keyName)] = element.float
-                                            element.longOrNull != null -> editPrefs[intPreferencesKey(keyName)] = element.long.toInt()
                                         }
                                     }
                                     else -> {}
@@ -386,17 +412,29 @@ object BackupManager {
                                         element.isString -> transientEdit[stringPreferencesKey(keyName)] = element.content
                                         element.booleanOrNull != null -> transientEdit[booleanPreferencesKey(keyName)] = element.boolean
                                         element.intOrNull != null -> transientEdit[intPreferencesKey(keyName)] = element.int
+                                        element.longOrNull != null -> transientEdit[longPreferencesKey(keyName)] = element.long
                                         element.floatOrNull != null -> transientEdit[floatPreferencesKey(keyName)] = element.float
-                                        element.longOrNull != null -> transientEdit[intPreferencesKey(keyName)] = element.long.toInt()
                                     }
                                 }
                             }
                         }
                         preferencesRestored = true
+                    } else {
+                        prefsFailed = true
                     }
                 } catch (e: Exception) {
                     Log.e(TAG, "Error restaurando preferencias", e)
+                    prefsFailed = true
                 }
+            }
+
+            if (credentialsFailed || themesFailed || prefsFailed) {
+                val failedParts = buildList {
+                    if (credentialsFailed) add("credenciales")
+                    if (themesFailed) add("temas")
+                    if (prefsFailed) add("preferencias")
+                }.joinToString(", ")
+                return@withContext Result.failure(IOException("Error restaurando secciones del respaldo: $failedParts"))
             }
 
             // 5. Notificar recarga a componentes singleton en memoria

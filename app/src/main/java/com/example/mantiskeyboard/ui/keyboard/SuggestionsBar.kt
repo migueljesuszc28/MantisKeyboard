@@ -3,6 +3,7 @@ package com.example.mantiskeyboard.ui.keyboard
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import androidx.compose.animation.*
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -12,12 +13,15 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Assignment
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -25,10 +29,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import com.example.mantiskeyboard.ui.keyboard.components.LocalKeyboardLocale
 import androidx.compose.ui.text.font.FontWeight
@@ -57,6 +64,7 @@ import com.example.mantiskeyboard.ui.keyboard.components.keyboardGlassBehindColo
 import com.example.mantiskeyboard.ui.keyboard.components.keyboardGlassButtonFallbackColor
 import com.example.mantiskeyboard.ui.keyboard.components.rememberKeyBorderStroke
 import com.example.mantiskeyboard.ui.keyboard.components.rememberMorphingShape
+import com.example.mantiskeyboard.ui.keyboard.panels.rememberClipboardThumbnailBitmap
 import com.example.mantiskeyboard.ui.settings.PermissionActivity
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -305,13 +313,30 @@ fun SuggestionsBarSection(viewModel: KeyboardViewModel, theme: KeyboardTheme) {
 
                                             val itemToUse = targetClipItem ?: ClipboardItem(text = clipDisplayText)
                                             val displayContent = clipDisplayText.replace('\n', ' ').replace('\r', ' ')
-                                            ClipboardSuggestionChip(
-                                                clipText = displayContent,
-                                                isImage = itemToUse.isImage,
-                                                theme = theme
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                                viewModel.onClipboardItemClick(itemToUse)
+                                                ClipboardSuggestionChip(
+                                                    clipText = displayContent,
+                                                    theme = theme,
+                                                    modifier = Modifier.weight(2f),
+                                                    isImage = itemToUse.isImage,
+                                                    imageUri = itemToUse.imageUri
+                                                ) {
+                                                    FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                                    viewModel.onClipboardItemClick(itemToUse)
+                                                }
+
+                                                DismissClipboardCapsule(
+                                                    theme = theme,
+                                                    contentDescription = context.getKeyboardString(R.string.dismiss_clipboard_suggestion, currentLocale),
+                                                    modifier = Modifier.weight(1f)
+                                                ) {
+                                                    FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                                    viewModel.dismissClipboardSuggestion(itemToUse)
+                                                }
                                             }
                                         }
                                         SuggestionsCenterMode.CANDIDATES -> {
@@ -412,7 +437,7 @@ fun SuggestionsBarSection(viewModel: KeyboardViewModel, theme: KeyboardTheme) {
                         }
 
                         // Botón Derecho: Dictado por voz
-                        val voicePulseScale = if (isListening) {
+                        val voicePulseScaleState: State<Float>? = if (isListening) {
                             val pulseTransition = rememberInfiniteTransition(label = "voice_mic_pulse")
                             pulseTransition.animateFloat(
                                 initialValue = 1.0f,
@@ -422,9 +447,9 @@ fun SuggestionsBarSection(viewModel: KeyboardViewModel, theme: KeyboardTheme) {
                                     repeatMode = RepeatMode.Reverse
                                 ),
                                 label = "voice_mic_pulse_scale"
-                            ).value
+                            )
                         } else {
-                            1.0f
+                            null
                         }
                         val voiceIconTint by animateColorAsState(
                             targetValue = if (isListening) Color(0xFFFF3B30) else sideIconTint,
@@ -463,8 +488,9 @@ fun SuggestionsBarSection(viewModel: KeyboardViewModel, theme: KeyboardTheme) {
                             modifier = Modifier
                                 .size(38.dp)
                                 .graphicsLayer {
-                                    scaleX = voicePulseScale
-                                    scaleY = voicePulseScale
+                                    val s = voicePulseScaleState?.value ?: 1.0f
+                                    scaleX = s
+                                    scaleY = s
                                 },
                             config = glassConfig,
                             shape = CircleShape,
@@ -550,8 +576,8 @@ fun GboardCapsule(
 ) {
     val hasText = !text.isNullOrEmpty()
     var lastText by remember { mutableStateOf(text.orEmpty()) }
-    if (hasText) {
-        lastText = text!!
+    if (!text.isNullOrEmpty() && lastText != text) {
+        lastText = text
     }
 
     val interactionSource = remember { MutableInteractionSource() }
@@ -686,14 +712,29 @@ fun ShortcutIconCapsule(
 
 /**
  * Cápsula para sugerencia del portapapeles cuando el usuario no está escribiendo una palabra.
+ * Abarca los dos primeros espacios junto a [DismissClipboardCapsule] en el espacio derecho.
  */
 @Composable
 fun ClipboardSuggestionChip(
     clipText: String,
-    isImage: Boolean = false,
     theme: KeyboardTheme,
+    modifier: Modifier = Modifier,
+    isImage: Boolean = false,
+    imageUri: String? = null,
     onClick: () -> Unit
 ) {
+    val context = LocalContext.current
+    val locale = LocalKeyboardLocale.current
+    val clipboardDescription = remember(locale, context) {
+        context.getKeyboardString(R.string.panel_title_clipboard, locale)
+    }
+
+    val interactionSource = remember { MutableInteractionSource() }
+    val shape = rememberMorphingShape(
+        interactionSource = interactionSource,
+        restCorner = 18.dp,
+        pressedCorner = 10.dp
+    )
     val borderStroke = rememberKeyBorderStroke(theme)
     val isM3Dynamic = theme.id == "m3_dynamic"
     val baseColor = if (isM3Dynamic) Color(theme.keyBackgroundSpecialColor) else Color(theme.keyBackgroundColor)
@@ -713,28 +754,73 @@ fun ClipboardSuggestionChip(
         baseColor.copy(alpha = (baseColor.alpha * theme.keysOpacity * 0.95f).coerceIn(0f, 1f))
     }
 
+    val thumbnailBitmap = if (isImage && !imageUri.isNullOrEmpty()) {
+        rememberClipboardThumbnailBitmap(
+            imageUriString = imageUri,
+            targetMaxDim = 96,
+            cacheKeyPrefix = "chip:",
+            bitmapConfig = Bitmap.Config.ARGB_8888,
+            minSampleSize = 1
+        )
+    } else {
+        null
+    }
+
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
+        modifier = modifier
             .height(34.dp)
             .bounceClick(
+                interactionSource = interactionSource,
                 onClick = onClick
             ),
         color = bgColor,
-        shape = CircleShape,
+        shape = shape,
         border = borderStroke
     ) {
         Row(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = if (isImage) 7.dp else 10.dp, end = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
-            Icon(
-                imageVector = if (isImage) Icons.Default.Image else Icons.AutoMirrored.Outlined.Assignment,
-                contentDescription = LocalContext.current.getKeyboardString(R.string.panel_title_clipboard, LocalKeyboardLocale.current),
-                tint = iconTintColor,
-                modifier = Modifier.size(16.dp)
-            )
+            if (isImage) {
+                Crossfade(
+                    targetState = thumbnailBitmap,
+                    animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+                    label = "clipboard_chip_thumbnail"
+                ) { loadedBitmap ->
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(RoundedCornerShape(6.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (loadedBitmap != null) {
+                            Image(
+                                bitmap = loadedBitmap.asImageBitmap(),
+                                contentDescription = clipboardDescription,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Image,
+                                contentDescription = clipboardDescription,
+                                tint = iconTintColor,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            } else {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.Assignment,
+                    contentDescription = clipboardDescription,
+                    tint = iconTintColor,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
             Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = clipText,
@@ -742,7 +828,59 @@ fun ClipboardSuggestionChip(
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+        }
+    }
+}
+
+/**
+ * Cápsula derecha para omitir/descartar la sugerencia actual del portapapeles o captura sin borrarla del historial.
+ */
+@Composable
+fun DismissClipboardCapsule(
+    theme: KeyboardTheme,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val shape = rememberMorphingShape(
+        interactionSource = interactionSource,
+        restCorner = 18.dp,
+        pressedCorner = 10.dp
+    )
+
+    val baseColor = Color(theme.keyBackgroundColor)
+    val bgColor = if (baseColor.alpha == 0f || baseColor == Color.Transparent) {
+        Color.Transparent
+    } else {
+        baseColor.copy(alpha = (baseColor.alpha * theme.keysOpacity * 0.85f).coerceIn(0f, 1f))
+    }
+    val iconColor = Color(theme.keyboardIconTint)
+    val borderStroke = rememberKeyBorderStroke(theme)
+
+    Surface(
+        modifier = modifier
+            .height(34.dp)
+            .bounceClick(
+                interactionSource = interactionSource,
+                onClick = onClick
+            ),
+        color = bgColor,
+        shape = shape,
+        border = borderStroke
+    ) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = contentDescription,
+                tint = iconColor,
+                modifier = Modifier.size(18.dp)
             )
         }
     }

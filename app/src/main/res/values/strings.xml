@@ -410,4 +410,36 @@
     <string name="credentials_locked_subtitle">Requiere autenticación para ver credenciales</string>
     <string name="toast_image_copied_use_paste">Imagen copiada al portapapeles. Usa Pegar.</string>
     <string name="toast_image_insert_failed">No se pudo insertar la imagen en esta aplicación</string>
+    <string name="dismiss_clipboard_suggestion">Omitir sugerencia</string>
+    <string name="clip_copied_image">Imagen copiada</string>
+    <string name="clip_screenshot">Captura de pantalla</string>
+
+    <!-- Protección en segundo plano y Batería -->
+    <string name="step_battery_title">Evitar cierre en segundo plano</string>
+    <string name="step_battery_done">Sin restricciones de batería</string>
+    <string name="step_battery_pending">Recomendado en OPPO, Honor, Xiaomi y más</string>
+    <string name="section_system_stability">Estabilidad y Batería</string>
+    <string name="setting_battery_protection_title">Protección en segundo plano</string>
+    <string name="setting_battery_protection_unrestricted">Sin restricciones de batería • Toca para ver guía del fabricante</string>
+    <string name="setting_battery_protection_restricted">Optimización activa • Evita que el sistema cierre o desactive el teclado</string>
+    <string name="battery_protection_dialog_title">Protección en segundo plano</string>
+    <string name="battery_protection_dialog_desc">Algunos fabricantes cierran los teclados de terceros para ahorrar batería, haciendo que vuelvan al teclado del sistema. Desactiva las restricciones de batería y permite la actividad en segundo plano.</string>
+    <string name="battery_status_unrestricted">Sin restricciones de batería</string>
+    <string name="battery_status_restricted">Optimización de batería activa</string>
+    <string name="battery_protection_btn_disable_opt">Permitir sin restricciones</string>
+    <string name="battery_protection_btn_already_unrestricted">Batería sin restricciones (Activo)</string>
+    <string name="battery_protection_btn_oem_settings">Abrir inicio automático / batería</string>
+    <string name="battery_protection_btn_app_info">Abrir información de la app</string>
+    <string name="battery_guide_title_oppo">Guía para OPPO / Realme / OnePlus (ColorOS)</string>
+    <string name="battery_guide_steps_oppo">1. Abre Información de la app → Uso de batería.\n2. Activa \"Permitir actividad en segundo plano\" y \"Permitir inicio automático\".\n3. Si el teclado sigue cerrándose, abre Apps recientes y bloquea Mantis Keyboard con el icono de candado.</string>
+    <string name="battery_guide_title_honor">Guía para Honor / Huawei (MagicOS)</string>
+    <string name="battery_guide_steps_honor">1. Abre Ajustes → Batería → Inicio de aplicaciones.\n2. Busca Mantis Keyboard y desactiva \"Gestionar automáticamente\".\n3. Activa las 3 opciones: Inicio automático, Inicio secundario y Ejecutar en segundo plano.</string>
+    <string name="battery_guide_title_xiaomi">Guía para Xiaomi / Redmi / POCO (HyperOS / MIUI)</string>
+    <string name="battery_guide_steps_xiaomi">1. Abre Información de la app → Activa \"Inicio automático en segundo plano\".\n2. Entra en \"Ahorro de batería\" y selecciona \"Sin restricciones\".</string>
+    <string name="battery_guide_title_samsung">Guía para Samsung (One UI)</string>
+    <string name="battery_guide_steps_samsung">1. Abre Información de la app → Batería → selecciona \"Sin restricciones\".\n2. En Cuidado del dispositivo → Batería → Límites de uso en segundo plano, añade Mantis Keyboard a \"Aplicaciones nunca en suspensión\".</string>
+    <string name="battery_guide_title_vivo">Guía para Vivo / iQOO (FuntouchOS)</string>
+    <string name="battery_guide_steps_vivo">1. Abre Información de la app → Batería → selecciona \"Sin restricciones\" o \"Permitir consumo elevado en segundo plano\".\n2. Permite el Inicio automático en el administrador del sistema.</string>
+    <string name="battery_guide_title_generic">Guía de Android</string>
+    <string name="battery_guide_steps_generic">1. Toca \"Permitir sin restricciones\" arriba.\n2. Si tu dispositivo tiene un gestor de energía adicional, abre Información de la app → Batería y selecciona \"Sin restricciones\".</string>
 </resources>

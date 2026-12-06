@@ -410,4 +410,36 @@
     <string name="credentials_locked_subtitle">Authentication required to view credentials</string>
     <string name="toast_image_copied_use_paste">Image copied to clipboard. Use Paste.</string>
     <string name="toast_image_insert_failed">Could not insert image into this app</string>
+    <string name="dismiss_clipboard_suggestion">Dismiss suggestion</string>
+    <string name="clip_copied_image">Copied image</string>
+    <string name="clip_screenshot">Screenshot</string>
+
+    <!-- Background Protection & Battery -->
+    <string name="step_battery_title">Prevent background shutdown</string>
+    <string name="step_battery_done">Unrestricted battery active</string>
+    <string name="step_battery_pending">Recommended on OPPO, Honor, Xiaomi &amp; more</string>
+    <string name="section_system_stability">Stability &amp; Battery</string>
+    <string name="setting_battery_protection_title">Background protection</string>
+    <string name="setting_battery_protection_unrestricted">Unrestricted battery • Tap to view OEM guide</string>
+    <string name="setting_battery_protection_restricted">Battery optimization active • Prevent the system from disabling the keyboard</string>
+    <string name="battery_protection_dialog_title">Background protection</string>
+    <string name="battery_protection_dialog_desc">Some manufacturers aggressively kill third-party keyboards to save battery, reverting to the stock keyboard. Disable battery restrictions and allow background activity.</string>
+    <string name="battery_status_unrestricted">Unrestricted battery</string>
+    <string name="battery_status_restricted">Battery optimization active</string>
+    <string name="battery_protection_btn_disable_opt">Allow unrestricted battery</string>
+    <string name="battery_protection_btn_already_unrestricted">Unrestricted battery (Active)</string>
+    <string name="battery_protection_btn_oem_settings">Open auto-launch / battery settings</string>
+    <string name="battery_protection_btn_app_info">Open App Info</string>
+    <string name="battery_guide_title_oppo">OPPO / Realme / OnePlus (ColorOS) Guide</string>
+    <string name="battery_guide_steps_oppo">1. Open App Info → Battery usage.\n2. Enable \"Allow background activity\" and \"Allow auto-launch\".\n3. If the keyboard still gets killed, open Recent Apps and lock Mantis Keyboard using the lock icon.</string>
+    <string name="battery_guide_title_honor">Honor / Huawei (MagicOS) Guide</string>
+    <string name="battery_guide_steps_honor">1. Open Settings → Battery → App launch.\n2. Find Mantis Keyboard and turn off \"Manage automatically\".\n3. Enable all 3 toggles: Auto-launch, Secondary launch, and Run in background.</string>
+    <string name="battery_guide_title_xiaomi">Xiaomi / Redmi / POCO (HyperOS / MIUI) Guide</string>
+    <string name="battery_guide_steps_xiaomi">1. Open App Info → Enable \"Background autostart\".\n2. Open \"Battery saver\" and select \"No restrictions\".</string>
+    <string name="battery_guide_title_samsung">Samsung (One UI) Guide</string>
+    <string name="battery_guide_steps_samsung">1. Open App Info → Battery → select \"Unrestricted\".\n2. In Device Care → Battery → Background usage limits, add Mantis Keyboard to \"Never auto sleeping apps\".</string>
+    <string name="battery_guide_title_vivo">Vivo / iQOO (FuntouchOS) Guide</string>
+    <string name="battery_guide_steps_vivo">1. Open App Info → Battery → select \"Unrestricted\" or \"Allow high background power consumption\".\n2. Allow Auto-start in the system manager.</string>
+    <string name="battery_guide_title_generic">Android Guide</string>
+    <string name="battery_guide_steps_generic">1. Tap \"Allow unrestricted battery\" above.\n2. If your device includes an extra power manager, open App Info → Battery and select \"Unrestricted\".</string>
 </resources>

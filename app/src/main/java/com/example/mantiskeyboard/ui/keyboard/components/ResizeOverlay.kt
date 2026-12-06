@@ -128,12 +128,14 @@ fun ResizeOverlay(
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val heightFactor = KeyboardLayoutEngine.heightFactorFor(tempHeight, isLandscape)
 
+    val layoutEngine = remember { KeyboardLayoutEngine() }
+
     BoxWithConstraints(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.BottomCenter
     ) {
         val keyboardHeightPx = remember(layoutType, keySizePercent, isSplitMode, heightFactor, showNumberRow, constraints.maxWidth) {
-            KeyboardLayoutEngine().also { engine ->
+            layoutEngine.also { engine ->
                 engine.layoutType = layoutType
                 engine.keyScale = keySizePercent / 100f
                 engine.isSplitMode = isSplitMode

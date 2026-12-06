@@ -272,7 +272,6 @@ class KeyPreviewManager(private val context: Context) {
                         val scale = 0.88f + 0.12f * progress
                         v.scaleX = scale
                         v.scaleY = scale
-                        v.invalidate()
                     }
                     addListener(object : AnimatorListenerAdapter() {
                         override fun onAnimationEnd(animation: Animator) {
@@ -306,7 +305,6 @@ class KeyPreviewManager(private val context: Context) {
                         val scale = 0.88f + 0.12f * progress
                         v.scaleX = scale
                         v.scaleY = scale
-                        v.invalidate()
                     }
                     addListener(object : AnimatorListenerAdapter() {
                         override fun onAnimationEnd(animation: Animator) {
@@ -342,7 +340,6 @@ class KeyPreviewManager(private val context: Context) {
                             val scale = 0.88f + 0.12f * progress
                             v.scaleX = scale
                             v.scaleY = scale
-                            v.invalidate()
                         }
                         addListener(object : AnimatorListenerAdapter() {
                             override fun onAnimationEnd(animation: Animator) {

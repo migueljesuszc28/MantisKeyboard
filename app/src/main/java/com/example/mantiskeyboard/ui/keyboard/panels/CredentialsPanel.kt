@@ -305,6 +305,54 @@ fun CredentialsPanel(
                         }
                         CredentialsPanelState.LIST -> {
                             val bottomPadding = if (effectiveInlineSearch) 8.dp else (70 + bottomOffset + navBarBottomDp).dp
+                            val btnShape = remember { RoundedCornerShape(12.dp) }
+                            val baseKeyBg = Color(theme.keyBackgroundColor)
+                            val cardBgColor = remember(baseKeyBg, theme.keysOpacity) {
+                                if (baseKeyBg.alpha == 0f || baseKeyBg == Color.Transparent) {
+                                    Color.Transparent
+                                } else {
+                                    baseKeyBg.copy(alpha = (baseKeyBg.alpha * theme.keysOpacity).coerceIn(0f, 1f))
+                                }
+                            }
+                            val buttonBgColor = remember(isGlassTheme, isDark, theme.keysOpacity, theme.backgroundColor, theme.keyTextColor) {
+                                if (isGlassTheme) {
+                                    if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
+                                } else if (theme.keysOpacity >= 0.95f) {
+                                    Color(theme.backgroundColor)
+                                } else {
+                                    Color(theme.keyTextColor).copy(alpha = 0.12f)
+                                }
+                            }
+                            val btnTint = remember(isGlassTheme, isDark, theme.keysOpacity, theme.backgroundColor, theme.keyTextColor) {
+                                when {
+                                    isGlassTheme -> if (isDark) Color(0xFF3A3A3C) else Color(0xFFE5E5EA)
+                                    theme.keysOpacity >= 0.95f -> Color(theme.backgroundColor)
+                                    else -> Color(theme.keyTextColor)
+                                }
+                            }
+                            val btnOpacity = remember(isGlassTheme, isDark, theme.keysOpacity, glassConfig.surfaceOpacity) {
+                                when {
+                                    isGlassTheme -> if (isDark) 0.35f else 0.45f
+                                    theme.keysOpacity >= 0.95f -> glassConfig.surfaceOpacity
+                                    else -> (glassConfig.surfaceOpacity * 0.30f).coerceIn(0.12f, 0.45f)
+                                }
+                            }
+                            val btnGlassConfig = remember(glassConfig, btnTint, btnOpacity) {
+                                glassConfig.copy(
+                                    surfaceTintColor = btnTint,
+                                    surfaceOpacity = btnOpacity
+                                )
+                            }
+                            val behindColor = remember(cardBgColor, theme) {
+                                if (cardBgColor.alpha > 0.2f) cardBgColor else keyboardGlassBehindColor(theme)
+                            }
+                            val resolvedBtnContentColor = rememberAdaptiveGlassContentColor(
+                                preferredContentColor = Color(theme.keyTextColor),
+                                tintColor = btnTint,
+                                config = btnGlassConfig,
+                                behindColor = behindColor
+                            )
+                            val borderStroke = rememberKeyBorderStroke(theme)
 
                             LazyColumn(
                                 state = listState,
@@ -321,13 +369,20 @@ fun CredentialsPanel(
                                     CredentialKeyboardCard(
                                         item = item,
                                         theme = theme,
-                                        backdrop = parentBackdrop,
                                         modifier = Modifier.animateItem(
                                             placementSpec = spring(
                                                 dampingRatio = 0.80f,
                                                 stiffness = 500f
                                             )
                                         ),
+                                        backdrop = parentBackdrop,
+                                        cardBgColor = cardBgColor,
+                                        buttonBgColor = buttonBgColor,
+                                        btnShape = btnShape,
+                                        btnGlassConfig = btnGlassConfig,
+                                        resolvedBtnContentColor = resolvedBtnContentColor,
+                                        borderStroke = borderStroke,
+                                        hasPrecomputedStyle = true,
                                         onInsert = onInsertText
                                     )
                                 }
@@ -407,61 +462,102 @@ fun CredentialKeyboardCard(
     theme: KeyboardTheme,
     modifier: Modifier = Modifier,
     backdrop: Backdrop = LocalAppBackdrop.current,
+    cardBgColor: Color = Color.Unspecified,
+    buttonBgColor: Color = Color.Unspecified,
+    btnShape: RoundedCornerShape? = null,
+    btnGlassConfig: com.example.mantiskeyboard.ui.component.GlassEffectConfig? = null,
+    resolvedBtnContentColor: Color = Color.Unspecified,
+    borderStroke: androidx.compose.foundation.BorderStroke? = null,
+    hasPrecomputedStyle: Boolean = false,
     onInsert: (String) -> Unit
 ) {
     val context = LocalContext.current
-
-    val btnShape = remember { RoundedCornerShape(12.dp) }
-    val baseGlassConfig = LocalGlassEffectConfig.current
     val isGlassTheme = theme.id == "glass"
-    val isDark = Color(theme.keyTextColor).luminance() > 0.5f
 
-    val baseKeyBg = Color(theme.keyBackgroundColor)
-    val cardBgColor = if (baseKeyBg.alpha == 0f || baseKeyBg == Color.Transparent) {
-        Color.Transparent
-    } else {
-        baseKeyBg.copy(alpha = (baseKeyBg.alpha * theme.keysOpacity).coerceIn(0f, 1f))
-    }
-    val buttonBgColor = if (isGlassTheme) {
-        if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
-    } else if (theme.keysOpacity >= 0.95f) {
-        Color(theme.backgroundColor)
-    } else {
-        Color(theme.keyTextColor).copy(alpha = 0.12f)
-    }
+    val effectiveBtnShape: RoundedCornerShape
+    val effectiveCardBgColor: Color
+    val effectiveButtonBgColor: Color
+    val effectiveBtnGlassConfig: com.example.mantiskeyboard.ui.component.GlassEffectConfig
+    val effectiveBtnContentColor: Color
+    val effectiveBorderStroke: androidx.compose.foundation.BorderStroke?
 
-    val btnTint = when {
-        isGlassTheme -> if (isDark) Color(0xFF3A3A3C) else Color(0xFFE5E5EA)
-        theme.keysOpacity >= 0.95f -> Color(theme.backgroundColor)
-        else -> Color(theme.keyTextColor)
-    }
-    val btnOpacity = when {
-        isGlassTheme -> if (isDark) 0.35f else 0.45f
-        theme.keysOpacity >= 0.95f -> baseGlassConfig.surfaceOpacity
-        else -> (baseGlassConfig.surfaceOpacity * 0.30f).coerceIn(0.12f, 0.45f)
-    }
-    val btnGlassConfig = remember(baseGlassConfig, btnTint, btnOpacity) {
-        baseGlassConfig.copy(
-            surfaceTintColor = btnTint,
-            surfaceOpacity = btnOpacity
+    if (hasPrecomputedStyle && btnShape != null && btnGlassConfig != null) {
+        effectiveBtnShape = btnShape
+        effectiveCardBgColor = cardBgColor
+        effectiveButtonBgColor = buttonBgColor
+        effectiveBtnGlassConfig = btnGlassConfig
+        effectiveBtnContentColor = resolvedBtnContentColor
+        effectiveBorderStroke = borderStroke
+    } else {
+        effectiveBtnShape = remember { RoundedCornerShape(12.dp) }
+        val baseGlassConfig = LocalGlassEffectConfig.current
+        val isDark = Color(theme.keyTextColor).luminance() > 0.5f
+
+        val baseKeyBg = Color(theme.keyBackgroundColor)
+        effectiveCardBgColor = if (baseKeyBg.alpha == 0f || baseKeyBg == Color.Transparent) {
+            Color.Transparent
+        } else {
+            baseKeyBg.copy(alpha = (baseKeyBg.alpha * theme.keysOpacity).coerceIn(0f, 1f))
+        }
+        effectiveButtonBgColor = if (isGlassTheme) {
+            if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
+        } else if (theme.keysOpacity >= 0.95f) {
+            Color(theme.backgroundColor)
+        } else {
+            Color(theme.keyTextColor).copy(alpha = 0.12f)
+        }
+
+        val btnTint = when {
+            isGlassTheme -> if (isDark) Color(0xFF3A3A3C) else Color(0xFFE5E5EA)
+            theme.keysOpacity >= 0.95f -> Color(theme.backgroundColor)
+            else -> Color(theme.keyTextColor)
+        }
+        val btnOpacity = when {
+            isGlassTheme -> if (isDark) 0.35f else 0.45f
+            theme.keysOpacity >= 0.95f -> baseGlassConfig.surfaceOpacity
+            else -> (baseGlassConfig.surfaceOpacity * 0.30f).coerceIn(0.12f, 0.45f)
+        }
+        effectiveBtnGlassConfig = remember(baseGlassConfig, btnTint, btnOpacity) {
+            baseGlassConfig.copy(
+                surfaceTintColor = btnTint,
+                surfaceOpacity = btnOpacity
+            )
+        }
+        val behindColor = if (effectiveCardBgColor.alpha > 0.2f) effectiveCardBgColor else keyboardGlassBehindColor(theme)
+        effectiveBtnContentColor = rememberAdaptiveGlassContentColor(
+            preferredContentColor = Color(theme.keyTextColor),
+            tintColor = btnTint,
+            config = effectiveBtnGlassConfig,
+            behindColor = behindColor
         )
+        effectiveBorderStroke = rememberKeyBorderStroke(theme)
     }
-    val behindColor = if (cardBgColor.alpha > 0.2f) cardBgColor else keyboardGlassBehindColor(theme)
-    val resolvedBtnContentColor = rememberAdaptiveGlassContentColor(
-        preferredContentColor = Color(theme.keyTextColor),
-        tintColor = btnTint,
-        config = btnGlassConfig,
-        behindColor = behindColor
-    )
-    val borderStroke = rememberKeyBorderStroke(theme)
 
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        color = cardBgColor,
-        shape = RoundedCornerShape(16.dp),
-        border = borderStroke,
-        tonalElevation = if (isGlassTheme) 0.dp else 2.dp
-    ) {
+    val cardShape = remember { RoundedCornerShape(16.dp) }
+    val cardBgBackdrop = rememberLayerBackdrop()
+    val buttonBackdrop = if (effectiveBtnGlassConfig.globalEnabled) {
+        rememberCombinedBackdrop(backdrop, cardBgBackdrop)
+    } else {
+        backdrop
+    }
+
+    Box(modifier = modifier.fillMaxWidth()) {
+        Surface(
+            modifier = Modifier
+                .matchParentSize()
+                .then(
+                    if (effectiveBtnGlassConfig.globalEnabled) {
+                        Modifier.layerBackdrop(cardBgBackdrop)
+                    } else {
+                        Modifier
+                    }
+                ),
+            color = effectiveCardBgColor,
+            shape = cardShape,
+            border = effectiveBorderStroke,
+            tonalElevation = if (isGlassTheme) 0.dp else 2.dp
+        ) {}
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -484,18 +580,18 @@ fun CredentialKeyboardCard(
                         FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
                         onInsert(item.username)
                     },
-                    backdrop = backdrop,
-                    config = btnGlassConfig,
-                    shape = btnShape,
+                    backdrop = buttonBackdrop,
+                    config = effectiveBtnGlassConfig,
+                    shape = effectiveBtnShape,
                     highlightAlpha = 0.28f,
                     pressScaleDp = 1.5.dp,
-                    fallbackColor = buttonBgColor,
+                    fallbackColor = effectiveButtonBgColor,
                     modifier = Modifier
                         .weight(1f)
                         .height(34.dp)
                         .then(
-                            if (!btnGlassConfig.globalEnabled) {
-                                Modifier.border(1.dp, Color(theme.keyTextColor).copy(alpha = 0.14f), btnShape)
+                            if (!effectiveBtnGlassConfig.globalEnabled) {
+                                Modifier.border(1.dp, Color(theme.keyTextColor).copy(alpha = 0.14f), effectiveBtnShape)
                             } else {
                                 Modifier
                             }
@@ -511,13 +607,13 @@ fun CredentialKeyboardCard(
                         Icon(
                             Icons.Default.Person,
                             contentDescription = null,
-                            tint = resolvedBtnContentColor,
+                            tint = effectiveBtnContentColor,
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
                             text = item.username,
-                            color = resolvedBtnContentColor,
+                            color = effectiveBtnContentColor,
                             fontSize = 12.sp,
                             maxLines = 1
                         )
@@ -530,18 +626,18 @@ fun CredentialKeyboardCard(
                         FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
                         onInsert(item.password)
                     },
-                    backdrop = backdrop,
-                    config = btnGlassConfig,
-                    shape = btnShape,
+                    backdrop = buttonBackdrop,
+                    config = effectiveBtnGlassConfig,
+                    shape = effectiveBtnShape,
                     highlightAlpha = 0.28f,
                     pressScaleDp = 1.5.dp,
-                    fallbackColor = buttonBgColor,
+                    fallbackColor = effectiveButtonBgColor,
                     modifier = Modifier
                         .weight(1f)
                         .height(34.dp)
                         .then(
-                            if (!btnGlassConfig.globalEnabled) {
-                                Modifier.border(1.dp, Color(theme.keyTextColor).copy(alpha = 0.14f), btnShape)
+                            if (!effectiveBtnGlassConfig.globalEnabled) {
+                                Modifier.border(1.dp, Color(theme.keyTextColor).copy(alpha = 0.14f), effectiveBtnShape)
                             } else {
                                 Modifier
                             }
@@ -557,13 +653,13 @@ fun CredentialKeyboardCard(
                         Icon(
                             Icons.Default.Key,
                             contentDescription = null,
-                            tint = resolvedBtnContentColor,
+                            tint = effectiveBtnContentColor,
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
                             text = "••••••••",
-                            color = resolvedBtnContentColor,
+                            color = effectiveBtnContentColor,
                             fontSize = 12.sp,
                             maxLines = 1
                         )

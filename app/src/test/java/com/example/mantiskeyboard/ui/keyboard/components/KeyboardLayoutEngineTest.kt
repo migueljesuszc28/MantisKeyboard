@@ -171,16 +171,18 @@ class KeyboardLayoutEngineTest {
     }
 
     @Test
-    fun numericTotalHeight_matchesLegacyMeasureFormula() {
-        val engine = KeyboardLayoutEngine().apply {
-            keyScale = 0.8f
-            heightFactor = 0.9f
+    fun numericTotalHeight_matchesHexTotalHeight() {
+        for (split in listOf(false, true)) {
+            val engine = KeyboardLayoutEngine().apply {
+                keyScale = 0.8f
+                heightFactor = 0.9f
+                isSplitMode = split
+            }
+            val expectedHexHeight = engine.getHexTotalHeight(width)
+            assertEquals(expectedHexHeight, engine.getNumericTotalHeight(width), epsilon)
+            assertEquals(expectedHexHeight, engine.getTotalHeight(width, LayoutMode.PURE_NUMERIC), epsilon)
+            assertEquals(engine.getTotalHeight(width, LayoutMode.ALPHA), engine.getTotalHeight(width, LayoutMode.PURE_NUMERIC), epsilon)
         }
-        val r = engine.getNumericR(width)
-        val dry = r * engine.keyScale * engine.heightFactor
-        val legacy = r * 0.05f * engine.heightFactor + 2 * dry + 3f * r * 1.5f * engine.heightFactor + r * 0.15f * engine.heightFactor
-        assertEquals(legacy, engine.getNumericTotalHeight(width), epsilon)
-        assertEquals(legacy, engine.getTotalHeight(width, LayoutMode.PURE_NUMERIC), epsilon)
     }
 
     @Test
@@ -506,6 +508,169 @@ class KeyboardLayoutEngineTest {
 
                 assertEquals(rows[2].first().cx, rows[0].first().cx, epsilon)
                 assertEquals(rows[2].last().cx, rows[0].last().cx, epsilon)
+            }
+        }
+    }
+
+    @Test
+    fun keyContains_qwertyUsesFullUnscaledHitbox() {
+        val engine = qwertyEngine(keyScale = 0.6f)
+        val keys = engine.buildLayout(width, LayoutMode.ALPHA, "basic", 0, shifted = false, capsLock = false)
+        val keyG = keys.first { it.value == "g" }
+
+        // Inside the visual key bounds
+        assertTrue(keyG.contains(keyG.cx, keyG.cy))
+        // Inside the unscaled margin (between rx and rx / keyScale)
+        val marginX = keyG.cx + keyG.rx + ((keyG.rx / keyG.keyScale) - keyG.rx) * 0.5f
+        assertTrue("Hit inside full unscaled QWERTY hitbox should succeed", keyG.contains(marginX, keyG.cy))
+
+        // Outside the full unscaled hitbox
+        val outsideX = keyG.cx + (keyG.rx / keyG.keyScale) + 2f
+        val outsideY = keyG.cy + (keyG.ry / keyG.keyScale) + 2f
+        assertTrue("Hit outside full unscaled hitbox should fail", !keyG.contains(outsideX, keyG.cy))
+        assertTrue("Hit outside vertical hitbox should fail", !keyG.contains(keyG.cx, outsideY))
+    }
+
+    @Test
+    fun keyContains_hexagonalAndHalfKeysRespectGeometry() {
+        val engine = KeyboardLayoutEngine().apply {
+            layoutType = "default"
+            keyScale = 0.9f
+        }
+        val keys = engine.buildLayout(width, LayoutMode.ALPHA, "basic", 0, shifted = false, capsLock = false)
+        val regularKey = keys.first { it.value == "g" }
+        assertTrue(regularKey.contains(regularKey.cx, regularKey.cy))
+        assertTrue(!regularKey.contains(regularKey.cx + regularKey.rx * 2f, regularKey.cy))
+
+        val halfLeftKey = keys.firstOrNull { it.isHalfLeft }
+        if (halfLeftKey != null) {
+            assertTrue(halfLeftKey.contains(halfLeftKey.cx, halfLeftKey.cy))
+            assertTrue(!halfLeftKey.contains(halfLeftKey.cx - halfLeftKey.rx * 2f, halfLeftKey.cy))
+        }
+    }
+
+    @Test
+    fun pureNumericLayout_containsDigitsAndOperatorsWithinBounds() {
+        for (layout in listOf("qwerty", "hexagonal")) {
+            val engine = KeyboardLayoutEngine().apply {
+                layoutType = layout
+            }
+            val totalHeight = engine.getTotalHeight(width, LayoutMode.PURE_NUMERIC)
+            val keys = engine.buildLayout(width, LayoutMode.PURE_NUMERIC, "basic", 0, shifted = false, capsLock = false)
+            val values = keys.map { it.value }.toSet()
+
+            for (digit in listOf("0", "1", "2", "3", "4", "5", "6", "7", "8", "9")) {
+                assertTrue("PURE_NUMERIC ($layout) missing digit $digit", digit in values)
+            }
+            val requiredOps = if (layout == "qwerty") {
+                listOf("+", "-", "*", "/", ".", "ENTER", "DELETE", "ABC")
+            } else {
+                listOf("(", ")", "+", "-", "*", "/", "%", "=", "#", ":", ",", ".", " ", "ENTER", "DELETE", "ABC")
+            }
+            for (op in requiredOps) {
+                assertTrue("PURE_NUMERIC ($layout) missing key $op", op in values)
+            }
+            assertTrue(keys.minOf { it.cy - it.ry } >= -epsilon)
+            assertTrue(keys.maxOf { it.cy + it.ry } <= totalHeight + epsilon)
+        }
+    }
+
+    @Test
+    fun hexPureNumericLayout_follows6767StructureWithLongPressAndSplitBounds() {
+        val s32 = 0.8660254f
+        for (split in listOf(false, true)) {
+            val engine = KeyboardLayoutEngine().apply {
+                layoutType = "hexagonal"
+                isSplitMode = split
+                longPressAlternatives = LayoutRegistry.longPressAlternatives
+            }
+            val totalHeight = engine.getTotalHeight(width, LayoutMode.PURE_NUMERIC)
+            assertEquals("Hex PURE_NUMERIC height must match ALPHA height (split=$split)", engine.getTotalHeight(width, LayoutMode.ALPHA), totalHeight, epsilon)
+            val keys = engine.buildLayout(width, LayoutMode.PURE_NUMERIC, "basic", 0, shifted = false, capsLock = false)
+            val rows = keys.groupBy { kotlin.math.round(it.cy * 10f) / 10f }
+                .entries
+                .sortedBy { it.key }
+                .map { entry -> entry.value.sortedBy { it.cx } }
+
+            assertEquals("Expected 4 rows in hex PURE_NUMERIC (split=$split)", 4, rows.size)
+            assertEquals("Row 0 must have 6 keys (split=$split)", 6, rows[0].size)
+            assertEquals("Row 1 must have 7 keys (split=$split)", 7, rows[1].size)
+            assertEquals("Row 2 must have 6 keys (split=$split)", 6, rows[2].size)
+            assertEquals("Row 3 must have 7 hex keys (split=$split)", 7, rows[3].size)
+
+            assertEquals(listOf("(", ")", "1", "2", "%", "#"), rows[0].map { it.value })
+            assertEquals(listOf("+", "-", "3", "0", "4", "=", " "), rows[1].map { it.value })
+            assertEquals(listOf("*", "/", "5", "6", ":", "DELETE"), rows[2].map { it.value })
+            assertEquals(listOf("ABC", ",", "7", "8", "9", ".", "ENTER"), rows[3].map { it.value })
+
+            val spaceKey = rows[1].last()
+            assertEquals("Row 1 last key must be SPACE (split=$split)", KeyboardLayoutEngine.KeyType.SPACE, spaceKey.type)
+            assertEquals("SPACE display must be non-empty so iconSpace renders", " ", spaceKey.display)
+            assertEquals("Row 2 last key must be DELETE (split=$split)", KeyboardLayoutEngine.KeyType.DELETE, rows[2].last().type)
+
+            // Verify all CHAR keys have their longPressAlternatives populated from LayoutRegistry
+            for (key in keys.filter { it.type == KeyboardLayoutEngine.KeyType.CHAR }) {
+                val expectedAlts = LayoutRegistry.longPressAlternatives[key.value[0]] ?: emptyList()
+                assertTrue("Key '${key.value}' in hex PURE_NUMERIC should have long-press alternatives", expectedAlts.isNotEmpty())
+                assertEquals("Alternatives mismatch for '${key.value}'", expectedAlts, key.alternatives)
+            }
+
+            // Verify horizontal and vertical bounds without clipping or split overlap
+            for (key in keys) {
+                val halfVisualW = key.rx * s32
+                assertTrue("Left bound clipped for ${key.value} (split=$split)", key.cx - halfVisualW >= -epsilon)
+                assertTrue("Right bound clipped for ${key.value} (split=$split)", key.cx + halfVisualW <= width + epsilon)
+                assertTrue("Top bound clipped for ${key.value} (split=$split)", key.cy - key.ry >= -epsilon)
+                assertTrue("Bottom bound clipped for ${key.value} (split=$split)", key.cy + key.ry <= totalHeight + epsilon)
+            }
+
+            if (split) {
+                val leftHalfRightEdge = keys.filter { it.cx < width / 2f }.maxOf { it.cx + it.rx * s32 }
+                val rightHalfLeftEdge = keys.filter { it.cx >= width / 2f }.minOf { it.cx - it.rx * s32 }
+                assertTrue(
+                    "Split halves must remain separated (leftEdge=$leftHalfRightEdge, rightEdge=$rightHalfLeftEdge)",
+                    rightHalfLeftEdge > leftHalfRightEdge + 10f
+                )
+            }
+        }
+    }
+
+    @Test
+    fun hexAlphaLayout_keepsTwoHexEnterInEnglishAndSpanish() {
+        for (split in listOf(false, true)) {
+            val esEngine = KeyboardLayoutEngine().apply {
+                layoutType = "default"
+                language = "es"
+                isSplitMode = split
+            }
+            val enEngine = KeyboardLayoutEngine().apply {
+                layoutType = "default"
+                language = "en"
+                isSplitMode = split
+            }
+
+            val esKeys = esEngine.buildLayout(width, LayoutMode.ALPHA, "basic", 0, shifted = false, capsLock = false)
+            val enKeys = enEngine.buildLayout(width, LayoutMode.ALPHA, "basic", 0, shifted = false, capsLock = false)
+
+            val esEnter = esKeys.filter { it.type == KeyboardLayoutEngine.KeyType.ENTER }.sortedBy { it.cx }
+            val enEnter = enKeys.filter { it.type == KeyboardLayoutEngine.KeyType.ENTER }.sortedBy { it.cx }
+            val esSpace = esKeys.filter { it.type == KeyboardLayoutEngine.KeyType.SPACE }.sortedBy { it.cx }
+            val enSpace = enKeys.filter { it.type == KeyboardLayoutEngine.KeyType.SPACE }.sortedBy { it.cx }
+
+            assertEquals("Spanish hex ALPHA must have 2 ENTER hexes (split=$split)", 2, esEnter.size)
+            assertEquals("English hex ALPHA must have 2 ENTER hexes (split=$split)", 2, enEnter.size)
+            assertEquals("Spanish hex ALPHA must have 3 SPACE hexes (split=$split)", 3, esSpace.size)
+            assertEquals("English hex ALPHA must have 3 SPACE hexes (split=$split)", 3, enSpace.size)
+
+            for (i in esEnter.indices) {
+                assertEquals(esEnter[i].cx, enEnter[i].cx, epsilon)
+                assertEquals(esEnter[i].gapLeft, enEnter[i].gapLeft)
+                assertEquals(esEnter[i].gapRight, enEnter[i].gapRight)
+            }
+            for (i in esSpace.indices) {
+                assertEquals(esSpace[i].cx, enSpace[i].cx, epsilon)
+                assertEquals(esSpace[i].gapLeft, enSpace[i].gapLeft)
+                assertEquals(esSpace[i].gapRight, enSpace[i].gapRight)
             }
         }
     }

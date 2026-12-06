@@ -24,13 +24,13 @@ object FeedbackManager {
     private var vibrator: Vibrator? = null
     private var audioManager: AudioManager? = null
     
-    private var vibrationEnabled: Boolean = true
-    private var vibrationIntensity: Int = 30
-    private var soundEnabled: Boolean = true
-    private var soundVolume: Float = 0.5f
+    @Volatile private var vibrationEnabled: Boolean = true
+    @Volatile private var vibrationIntensity: Int = 30
+    @Volatile private var soundEnabled: Boolean = true
+    @Volatile private var soundVolume: Float = 0.5f
     private var isInitialized = false
     
-    private val managerScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private val managerScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     private var primitiveClickSupported = false
     private var primitiveTickSupported = false

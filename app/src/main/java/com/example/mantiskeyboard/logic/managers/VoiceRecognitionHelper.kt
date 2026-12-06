@@ -1,12 +1,15 @@
 package com.example.mantiskeyboard.logic.managers
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
@@ -30,6 +33,11 @@ class VoiceRecognitionHelper(private val context: Context) {
 
     fun startListening(listener: VoiceResultListener) {
         Log.d("HexKB", "VoiceRecognitionHelper: startListening called")
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            Log.w("HexKB", "VoiceRecognitionHelper: RECORD_AUDIO permission missing")
+            listener.onVoiceError(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS)
+            return
+        }
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
             Log.e("HexKB", "VoiceRecognitionHelper: Speech recognition not available")
             listener.onVoiceError(-1)
@@ -77,7 +85,6 @@ class VoiceRecognitionHelper(private val context: Context) {
         override fun onBufferReceived(buffer: ByteArray?) {}
         override fun onEndOfSpeech() {
             Log.d("HexKB", "VoiceRecognitionHelper: onEndOfSpeech")
-            _isListening.value = false
         }
 
         override fun onError(error: Int) {

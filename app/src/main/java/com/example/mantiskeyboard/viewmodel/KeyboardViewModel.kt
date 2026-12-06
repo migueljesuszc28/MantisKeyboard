@@ -15,11 +15,15 @@ import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.logic.managers.ClipboardItem
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.BreakIterator
 import javax.inject.Inject
 
@@ -45,7 +49,11 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
 
     fun loadCredentials(context: Context) {
         viewModelScope.launch(Dispatchers.IO) {
-            _credentials.value = CredentialsManager.getAllCredentials(context)
+            try {
+                _credentials.value = CredentialsManager.getAllCredentials(context)
+            } catch (_: Throwable) {
+                _credentials.value = emptyList()
+            }
         }
     }
 
@@ -67,12 +75,6 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
 
     private val _emojiSearchQuery = MutableStateFlow("")
     val emojiSearchQuery: StateFlow<String> = _emojiSearchQuery.asStateFlow()
-
-    private val _selectedSkinTone = MutableStateFlow("")
-    val selectedSkinTone: StateFlow<String> = _selectedSkinTone.asStateFlow()
-
-    private val _selectedGenderIndex = MutableStateFlow(0)
-    val selectedGenderIndex: StateFlow<Int> = _selectedGenderIndex.asStateFlow()
 
     // Variantes guardadas por emoji individual (estilo iOS: tono de piel y género uno por uno)
     private val _stickyEmojiVariants = MutableStateFlow<Map<String, String>>(emptyMap())
@@ -97,7 +99,7 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     val clipboardEditCursor: StateFlow<Int> = _clipboardEditCursor.asStateFlow()
 
     val isClipboardEditActive: Boolean
-        get() = _editingClipboardItem.value != null
+        get() = isClipboardEditCapturing()
 
     private val _recentEmojis = MutableStateFlow<List<String>>(emptyList())
     val recentEmojis: StateFlow<List<String>> = _recentEmojis.asStateFlow()
@@ -213,6 +215,7 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     sealed class Action {
         data class InsertText(val text: String) : Action()
         data class UseClipboardItem(val item: ClipboardItem) : Action()
+        data class DismissClipboardSuggestion(val item: ClipboardItem) : Action()
         data class UpdateClipboardItem(val oldItem: ClipboardItem, val newText: String) : Action()
         object DeleteBackward : Action()
         object DeleteWordBackward : Action()
@@ -224,7 +227,6 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         object SwitchToNextLanguage : Action()
         object ShowLanguagePicker : Action()
         data class ToggleFloatingMode(val enabled: Boolean) : Action()
-        data class UpdateFloatingWindowPosition(val x: Float, val y: Float) : Action()
         data class UpdateFloatingCardRect(val rect: android.graphics.Rect) : Action()
     }
 
@@ -341,23 +343,29 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
 
     // --- Métodos de Redimensionado (Resize Mode) ---
     fun startResizeMode(context: Context, isButtonNav: Boolean = isButtonNavigation(context)) {
+        val appContext = context.applicationContext
         viewModelScope.launch(Dispatchers.IO) {
-            val prefs = ThemeUtils.getDataStore(context).data.first()
-            val initialHeight = _committedKeyboardHeight.value ?: (prefs[ThemeUtils.KEYBOARD_HEIGHT] ?: 50)
-            _tempKeyboardHeight.value = initialHeight
-            _appliedResizeKeyboardHeight.value = initialHeight
+            val prefs = ThemeUtils.getDataStore(appContext).data.first()
+            val storedHeight = prefs[ThemeUtils.KEYBOARD_HEIGHT] ?: 50
             val defaultOffset = if (isButtonNav) 0 else 30
             val savedOffset = prefs[ThemeUtils.KEYBOARD_BOTTOM_OFFSET]
             val resolvedStoredOffset = if (isButtonNav && savedOffset == 30) 0 else (savedOffset ?: defaultOffset)
-            _tempBottomOffset.value = _committedBottomOffset.value ?: resolvedStoredOffset
             val layout = ThemeUtils.getLayoutType(prefs)
-            _resizeLayoutType.value = layout
-            _resizeKeySizePercent.value = ThemeUtils.getKeySizeForLayout(prefs, layout)
+            val keySizePercent = ThemeUtils.getKeySizeForLayout(prefs, layout)
             val numberRowMode = ThemeUtils.getNumberRowMode(prefs)
-            _resizeShowNumberRow.value = (numberRowMode == ThemeUtils.NUMBER_ROW_ALWAYS)
-            _lockedResizeCardHeightPx.value = _dockedCardHeightPx.value
-            _isResizeMode.value = true
-            _currentView.value = "keyboard"
+            withContext(Dispatchers.Main) {
+                val initialHeight = _committedKeyboardHeight.value ?: storedHeight
+                _tempKeyboardHeight.value = initialHeight
+                _appliedResizeKeyboardHeight.value = initialHeight
+                _tempBottomOffset.value = _committedBottomOffset.value ?: resolvedStoredOffset
+                _resizeLayoutType.value = layout
+                _resizeKeySizePercent.value = keySizePercent
+                _resizeShowNumberRow.value = (numberRowMode == ThemeUtils.NUMBER_ROW_ALWAYS)
+                _lockedResizeCardHeightPx.value = _dockedCardHeightPx.value
+                clearInternalInputCapture()
+                _isResizeMode.value = true
+                _currentView.value = "keyboard"
+            }
         }
     }
 
@@ -376,11 +384,6 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         if (_tempBottomOffset.value != clamped) {
             _tempBottomOffset.value = clamped
         }
-    }
-
-    fun updateTempResizeValues(height: Int, bottomOffset: Int) {
-        _tempKeyboardHeight.value = height.coerceIn(30, 100)
-        _tempBottomOffset.value = bottomOffset.coerceIn(0, 100)
     }
 
     fun commitResizeHeightPreview() {
@@ -436,7 +439,6 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     fun updateFloatingPosition(x: Float, y: Float, context: Context? = null) {
         _floatingOffsetX.value = x
         _floatingOffsetY.value = y
-        onActionRequested?.invoke(Action.UpdateFloatingWindowPosition(x, y))
         if (context != null) {
             viewModelScope.launch(Dispatchers.IO) {
                 ThemeUtils.getDataStore(context).edit { prefs ->
@@ -598,27 +600,62 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         onActionRequested?.invoke(Action.InsertText(emoji))
     }
 
+    fun clearInternalInputCapture(preserveCredentialsSearch: Boolean = false) {
+        if (_isEmojiSearchActive.value || _emojiSearchQuery.value.isNotEmpty()) {
+            _isEmojiSearchActive.value = false
+            _emojiSearchQuery.value = ""
+            updateFilteredEmojiList()
+        }
+        if (_editingClipboardItem.value != null || _clipboardEditText.value.isNotEmpty()) {
+            _editingClipboardItem.value = null
+            _clipboardEditText.value = ""
+            _clipboardEditCursor.value = 0
+        }
+        if (!preserveCredentialsSearch && (_isCredentialsSearchActive.value || _credentialsSearchQuery.value.isNotEmpty())) {
+            _isCredentialsSearchActive.value = false
+            _credentialsSearchQuery.value = ""
+        }
+    }
+
+    private fun isClipboardEditCapturing(): Boolean =
+        _editingClipboardItem.value != null && _currentView.value == "clipboard"
+
+    private fun isEmojiSearchCapturing(): Boolean =
+        _isEmojiSearchActive.value && _currentView.value == "emoji"
+
+    private fun isCredentialsSearchCapturing(): Boolean =
+        _isCredentialsSearchActive.value && _currentView.value == "credentials"
+
     fun isSearchModeActive(): Boolean {
-        return _isEmojiSearchActive.value || _isCredentialsSearchActive.value || _editingClipboardItem.value != null
+        return isEmojiSearchCapturing() || isCredentialsSearchCapturing() || isClipboardEditCapturing()
+    }
+
+    private fun clearStaleCaptureIfOnKeyboard() {
+        if (_currentView.value == "keyboard" &&
+            (_editingClipboardItem.value != null || _isEmojiSearchActive.value || _isCredentialsSearchActive.value)
+        ) {
+            clearInternalInputCapture()
+        }
     }
 
     fun onCharTyped(text: String) {
-        if (_editingClipboardItem.value != null) {
+        if (isClipboardEditCapturing()) {
             val current = _clipboardEditText.value
             val cursor = _clipboardEditCursor.value.coerceIn(0, current.length)
             _clipboardEditText.value = current.substring(0, cursor) + text + current.substring(cursor)
             _clipboardEditCursor.value = cursor + text.length
-        } else if (_isEmojiSearchActive.value) {
+        } else if (isEmojiSearchCapturing()) {
             updateEmojiSearchQuery(_emojiSearchQuery.value + text)
-        } else if (_isCredentialsSearchActive.value) {
+        } else if (isCredentialsSearchCapturing()) {
             updateCredentialsSearchQuery(_credentialsSearchQuery.value + text)
         } else {
+            clearStaleCaptureIfOnKeyboard()
             onActionRequested?.invoke(Action.InsertText(text))
         }
     }
 
     fun onDelete() {
-        if (_editingClipboardItem.value != null) {
+        if (isClipboardEditCapturing()) {
             val current = _clipboardEditText.value
             val cursor = _clipboardEditCursor.value.coerceIn(0, current.length)
             if (cursor > 0) {
@@ -629,14 +666,14 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
                 _clipboardEditText.value = current.removeRange(deleteStart, cursor)
                 _clipboardEditCursor.value = deleteStart
             }
-        } else if (_isEmojiSearchActive.value) {
+        } else if (isEmojiSearchCapturing()) {
             val current = _emojiSearchQuery.value
             if (current.isNotEmpty()) {
                 updateEmojiSearchQuery(current.dropLast(1))
             } else {
                 setEmojiSearchActive(false)
             }
-        } else if (_isCredentialsSearchActive.value) {
+        } else if (isCredentialsSearchCapturing()) {
             val current = _credentialsSearchQuery.value
             if (current.isNotEmpty()) {
                 updateCredentialsSearchQuery(current.dropLast(1))
@@ -644,12 +681,13 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
                 setCredentialsSearchActive(false)
             }
         } else {
+            clearStaleCaptureIfOnKeyboard()
             onActionRequested?.invoke(Action.DeleteBackward)
         }
     }
 
     fun onDeleteWord() {
-        if (_editingClipboardItem.value != null) {
+        if (isClipboardEditCapturing()) {
             val current = _clipboardEditText.value
             val cursor = _clipboardEditCursor.value.coerceIn(0, current.length)
             if (cursor > 0) {
@@ -680,18 +718,20 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         } else if (isSearchModeActive()) {
             onDelete()
         } else {
+            clearStaleCaptureIfOnKeyboard()
             onActionRequested?.invoke(Action.DeleteWordBackward)
         }
     }
 
     fun onEnter() {
-        if (_editingClipboardItem.value != null) {
+        if (isClipboardEditCapturing()) {
             onCharTyped("\n")
-        } else if (_isEmojiSearchActive.value) {
+        } else if (isEmojiSearchCapturing()) {
             setEmojiSearchActive(false)
-        } else if (_isCredentialsSearchActive.value) {
+        } else if (isCredentialsSearchCapturing()) {
             setCredentialsSearchActive(false)
         } else {
+            clearStaleCaptureIfOnKeyboard()
             onActionRequested?.invoke(Action.InsertNewLine)
         }
     }
@@ -717,12 +757,8 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         setCurrentView("keyboard")
     }
 
-    fun setSkinTone(modifier: String) {
-        _selectedSkinTone.value = modifier
-    }
-
-    fun setGenderIndex(index: Int) {
-        _selectedGenderIndex.value = index
+    fun dismissClipboardSuggestion(item: ClipboardItem) {
+        onActionRequested?.invoke(Action.DismissClipboardSuggestion(item))
     }
 
     fun updateStickyEmojiVariants(variants: Map<String, String>) {
@@ -773,35 +809,57 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         updateFilteredEmojiList()
     }
 
+    private var emojiFilterJob: Job? = null
+
     private fun updateFilteredEmojiList() {
+        emojiFilterJob?.cancel()
         val query = _emojiSearchQuery.value
         val recents = _recentEmojis.value
-        
-        val list = mutableListOf<EmojiProvider.EmojiGridItem>()
-        if (query.isEmpty()) {
-            val supportedRecents = recents.filter { EmojiProvider.isEmojiSupported(it) }
-            if (supportedRecents.isNotEmpty()) {
-                list.add(EmojiProvider.EmojiGridItem.Header("Recientes", 0))
-                supportedRecents.forEach {
-                    val canonical = EmojiProvider.getCanonicalEmoji(it)
-                    val family = EmojiProvider.getEmojiFamily(canonical)
-                    list.add(EmojiProvider.EmojiGridItem.Emoji(it, "Recientes", 0, canonical, family))
-                }
-            }
-            list.addAll(EmojiProvider.flatGridItems)
-        } else {
-            val filtered = EmojiProvider.searchEmojis(query, _currentLocale.value)
-            val collapsed = filtered.map { EmojiProvider.getEmojiFamily(it).neutral ?: it }.distinct()
+        val locale = _currentLocale.value
 
-            if (collapsed.isNotEmpty()) {
-                list.add(EmojiProvider.EmojiGridItem.Header("Resultados", 0))
-                collapsed.forEach { 
-                    val family = EmojiProvider.getEmojiFamily(it)
-                    list.add(EmojiProvider.EmojiGridItem.Emoji(it, "Search", 0, it, family))
+        if (query.isEmpty() && recents.isEmpty() && EmojiProvider.flatGridItems.isNotEmpty()) {
+            _filteredEmojiList.value = EmojiProvider.flatGridItems
+            return
+        }
+
+        emojiFilterJob = viewModelScope.launch {
+            val list = withContext(Dispatchers.Default) {
+                val result = mutableListOf<EmojiProvider.EmojiGridItem>()
+                if (query.isEmpty()) {
+                    val supportedRecents = recents.filter { EmojiProvider.isEmojiSupported(it) }
+                    if (supportedRecents.isNotEmpty()) {
+                        result.add(EmojiProvider.EmojiGridItem.Header("Recientes", 0))
+                        supportedRecents.forEach {
+                            val canonical = EmojiProvider.getCanonicalEmoji(it)
+                            val family = EmojiProvider.getEmojiFamily(canonical)
+                            result.add(EmojiProvider.EmojiGridItem.Emoji(it, "Recientes", 0, canonical, family))
+                        }
+                    }
+                    result.addAll(EmojiProvider.flatGridItems)
+                } else {
+                    ensureActive()
+                    val filtered = EmojiProvider.searchEmojis(query, locale)
+                    ensureActive()
+                    val collapsed = filtered.map { EmojiProvider.getEmojiFamily(it).neutral ?: it }.distinct()
+
+                    if (collapsed.isNotEmpty()) {
+                        result.add(EmojiProvider.EmojiGridItem.Header("Resultados", 0))
+                        collapsed.forEach {
+                            val family = EmojiProvider.getEmojiFamily(it)
+                            result.add(EmojiProvider.EmojiGridItem.Emoji(it, "Search", 0, it, family))
+                        }
+                    }
                 }
+                result
+            }
+            if (isActive &&
+                _emojiSearchQuery.value == query &&
+                _currentLocale.value == locale &&
+                _recentEmojis.value == recents
+            ) {
+                _filteredEmojiList.value = list
             }
         }
-        _filteredEmojiList.value = list
     }
 
     fun onSettingsClick() {

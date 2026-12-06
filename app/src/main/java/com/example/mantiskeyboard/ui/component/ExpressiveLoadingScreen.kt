@@ -10,8 +10,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -33,7 +36,7 @@ fun ExpressiveLoadingScreen(
 
     val infiniteTransition = rememberInfiniteTransition(label = "expressive_loading")
 
-    val pulseScale by infiniteTransition.animateFloat(
+    val pulseScaleState = infiniteTransition.animateFloat(
         initialValue = 0.90f,
         targetValue = 1.08f,
         animationSpec = infiniteRepeatable(
@@ -43,7 +46,7 @@ fun ExpressiveLoadingScreen(
         label = "pulse_scale"
     )
 
-    val haloAlpha by infiniteTransition.animateFloat(
+    val haloAlphaState = infiniteTransition.animateFloat(
         initialValue = 0.20f,
         targetValue = 0.60f,
         animationSpec = infiniteRepeatable(
@@ -53,7 +56,7 @@ fun ExpressiveLoadingScreen(
         label = "halo_alpha"
     )
 
-    val shimmerTranslate by infiniteTransition.animateFloat(
+    val shimmerTranslateState = infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 1000f,
         animationSpec = infiniteRepeatable(
@@ -66,19 +69,8 @@ fun ExpressiveLoadingScreen(
     val primaryColor = MaterialTheme.colorScheme.primary
     val containerColor = if (isM3Theme) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
     val onContainerColor = if (isM3Theme) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-    val haloColor = if (isM3Theme) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = haloAlpha) else primaryColor.copy(alpha = haloAlpha * 0.25f)
-
-    val shimmerBrush = remember(shimmerTranslate, primaryColor) {
-        Brush.linearGradient(
-            colors = listOf(
-                primaryColor.copy(alpha = 0.05f),
-                primaryColor.copy(alpha = 0.18f),
-                primaryColor.copy(alpha = 0.05f)
-            ),
-            start = androidx.compose.ui.geometry.Offset(shimmerTranslate - 300f, shimmerTranslate - 300f),
-            end = androidx.compose.ui.geometry.Offset(shimmerTranslate, shimmerTranslate)
-        )
-    }
+    val haloBaseColor = if (isM3Theme) MaterialTheme.colorScheme.secondaryContainer else primaryColor
+    val haloAlphaFactor = if (isM3Theme) 1f else 0.25f
 
     Box(
         modifier = modifier
@@ -98,13 +90,20 @@ fun ExpressiveLoadingScreen(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier.size(140.dp)
             ) {
-                // Anillo de Halo exterior
+                // Anillo de Halo exterior (sin recomposición en cada frame)
                 Box(
                     modifier = Modifier
                         .size(130.dp)
-                        .scale(pulseScale)
-                        .clip(CircleShape)
-                        .background(haloColor)
+                        .graphicsLayer {
+                            val s = pulseScaleState.value
+                            scaleX = s
+                            scaleY = s
+                        }
+                        .drawBehind {
+                            drawCircle(
+                                color = haloBaseColor.copy(alpha = haloAlphaState.value * haloAlphaFactor)
+                            )
+                        }
                 )
 
                 // Anillo interior de progreso
@@ -123,7 +122,11 @@ fun ExpressiveLoadingScreen(
                     shadowElevation = 4.dp,
                     modifier = Modifier
                         .size(64.dp)
-                        .scale(pulseScale)
+                        .graphicsLayer {
+                            val s = pulseScaleState.value
+                            scaleX = s
+                            scaleY = s
+                        }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         if (icon != null) {
@@ -172,7 +175,10 @@ fun ExpressiveLoadingScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     repeat(3) {
-                        SkeletonCardItem(shimmerBrush = shimmerBrush)
+                        SkeletonCardItem(
+                            shimmerTranslateState = shimmerTranslateState,
+                            primaryColor = primaryColor
+                        )
                     }
                 }
             }
@@ -181,7 +187,18 @@ fun ExpressiveLoadingScreen(
 }
 
 @Composable
-private fun SkeletonCardItem(shimmerBrush: Brush) {
+private fun SkeletonCardItem(
+    shimmerTranslateState: State<Float>,
+    primaryColor: Color
+) {
+    val shimmerColors = remember(primaryColor) {
+        listOf(
+            primaryColor.copy(alpha = 0.05f),
+            primaryColor.copy(alpha = 0.18f),
+            primaryColor.copy(alpha = 0.05f)
+        )
+    }
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -193,7 +210,16 @@ private fun SkeletonCardItem(shimmerBrush: Brush) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(shimmerBrush)
+                .drawBehind {
+                    val t = shimmerTranslateState.value
+                    drawRect(
+                        brush = Brush.linearGradient(
+                            colors = shimmerColors,
+                            start = Offset(t - 300f, t - 300f),
+                            end = Offset(t, t)
+                        )
+                    )
+                }
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             contentAlignment = Alignment.CenterStart
         ) {

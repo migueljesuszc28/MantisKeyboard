@@ -1,10 +1,12 @@
 package com.example.mantiskeyboard.ui.keyboard.panels
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -49,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -91,8 +94,8 @@ import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
-import kotlin.time.Duration.Companion.milliseconds
 
 @Composable
 fun ClipboardPanel(
@@ -118,9 +121,11 @@ fun ClipboardPanel(
 
     var lastInlineText by remember { mutableStateOf(clipboardEditText) }
     var lastInlineCursor by remember { mutableStateOf(clipboardEditCursor) }
-    if (editingClipboardItem != null) {
-        lastInlineText = clipboardEditText
-        lastInlineCursor = clipboardEditCursor
+    SideEffect {
+        if (editingClipboardItem != null) {
+            lastInlineText = clipboardEditText
+            lastInlineCursor = clipboardEditCursor
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -285,7 +290,7 @@ fun ClipboardPanel(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalItemSpacing = 8.dp
                             ) {
-                                items(sortedHistory, key = { "${it.timestamp}_${it.imageUri.orEmpty()}_${it.text.hashCode()}" }) { item ->
+                                items(sortedHistory, key = { "${it.timestamp}_${it.imageUri.orEmpty()}_${it.text.hashCode()}_${it.text.length}" }) { item ->
                                     val cardInteractionSource = remember { MutableInteractionSource() }
                                     val cardShape = rememberMorphingShape(
                                         interactionSource = cardInteractionSource,
@@ -426,7 +431,6 @@ private fun ClipboardInlineEditor(
     val density = LocalDensity.current
     val scrollState = rememberScrollState()
     var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
-    var cursorVisible by remember { mutableStateOf(true) }
 
     val textColor = Color(theme.keyTextColor)
     val cursorColor = Color(theme.keyboardIconTint).let {
@@ -434,11 +438,13 @@ private fun ClipboardInlineEditor(
     }
     val effectiveBorder = borderStroke ?: BorderStroke(1.dp, textColor.copy(alpha = 0.16f))
 
+    val cursorAlpha = remember { Animatable(1f) }
     LaunchedEffect(text, cursorOffset) {
-        cursorVisible = true
-        while (true) {
-            delay(530.milliseconds)
-            cursorVisible = !cursorVisible
+        while (isActive) {
+            cursorAlpha.snapTo(1f)
+            delay(530L)
+            cursorAlpha.snapTo(0f)
+            delay(530L)
         }
     }
 
@@ -505,7 +511,7 @@ private fun ClipboardInlineEditor(
                         .defaultMinSize(minHeight = 96.dp)
                         .drawWithContent {
                             drawContent()
-                            if (cursorVisible) {
+                            if (cursorAlpha.value > 0.5f) {
                                 val layout = textLayoutResult
                                 val safeOffset = cursorOffset.coerceIn(0, text.length)
                                 val rect = layout?.getCursorRect(safeOffset)
@@ -549,56 +555,93 @@ object ClipboardThumbnailCache {
     }
 }
 
-@Composable
-fun ClipboardImageThumbnail(imageUriString: String, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    var bitmap by remember(imageUriString) { mutableStateOf(ClipboardThumbnailCache.get(imageUriString)) }
+internal fun loadOrDecodeClipboardThumbnail(
+    context: Context,
+    imageUriString: String,
+    targetMaxDim: Int = 360,
+    cacheKeyPrefix: String = "",
+    bitmapConfig: Bitmap.Config = Bitmap.Config.RGB_565,
+    minSampleSize: Int = 2
+): Bitmap? {
+    val cacheKey = if (cacheKeyPrefix.isEmpty()) imageUriString else "$cacheKeyPrefix$imageUriString"
+    ClipboardThumbnailCache.get(cacheKey)?.let { return it }
 
-    LaunchedEffect(imageUriString) {
-        val cached = ClipboardThumbnailCache.get(imageUriString)
+    val decoded = try {
+        val uri = imageUriString.toUri()
+        val boundsOptions = BitmapFactory.Options().apply {
+            inJustDecodeBounds = true
+        }
+        context.contentResolver.openInputStream(uri)?.use { inputStream ->
+            BitmapFactory.decodeStream(inputStream, null, boundsOptions)
+        }
+
+        var sampleSize = 1
+        val w = boundsOptions.outWidth
+        val h = boundsOptions.outHeight
+        if (w > targetMaxDim || h > targetMaxDim) {
+            val halfW = w / 2
+            val halfH = h / 2
+            while ((halfW / sampleSize) >= targetMaxDim && (halfH / sampleSize) >= targetMaxDim) {
+                sampleSize *= 2
+            }
+        }
+
+        context.contentResolver.openInputStream(uri)?.use { inputStream ->
+            val decodeOptions = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize.coerceAtLeast(minSampleSize)
+                inPreferredConfig = bitmapConfig
+            }
+            BitmapFactory.decodeStream(inputStream, null, decodeOptions)
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    if (decoded != null) {
+        ClipboardThumbnailCache.put(cacheKey, decoded)
+    }
+    return decoded
+}
+
+@Composable
+fun rememberClipboardThumbnailBitmap(
+    imageUriString: String,
+    targetMaxDim: Int = 360,
+    cacheKeyPrefix: String = "",
+    bitmapConfig: Bitmap.Config = Bitmap.Config.RGB_565,
+    minSampleSize: Int = 2
+): Bitmap? {
+    val context = LocalContext.current
+    val cacheKey = if (cacheKeyPrefix.isEmpty()) imageUriString else "$cacheKeyPrefix$imageUriString"
+    var bitmap by remember(cacheKey) { mutableStateOf(ClipboardThumbnailCache.get(cacheKey)) }
+
+    LaunchedEffect(cacheKey, targetMaxDim, bitmapConfig, minSampleSize) {
+        val cached = ClipboardThumbnailCache.get(cacheKey)
         if (cached != null) {
             bitmap = cached
             return@LaunchedEffect
         }
         val decoded = withContext(Dispatchers.IO) {
-            try {
-                val uri = imageUriString.toUri()
-                val boundsOptions = BitmapFactory.Options().apply {
-                    inJustDecodeBounds = true
-                }
-                context.contentResolver.openInputStream(uri)?.use { inputStream ->
-                    BitmapFactory.decodeStream(inputStream, null, boundsOptions)
-                }
-
-                val targetMaxDim = 360
-                var sampleSize = 1
-                val w = boundsOptions.outWidth
-                val h = boundsOptions.outHeight
-                if (w > targetMaxDim || h > targetMaxDim) {
-                    val halfW = w / 2
-                    val halfH = h / 2
-                    while ((halfW / sampleSize) >= targetMaxDim && (halfH / sampleSize) >= targetMaxDim) {
-                        sampleSize *= 2
-                    }
-                }
-
-                context.contentResolver.openInputStream(uri)?.use { inputStream ->
-                    val decodeOptions = BitmapFactory.Options().apply {
-                        inSampleSize = sampleSize.coerceAtLeast(2)
-                        inPreferredConfig = Bitmap.Config.RGB_565
-                    }
-                    BitmapFactory.decodeStream(inputStream, null, decodeOptions)
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-                null
-            }
+            loadOrDecodeClipboardThumbnail(
+                context = context,
+                imageUriString = imageUriString,
+                targetMaxDim = targetMaxDim,
+                cacheKeyPrefix = cacheKeyPrefix,
+                bitmapConfig = bitmapConfig,
+                minSampleSize = minSampleSize
+            )
         }
         if (decoded != null) {
-            ClipboardThumbnailCache.put(imageUriString, decoded)
             bitmap = decoded
         }
     }
+
+    return bitmap
+}
+
+@Composable
+fun ClipboardImageThumbnail(imageUriString: String, modifier: Modifier = Modifier) {
+    val bitmap = rememberClipboardThumbnailBitmap(imageUriString = imageUriString)
 
     Crossfade(
         targetState = bitmap,

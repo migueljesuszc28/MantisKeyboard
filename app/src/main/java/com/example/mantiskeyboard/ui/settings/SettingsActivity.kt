@@ -60,6 +60,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.core.os.LocaleListCompat
 import androidx.datastore.preferences.core.*
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
 import com.example.mantiskeyboard.data.repository.BackupManager
@@ -182,6 +185,30 @@ fun SettingsScreen(onBack: () -> Unit) {
     var isBackupExporting by remember { mutableStateOf(false) }
     var isBackupImporting by remember { mutableStateOf(false) }
     var backupResultDialogMessage by remember { mutableStateOf<String?>(null) }
+
+    val isPreview = LocalInspectionMode.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val oemFamily = remember { BatteryOptimizationHelper.detectOemFamily() }
+    var isBatteryUnrestricted by remember {
+        mutableStateOf(if (isPreview) false else BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context))
+    }
+    var showBatteryDialog by remember { mutableStateOf(false) }
+
+    DisposableEffect(lifecycleOwner, isPreview) {
+        if (isPreview) {
+            onDispose {}
+        } else {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    isBatteryUnrestricted = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+            }
+        }
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream")
@@ -912,6 +939,41 @@ fun SettingsScreen(onBack: () -> Unit) {
                 }
             }
 
+            // --- ESTABILIDAD Y BATERÍA ---
+            item { CategoryHeader(stringResource(R.string.section_system_stability), Icons.Default.BatterySaver) }
+            item {
+                SettingsCardContainer {
+                    ListItem(
+                        headlineContent = {
+                            Text(
+                                stringResource(R.string.setting_battery_protection_title),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        },
+                        supportingContent = {
+                            Text(
+                                stringResource(
+                                    if (isBatteryUnrestricted) {
+                                        R.string.setting_battery_protection_unrestricted
+                                    } else {
+                                        R.string.setting_battery_protection_restricted
+                                    }
+                                )
+                            )
+                        },
+                        leadingContent = {
+                            Icon(
+                                imageVector = if (isBatteryUnrestricted) Icons.Default.VerifiedUser else Icons.Default.BatteryAlert,
+                                contentDescription = null,
+                                tint = if (isBatteryUnrestricted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                            )
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        modifier = Modifier.clickable { showBatteryDialog = true }
+                    )
+                }
+            }
+
             // --- RESTABLECER AJUSTES ---
             item {
                 Spacer(modifier = Modifier.height(24.dp))
@@ -1056,6 +1118,23 @@ fun SettingsScreen(onBack: () -> Unit) {
                 }
             }
         }
+        }
+
+        if (showBatteryDialog) {
+            BatteryProtectionDialog(
+                isBatteryUnrestricted = isBatteryUnrestricted,
+                oemFamily = oemFamily,
+                onDismiss = { showBatteryDialog = false },
+                onRequestBatteryUnrestricted = {
+                    BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(context)
+                },
+                onOpenOemSettings = {
+                    BatteryOptimizationHelper.openOemBackgroundSettings(context, oemFamily)
+                },
+                onOpenAppDetails = {
+                    BatteryOptimizationHelper.openAppDetailsSettings(context)
+                }
+            )
         }
 
         if (backupResultDialogMessage != null) {

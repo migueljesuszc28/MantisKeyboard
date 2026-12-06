@@ -27,13 +27,24 @@ object FontManager {
         try {
             val contentResolver = context.contentResolver
             val mimeType = contentResolver.getType(uri)
-            
-            if (mimeType == "application/zip" || fileName.endsWith(".zip", ignoreCase = true)) {
+            val safeFileName = fileName.substringAfterLast('/').substringAfterLast('\\').trim()
+
+            if (mimeType == "application/zip" || safeFileName.endsWith(".zip", ignoreCase = true)) {
                 contentResolver.openInputStream(uri)?.use { input ->
                     importedFiles.addAll(unzipAndImportFonts(context, input))
                 }
             } else {
-                val destFile = File(ensureFontsDir(context), fileName)
+                if (safeFileName.isBlank() || safeFileName.startsWith(".") ||
+                    !(safeFileName.endsWith(".ttf", true) || safeFileName.endsWith(".otf", true))
+                ) {
+                    return emptyList()
+                }
+                val destDir = ensureFontsDir(context)
+                val destFile = File(destDir, safeFileName)
+                val canonicalDir = destDir.canonicalPath
+                if (!destFile.canonicalPath.startsWith(canonicalDir + File.separator)) {
+                    return emptyList()
+                }
                 contentResolver.openInputStream(uri)?.use { input ->
                     FileOutputStream(destFile).use { output ->
                         input.copyTo(output)
@@ -49,24 +60,26 @@ object FontManager {
 
     private fun unzipAndImportFonts(context: Context, inputStream: InputStream): List<File> {
         val importedFiles = mutableListOf<File>()
-        val zipInput = ZipInputStream(inputStream)
-        var entry = zipInput.nextEntry
         val destDir = ensureFontsDir(context)
-
-        while (entry != null) {
-            val name = entry.name.substringAfterLast("/")
-            if (!entry.isDirectory && (name.endsWith(".ttf", true) || name.endsWith(".otf", true))) {
-                // Evitar archivos ocultos o de sistema macos (__MACOSX)
-                if (!name.startsWith(".")) {
+        val canonicalDir = destDir.canonicalPath
+        ZipInputStream(inputStream).use { zipInput ->
+            var entry = zipInput.nextEntry
+            while (entry != null) {
+                val name = entry.name.substringAfterLast('/').substringAfterLast('\\').trim()
+                if (!entry.isDirectory && name.isNotBlank() && !name.startsWith(".") &&
+                    (name.endsWith(".ttf", true) || name.endsWith(".otf", true))
+                ) {
                     val destFile = File(destDir, name)
-                    FileOutputStream(destFile).use { output ->
-                        zipInput.copyTo(output)
+                    if (destFile.canonicalPath.startsWith(canonicalDir + File.separator)) {
+                        FileOutputStream(destFile).use { output ->
+                            zipInput.copyTo(output)
+                        }
+                        importedFiles.add(destFile)
                     }
-                    importedFiles.add(destFile)
                 }
+                zipInput.closeEntry()
+                entry = zipInput.nextEntry
             }
-            zipInput.closeEntry()
-            entry = zipInput.nextEntry
         }
         return importedFiles
     }

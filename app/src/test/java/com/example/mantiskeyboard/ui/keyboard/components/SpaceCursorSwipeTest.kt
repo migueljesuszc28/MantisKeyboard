@@ -1,9 +1,14 @@
 package com.example.mantiskeyboard.ui.keyboard.components
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
 import android.view.MotionEvent
+import android.view.View
 import android.view.View.MeasureSpec
 import androidx.test.core.app.ApplicationProvider
+import com.example.mantiskeyboard.data.repository.KeyboardTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -103,5 +108,57 @@ class SpaceCursorSwipeTest {
         up.recycle()
 
         assertEquals(listOf(" "), typed)
+    }
+
+    @Test
+    fun drawSpaceSwipeChevrons_preservesBorderlessStrokeAndKeyOpacity() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val engine = KeyboardLayoutEngine().apply { layoutType = "qwerty" }
+        val keys = engine.buildLayout(1080f, KeyboardLayoutEngine.LayoutMode.ALPHA, "basic", 0, shifted = false, capsLock = false)
+        val spaceKey = keys.first { it.type == KeyboardLayoutEngine.KeyType.SPACE }
+        val letterKey = keys.first { it.type == KeyboardLayoutEngine.KeyType.CHAR }
+
+        val renderer = KeyboardRenderer(context)
+        val dummyView = View(context)
+        val bitmap = Bitmap.createBitmap(1080, 600, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+
+        // 1. Borderless theme with default keyStrokeWidth = 1.0f
+        val borderlessTheme = KeyboardTheme(
+            id = "default",
+            backgroundColor = Color.BLACK,
+            keyBackgroundColor = Color.DKGRAY,
+            keyBackgroundPressedColor = Color.DKGRAY,
+            keyStrokeColor = Color.TRANSPARENT,
+            keyStrokeWidth = 1.0f,
+            keyTextColor = Color.WHITE
+        )
+        renderer.applyTheme(borderlessTheme, dummyView)
+        renderer.spaceSwipeProgress = 1.0f
+        renderer.drawSingleKey(canvas, spaceKey, borderlessTheme, pressed = true, shifted = false, capsLock = false, appliedScale = 1.0f)
+        assertEquals(0, Color.alpha(renderer.pStroke.color))
+        renderer.drawSingleKey(canvas, letterKey, borderlessTheme, pressed = false, shifted = false, capsLock = false, appliedScale = 1.0f)
+        assertEquals(0, Color.alpha(renderer.pStroke.color))
+
+        // 2. Translucent theme (like Glass) with keysOpacity < 1.0f
+        val translucentTheme = KeyboardTheme(
+            id = "glass",
+            backgroundColor = Color.TRANSPARENT,
+            keyBackgroundColor = Color.argb(80, 255, 255, 255),
+            keyBackgroundPressedColor = Color.argb(160, 255, 255, 255),
+            keyStrokeColor = Color.argb(85, 255, 255, 255),
+            keyStrokeWidth = 1.0f,
+            keyTextColor = Color.WHITE,
+            keysOpacity = 0.5f
+        )
+        renderer.applyTheme(translucentTheme, dummyView)
+        renderer.spaceSwipeProgress = 1.0f
+        renderer.drawSingleKey(canvas, spaceKey, translucentTheme, pressed = true, shifted = false, capsLock = false, appliedScale = 1.0f)
+        // Pressed fill alpha must respect baseAlpha (160) * keysOpacity (0.5) = 80, not jump to 255
+        assertEquals(80, renderer.pPress.alpha)
+        // Stroke alpha must preserve translucent border (85 * 0.5 = 42), not jump to 255
+        assertEquals(42, Color.alpha(renderer.pStroke.color))
+
+        bitmap.recycle()
     }
 }

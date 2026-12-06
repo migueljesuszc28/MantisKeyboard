@@ -143,7 +143,7 @@ class PatternLearningManager(private val context: Context) {
                     if (root.has("unigrams")) {
                         val ugObj = root.getJSONObject("unigrams")
                         ugObj.keys().forEach { key ->
-                            unigrams[key] = ugObj.getInt(key)
+                            unigrams.merge(key, ugObj.getInt(key), Int::plus)
                         }
                     }
 
@@ -151,11 +151,10 @@ class PatternLearningManager(private val context: Context) {
                         val bgObj = root.getJSONObject("bigrams")
                         bgObj.keys().forEach { key ->
                             val subObj = bgObj.getJSONObject(key)
-                            val innerMap = ConcurrentHashMap<String, Int>()
+                            val innerMap = bigrams.getOrPut(key) { ConcurrentHashMap() }
                             subObj.keys().forEach { subKey ->
-                                innerMap[subKey] = subObj.getInt(subKey)
+                                innerMap.merge(subKey, subObj.getInt(subKey), Int::plus)
                             }
-                            bigrams[key] = innerMap
                         }
                     }
 
@@ -163,11 +162,10 @@ class PatternLearningManager(private val context: Context) {
                         val tgObj = root.getJSONObject("trigrams")
                         tgObj.keys().forEach { key ->
                             val subObj = tgObj.getJSONObject(key)
-                            val innerMap = ConcurrentHashMap<String, Int>()
+                            val innerMap = trigrams.getOrPut(key) { ConcurrentHashMap() }
                             subObj.keys().forEach { subKey ->
-                                innerMap[subKey] = subObj.getInt(subKey)
+                                innerMap.merge(subKey, subObj.getInt(subKey), Int::plus)
                             }
-                            trigrams[key] = innerMap
                         }
                     }
 
@@ -292,7 +290,24 @@ class PatternLearningManager(private val context: Context) {
         }
     }
 
+    fun flushPendingSave(blocking: Boolean = false) {
+        val hadPending = saveJob?.isActive == true
+        saveJob?.cancel()
+        saveJob = null
+        if (hadPending) {
+            if (blocking) {
+                saveToDiskInternal()
+            } else {
+                scope.launch { saveToDisk() }
+            }
+        }
+    }
+
     private suspend fun saveToDisk() = withContext(Dispatchers.IO) {
+        saveToDiskInternal()
+    }
+
+    private fun saveToDiskInternal() {
         try {
             val root = JSONObject()
 
@@ -335,7 +350,7 @@ class PatternLearningManager(private val context: Context) {
         val low1 = w1.lowercase()
         val low2 = w2.lowercase()
         val innerMap = bigrams.getOrPut(low1) { ConcurrentHashMap() }
-        innerMap[low2] = (innerMap[low2] ?: 0) + weight
+        innerMap.merge(low2, weight, Int::plus)
 
         if (bigrams.size > MAX_BIGRAMS) {
             bigrams.values.forEach { inner ->
@@ -354,7 +369,7 @@ class PatternLearningManager(private val context: Context) {
         val key = "${w1.lowercase()}_${w2.lowercase()}"
         val low3 = w3.lowercase()
         val innerMap = trigrams.getOrPut(key) { ConcurrentHashMap() }
-        innerMap[low3] = (innerMap[low3] ?: 0) + weight
+        innerMap.merge(low3, weight, Int::plus)
 
         if (trigrams.size > MAX_TRIGRAMS) {
             trigrams.values.forEach { inner ->
@@ -388,7 +403,7 @@ class PatternLearningManager(private val context: Context) {
         val clean3 = WordSanitizer.sanitizeToken(w3).cleanWord.lowercase()
         if (!isValidWordToken(clean3)) return
 
-        unigrams[clean3] = (unigrams[clean3] ?: 0) + 1
+        unigrams.merge(clean3, 1, Int::plus)
         if (unigrams.size > MAX_UNIGRAMS) {
             unigrams.entries.forEach { (k, v) -> unigrams[k] = (v * 0.9).toInt().coerceAtLeast(1) }
             val toDrop = unigrams.entries.sortedBy { it.value }.take(200).map { it.key }

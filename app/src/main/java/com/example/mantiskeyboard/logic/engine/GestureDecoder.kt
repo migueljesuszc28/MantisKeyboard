@@ -340,7 +340,7 @@ class GestureDecoder(
 
         node.children.forEach { (char, child) ->
             if (!collector.markVisited()) return@forEach
-            val nextIndex = isCharPossibleInGesture(word, char, resampledPoints, charPointMap, hexRadius, lastPointIndex, startChars)
+            val nextIndex = isCharPossibleInGesture(false, char, resampledPoints, charPointMap, hexRadius, lastPointIndex, startChars)
             if (nextIndex >= 0) {
                 searchGestureInMemory(
                     child, word + char, resampledPoints, cornerPoints, dwellPoints, charPointMap,
@@ -378,16 +378,14 @@ class GestureDecoder(
                 val node = binaryDict.parseNextNode(buffer, prefix)
                 val segment = node.word
                 var possible = true
-                var tempWord = ""
                 var currIndex = 0
 
-                for (ch in segment) {
-                    val nextIdx = isCharPossibleInGesture(tempWord, ch, resampledPoints, charPointMap, hexRadius, currIndex, startChars)
+                for (i in segment.indices) {
+                    val nextIdx = isCharPossibleInGesture(i == 0, segment[i], resampledPoints, charPointMap, hexRadius, currIndex, startChars)
                     if (nextIdx < 0) {
                         possible = false
                         break
                     }
-                    tempWord += ch
                     currIndex = nextIdx
                 }
 
@@ -436,19 +434,17 @@ class GestureDecoder(
         repeat(count) {
             if (!buffer.hasRemaining() || !collector.markVisited()) return@repeat
             val node = binaryDict.parseNextNode(buffer, prefix)
-            val segment = node.word.substring(prefix.length)
+            val fullWord = node.word
 
             var possible = true
-            var tempWord = prefix
             var currIndex = lastPointIndex
 
-            for (ch in segment) {
-                val nextIdx = isCharPossibleInGesture(tempWord, ch, resampledPoints, charPointMap, hexRadius, currIndex, startChars)
+            for (i in prefix.length until fullWord.length) {
+                val nextIdx = isCharPossibleInGesture(false, fullWord[i], resampledPoints, charPointMap, hexRadius, currIndex, startChars)
                 if (nextIdx < 0) {
                     possible = false
                     break
                 }
-                tempWord += ch
                 currIndex = nextIdx
             }
 
@@ -479,7 +475,7 @@ class GestureDecoder(
     }
 
     private fun isCharPossibleInGesture(
-        word: String,
+        isFirstChar: Boolean,
         nextChar: Char,
         resampledPoints: List<PointF>,
         charPointMap: Map<Char, PredictionEngine.CharPoint>,
@@ -488,7 +484,7 @@ class GestureDecoder(
         startChars: Set<Char>
     ): Int {
         val foldedChar = foldBaseChar(nextChar)
-        if (word.isEmpty()) {
+        if (isFirstChar) {
             if (foldedChar !in startChars) return -1
             return 0
         }

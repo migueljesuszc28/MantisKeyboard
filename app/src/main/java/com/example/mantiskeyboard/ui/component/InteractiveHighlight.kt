@@ -7,6 +7,15 @@
  */
 package com.example.mantiskeyboard.ui.component
 
+import android.graphics.BlendMode as AndroidBlendMode
+import android.graphics.Color as AndroidColor
+import android.graphics.Matrix
+import android.graphics.Paint as AndroidPaint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.RadialGradient
+import android.graphics.Shader
+import android.os.Build
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -20,9 +29,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerId
@@ -61,54 +69,93 @@ class InteractiveHighlight(
     private val positionAnimation = Animatable(Offset.Zero, Offset.VectorConverter, Offset.VisibilityThreshold)
     private var startPosition = Offset.Zero
 
+    private val shaderMatrix = Matrix()
+    private val unitPulseShader = RadialGradient(
+        0f,
+        0f,
+        1f,
+        intArrayOf(
+            AndroidColor.argb(89, 255, 255, 255),
+            AndroidColor.WHITE,
+            AndroidColor.argb(0, 255, 255, 255)
+        ),
+        floatArrayOf(0.0f, 0.6f, 1.0f),
+        Shader.TileMode.CLAMP
+    )
+    private val pulsePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        style = AndroidPaint.Style.FILL
+        shader = unitPulseShader
+        applyAdditiveBlend(this)
+    }
+    private val unitSpotShader = RadialGradient(
+        0f,
+        0f,
+        1f,
+        intArrayOf(
+            AndroidColor.WHITE,
+            AndroidColor.WHITE,
+            AndroidColor.argb(0, 255, 255, 255)
+        ),
+        floatArrayOf(0.0f, 0.5f, 1.0f),
+        Shader.TileMode.CLAMP
+    )
+    private val spotPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        style = AndroidPaint.Style.FILL
+        shader = unitSpotShader
+        applyAdditiveBlend(this)
+    }
+    private val sheenPaint = AndroidPaint().apply {
+        style = AndroidPaint.Style.FILL
+        color = AndroidColor.WHITE
+        applyAdditiveBlend(this)
+    }
+
+    private fun applyAdditiveBlend(paint: AndroidPaint) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            paint.blendMode = AndroidBlendMode.PLUS
+        } else {
+            paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.ADD)
+        }
+    }
+
     val pressProgress: Float get() = pressProgressAnimation.value
     val offset: Offset get() = positionAnimation.value - startPosition
 
     val modifier: Modifier = Modifier.drawWithContent {
         val r = pulse.value
-        if (releasePulse && r < 1f) {
-            val base = (size.minDimension * radiusScale).coerceAtLeast(1f)
-            val ring = base * (0.5f + 1.3f * r)
-            val a = spotAlpha * 1.1f * (1f - r)
-            drawRect(
-                brush = Brush.radialGradient(
-                    colorStops = arrayOf(
-                        0.0f to Color.White.copy(alpha = a * 0.35f),
-                        0.6f to Color.White.copy(alpha = a),
-                        1.0f to Color.White.copy(alpha = 0f),
-                    ),
-                    center = Offset(pulseCenter.x.coerceIn(0f, size.width), pulseCenter.y.coerceIn(0f, size.height)),
-                    radius = ring,
-                ),
-                blendMode = BlendMode.Plus,
-            )
-        }
+        val showPulse = releasePulse && r < 1f
         val progress = pressProgressAnimation.value
-        if (progress > 0f) {
-            // Plus blending lifts sampled luminance without replacing backdrop detail.
-            drawRect(
-                color = Color.White.copy(alpha = sheenAlpha * progress),
-                blendMode = BlendMode.Plus,
-            )
-            val pos = position(size, positionAnimation.value)
-            val radius = (size.minDimension * radiusScale).coerceAtLeast(1f)
-            val center = Offset(
-                x = pos.x.coerceIn(0f, size.width),
-                y = pos.y.coerceIn(0f, size.height),
-            )
-            val spotColor = Color.White.copy(alpha = spotAlpha * progress)
-            drawRect(
-                brush = Brush.radialGradient(
-                    colorStops = arrayOf(
-                        0.0f to spotColor,
-                        0.5f to spotColor,
-                        1.0f to Color.White.copy(alpha = 0f),
-                    ),
-                    center = center,
-                    radius = radius,
-                ),
-                blendMode = BlendMode.Plus,
-            )
+        if (showPulse || progress > 0f) {
+            drawIntoCanvas { canvas ->
+                val nc = canvas.nativeCanvas
+                if (showPulse) {
+                    val base = (size.minDimension * radiusScale).coerceAtLeast(1f)
+                    val ring = base * (0.5f + 1.3f * r)
+                    val a = spotAlpha * 1.1f * (1f - r)
+                    val cx = pulseCenter.x.coerceIn(0f, size.width)
+                    val cy = pulseCenter.y.coerceIn(0f, size.height)
+                    shaderMatrix.setScale(ring, ring)
+                    shaderMatrix.postTranslate(cx, cy)
+                    unitPulseShader.setLocalMatrix(shaderMatrix)
+                    pulsePaint.alpha = (a.coerceIn(0f, 1f) * 255f).toInt()
+                    nc.drawRect(0f, 0f, size.width, size.height, pulsePaint)
+                }
+                if (progress > 0f) {
+                    // Plus blending lifts sampled luminance without replacing backdrop detail.
+                    sheenPaint.alpha = ((sheenAlpha * progress).coerceIn(0f, 1f) * 255f).toInt()
+                    nc.drawRect(0f, 0f, size.width, size.height, sheenPaint)
+
+                    val pos = position(size, positionAnimation.value)
+                    val radius = (size.minDimension * radiusScale).coerceAtLeast(1f)
+                    val cx = pos.x.coerceIn(0f, size.width)
+                    val cy = pos.y.coerceIn(0f, size.height)
+                    shaderMatrix.setScale(radius, radius)
+                    shaderMatrix.postTranslate(cx, cy)
+                    unitSpotShader.setLocalMatrix(shaderMatrix)
+                    spotPaint.alpha = ((spotAlpha * progress).coerceIn(0f, 1f) * 255f).toInt()
+                    nc.drawRect(0f, 0f, size.width, size.height, spotPaint)
+                }
+            }
         }
         drawContent()
     }

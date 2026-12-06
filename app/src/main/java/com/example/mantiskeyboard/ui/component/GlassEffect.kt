@@ -352,7 +352,7 @@ fun Modifier.liquidGlass(
     val rimAlpha = (highlightAlpha * (config.highlightOpacity / EdgeHighlightAlpha)).coerceIn(0f, 1f)
     val animRimColor = animateColorAsState(rimColor.copy(alpha = rimAlpha), glassFade, label = "glassRim")
 
-    val highlightBlock: (() -> Highlight?)? = remember(applyEdgeEffects, animRimColor.value, animatedHighlightAngle) {
+    val highlightBlock: (() -> Highlight?)? = remember(applyEdgeEffects, animRimColor, animatedHighlightAngle) {
         if (applyEdgeEffects) {
             {
                 Highlight(
@@ -374,7 +374,7 @@ fun Modifier.liquidGlass(
 
     val darkRimAlpha = (DarkRimAlpha * (config.highlightOpacity / EdgeHighlightAlpha)).coerceIn(0f, 1f)
 
-    val surfaceBlock: DrawScope.() -> Unit = remember(animBaseColor.value, animTintColor.value) {
+    val surfaceBlock: DrawScope.() -> Unit = remember(animBaseColor, animTintColor) {
         {
             if (animBaseColor.value.alpha > 0f) {
                 drawRect(color = animBaseColor.value, size = size)

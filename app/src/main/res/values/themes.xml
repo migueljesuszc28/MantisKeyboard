@@ -43,9 +43,6 @@
         <item name="android:windowLightStatusBar">?attr/isLightTheme</item>
         <item name="android:windowLightNavigationBar" tools:targetApi="27">?attr/isLightTheme</item>
 
-        <!-- Configuración de Preferencias -->
-        <item name="preferenceTheme">@style/PreferenceThemeOverlay</item>
-
         <!-- Estilo de Switch Material 3 con icono de verificación -->
         <item name="switchStyle">@style/Widget.App.Switch</item>
         <item name="materialSwitchStyle">@style/Widget.App.Switch</item>

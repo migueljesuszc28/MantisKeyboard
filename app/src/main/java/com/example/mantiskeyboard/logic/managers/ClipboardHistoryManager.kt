@@ -1,17 +1,23 @@
 package com.example.mantiskeyboard.logic.managers
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import androidx.core.content.FileProvider
+import androidx.core.graphics.scale
 import androidx.datastore.preferences.core.edit
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -51,19 +57,23 @@ object ClipboardHistoryManager {
 
     fun getHistoryFlow(context: Context): Flow<List<ClipboardItem>> = flow {
         ThemeUtils.ensureTransientDataMigrated(context)
+        val historyJsonFlow = ThemeUtils.getTransientDataStore(context).data
+            .map { it[ThemeUtils.CLIPBOARD_HISTORY] }
+            .distinctUntilChanged()
+        val retentionConfigFlow = ThemeUtils.getDataStore(context).data
+            .map { (it[ThemeUtils.CLIPBOARD_AUTO_DELETE] ?: true) to (it[ThemeUtils.CLIPBOARD_EXPIRY_HOURS] ?: "1") }
+            .distinctUntilChanged()
         emitAll(
             combine(
-                ThemeUtils.getTransientDataStore(context).data,
-                ThemeUtils.getDataStore(context).data
-            ) { transientPrefs, settingsPrefs ->
-                val jsonString = transientPrefs[ThemeUtils.CLIPBOARD_HISTORY] ?: return@combine emptyList()
+                historyJsonFlow,
+                retentionConfigFlow
+            ) { jsonString, (autoDelete, expiryHoursStr) ->
+                if (jsonString == null) return@combine emptyList()
                 try {
                     val fullList = json.decodeFromString<List<ClipboardItem>>(jsonString)
-                    val autoDelete = settingsPrefs[ThemeUtils.CLIPBOARD_AUTO_DELETE] ?: true
                     if (!autoDelete) {
                         fullList
                     } else {
-                        val expiryHoursStr = settingsPrefs[ThemeUtils.CLIPBOARD_EXPIRY_HOURS] ?: "1"
                         val expiryHours = expiryHoursStr.replace(',', '.').toDoubleOrNull() ?: 1.0
                         val expiryMillis = (expiryHours * 3600000).toLong()
                         val now = System.currentTimeMillis()
@@ -89,13 +99,17 @@ object ClipboardHistoryManager {
         }
     }
 
+    private const val MAX_CACHED_IMAGE_DIM = 1600
+
     fun saveImageToCache(context: Context, sourceUri: Uri, mimeType: String): Uri? {
         var destFile: File? = null
         return try {
             val imagesDir = File(context.filesDir, "clipboard_images")
             if (!imagesDir.exists()) imagesDir.mkdirs()
 
-            val ext = when (mimeType.lowercase()) {
+            val lowerMime = mimeType.lowercase()
+            val isGif = lowerMime == "image/gif"
+            val ext = when (lowerMime) {
                 "image/png" -> "png"
                 "image/webp" -> "webp"
                 "image/gif" -> "gif"
@@ -105,13 +119,69 @@ object ClipboardHistoryManager {
             val targetFile = File(imagesDir, fileName)
             destFile = targetFile
 
-            val bytesCopied = context.contentResolver.openInputStream(sourceUri)?.use { input ->
-                FileOutputStream(targetFile).use { output ->
-                    input.copyTo(output)
+            var handled = false
+            if (!isGif) {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(sourceUri)?.use { input ->
+                    BitmapFactory.decodeStream(input, null, bounds)
                 }
-            } ?: 0L
+                val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                if (maxDim > MAX_CACHED_IMAGE_DIM) {
+                    var sampleSize = 1
+                    while (maxDim / (sampleSize * 2) >= MAX_CACHED_IMAGE_DIM) {
+                        sampleSize *= 2
+                    }
+                    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                    val decoded = context.contentResolver.openInputStream(sourceUri)?.use { input ->
+                        BitmapFactory.decodeStream(input, null, decodeOpts)
+                    }
+                    if (decoded != null) {
+                        val decodedMax = maxOf(decoded.width, decoded.height)
+                        val finalBmp = if (decodedMax > MAX_CACHED_IMAGE_DIM) {
+                            val ratio = MAX_CACHED_IMAGE_DIM.toFloat() / decodedMax.toFloat()
+                            val w = (decoded.width * ratio).toInt().coerceAtLeast(1)
+                            val h = (decoded.height * ratio).toInt().coerceAtLeast(1)
+                            decoded.scale(w, h, true).also {
+                                if (it !== decoded) decoded.recycle()
+                            }
+                        } else {
+                            decoded
+                        }
+                        try {
+                            val format = when (lowerMime) {
+                                "image/png" -> Bitmap.CompressFormat.PNG
+                                "image/webp" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    Bitmap.CompressFormat.WEBP_LOSSY
+                                } else {
+                                    @Suppress("DEPRECATION")
+                                    Bitmap.CompressFormat.WEBP
+                                }
+                                else -> Bitmap.CompressFormat.JPEG
+                            }
+                            FileOutputStream(targetFile).use { output ->
+                                finalBmp.compress(format, 90, output)
+                            }
+                            handled = true
+                        } finally {
+                            finalBmp.recycle()
+                        }
+                    }
+                }
+            }
 
-            if (bytesCopied <= 0L || !targetFile.exists() || targetFile.length() <= 0L) {
+            if (!handled) {
+                val bytesCopied = context.contentResolver.openInputStream(sourceUri)?.use { input ->
+                    FileOutputStream(targetFile).use { output ->
+                        input.copyTo(output)
+                    }
+                } ?: 0L
+                if (bytesCopied <= 0L) {
+                    targetFile.delete()
+                    return null
+                }
+            }
+
+            if (!targetFile.exists() || targetFile.length() <= 0L) {
                 targetFile.delete()
                 return null
             }

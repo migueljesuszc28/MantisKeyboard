@@ -353,10 +353,10 @@ class KeyboardLayoutEngine {
         return hexGridHeight(getHexR(vw), 4f, hexKeyScale)
     }
 
-    /** Altura total del teclado hexagonal en modo numérico puro (3 filas completas). */
+    /** Altura total del teclado hexagonal en modo numérico puro (misma altura que el teclado principal). */
     fun getNumericTotalHeight(vw: Float): Float {
         if (vw <= 0) return 0f
-        return hexGridHeight(getNumericR(vw), 3f, hexKeyScale)
+        return getHexTotalHeight(vw)
     }
 
     /** Altura base del teclado QWERTY estándar de 4 filas. */
@@ -402,19 +402,25 @@ class KeyboardLayoutEngine {
         if (vw <= 0) return 0f
         val gapWidth = if (isSplitMode) vw * splitGapRatio else 0f
         val availableWidth = vw - gapWidth
-        return (availableWidth / (5.6f / scale)) / sqrt(3.0f)
+        return (availableWidth / (6.0f / scale)) / sqrt(3.0f)
     }
 
-    private fun getColumnX(c: Float, centerCol: Float, u: Float, hw: Float, gapWidth: Float): Float {
+    private fun getColumnX(
+        c: Float,
+        centerCol: Float,
+        u: Float,
+        hw: Float,
+        gapWidth: Float,
+        gridCenterCol: Float = 3.5f
+    ): Float {
         if (gapWidth <= 0f) {
             return u / 2f + (c - centerCol) * hw
         }
-        return if (c < centerCol) {
-            (c + (3.5f - centerCol) + 0.5f) * hw
-        } else if (c > centerCol) {
-            u - ((7.0f - c) + (centerCol - 3.5f) + 0.5f) * hw
+        val maxCol = gridCenterCol * 2f
+        return if (c <= centerCol) {
+            (c + (gridCenterCol - centerCol) + 0.5f) * hw
         } else {
-            (c + (3.5f - centerCol) + 0.5f) * hw
+            u - ((maxCol - c) + (centerCol - gridCenterCol) + 0.5f) * hw
         }
     }
 
@@ -1193,42 +1199,47 @@ class KeyboardLayoutEngine {
             keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx8(5f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         }
 
-        if (language != "es") {
-            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx8(6f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
-        }
-
         keys += Key("", KeyType.ENTER, "ENTER", emptyList(), cx = cx8(6f), cy = ry(4), rx = dr, ry = dry, gapRight = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = cx8(7f), cy = ry(4), rx = dr, ry = dry, gapLeft = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
     }
 
     private fun buildHexPureNumericLayout(vw: Float, keys: MutableList<Key>) {
         val f = heightFactor; val u = vw; val r = getNumericR(vw)
-        val hw = r * sqrt(3f); val rs = r * 1.5f * f; val tp = r * 0.05f * f
-        val dr = r * hexKeyScale; val dry = dr * f
+        val hw = r * sqrt(3f)
+        val targetHeight = getNumericTotalHeight(vw)
+        val naturalHeight = hexGridHeight(r, 3f, hexKeyScale)
+        val vScale = if (naturalHeight > 0f) targetHeight / naturalHeight else 1f
+        val rs = r * 1.5f * f * vScale; val tp = r * 0.05f * f * vScale
+        val dr = r * hexKeyScale; val dry = dr * f * vScale
         val gapWidth = if (isSplitMode) u * splitGapRatio else 0f
 
-        fun cx5(c: Float) = getColumnX(c, 2.0f, u, hw, gapWidth)
-        fun cx6(c: Float) = getColumnX(c, 2.5f, u, hw, gapWidth)
+        fun cx6(c: Float) = getColumnX(c, 2.5f, u, hw, gapWidth, gridCenterCol = 3.0f)
+        fun cx7(c: Float) = getColumnX(c, 3.0f, u, hw, gapWidth, gridCenterCol = 3.0f)
         fun ry(row: Int) = tp + dry + row * rs
 
-        listOf("1", "2", "3", "4", "5").forEachIndexed { i, l -> keys += Key(l, KeyType.CHAR, l, emptyList(), cx = cx5(i.toFloat()), cy = ry(0), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding) }
-        listOf("6", "7", "8", "9").forEachIndexed { i, l -> keys += Key(l, KeyType.CHAR, l, emptyList(), cx = cx6(i.toFloat() + 1f), cy = ry(1), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding) }
-        keys += Key("⌫", KeyType.DELETE, "DELETE", emptyList(), cx = cx6(5f), cy = ry(1), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
-        listOf("0", ",", ".", "-", "+").forEachIndexed { i, l -> keys += Key(l, KeyType.CHAR, l, emptyList(), cx = cx5(i.toFloat()), cy = ry(2), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding) }
-        keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("?123", "#+=", "𝔉"), cx = cx6(0f), cy = ry(3), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
-        keys += Key("😀", KeyType.EMOJI, "EMOJI", emptyList(), cx = cx6(1f), cy = ry(3), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
-
-        if (isSplitMode) {
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx6(2f), cy = ry(3), rx = dr, ry = dry, gapLeft = true, gapRight = true, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx6(3f), cy = ry(3), rx = dr, ry = dry, gapLeft = true, gapRight = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
-            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx6(4f), cy = ry(3), rx = dr, ry = dry, gapLeft = false, gapRight = true, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
-        } else {
-            keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx6(2f), cy = ry(3), rx = dr, ry = dry, gapRight = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
-            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx6(3f), cy = ry(3), rx = dr, ry = dry, gapLeft = false, gapRight = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
-            keys += Key("", KeyType.SPACE, " ", emptyList(), cx = cx6(4f), cy = ry(3), rx = dr, ry = dry, gapLeft = false, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+        // Fila 0 (6): ( ) 1 2 % #
+        listOf("(", ")", "1", "2", "%", "#").forEachIndexed { i, l ->
+            keys += Key(l, KeyType.CHAR, l, longPressAlternatives[l[0]] ?: emptyList(), cx = cx6(i.toFloat()), cy = ry(0), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
         }
 
-        keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = cx6(5f), cy = ry(3), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+        // Fila 1 (7): + - 3 0 4 = ␣
+        listOf("+", "-", "3", "0", "4", "=").forEachIndexed { i, l ->
+            keys += Key(l, KeyType.CHAR, l, longPressAlternatives[l[0]] ?: emptyList(), cx = cx7(i.toFloat()), cy = ry(1), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+        }
+        keys += Key(" ", KeyType.SPACE, " ", emptyList(), cx = cx7(6f), cy = ry(1), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+
+        // Fila 2 (6): * / 5 6 : ⌫
+        listOf("*", "/", "5", "6", ":").forEachIndexed { i, l ->
+            keys += Key(l, KeyType.CHAR, l, longPressAlternatives[l[0]] ?: emptyList(), cx = cx6(i.toFloat()), cy = ry(2), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+        }
+        keys += Key("⌫", KeyType.DELETE, "DELETE", emptyList(), cx = cx6(5f), cy = ry(2), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+
+        // Fila 3 (7): ABC , 7 8 9 . ↩
+        keys += Key("ABC", KeyType.TOGGLE, "ABC", listOf("?123", "#+=", "𝔉"), cx = cx7(0f), cy = ry(3), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+        listOf(",", "7", "8", "9", ".").forEachIndexed { i, l ->
+            keys += Key(l, KeyType.CHAR, l, longPressAlternatives[l[0]] ?: emptyList(), cx = cx7(i.toFloat() + 1f), cy = ry(3), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
+        }
+        keys += Key("↩", KeyType.ENTER, "ENTER", emptyList(), cx = cx7(6f), cy = ry(3), rx = dr, ry = dry, keyScale = hexKeyScale, cornerRounding = hexCornerRounding)
     }
 
     private fun buildHexNumericLayout(vw: Float, keys: MutableList<Key>) {

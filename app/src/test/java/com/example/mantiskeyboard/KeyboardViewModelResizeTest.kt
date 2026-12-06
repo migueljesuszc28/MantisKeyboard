@@ -1,6 +1,7 @@
 package com.example.mantiskeyboard
 
 import android.content.Context
+import android.os.Looper
 import androidx.datastore.preferences.core.edit
 import androidx.test.core.app.ApplicationProvider
 import com.example.mantiskeyboard.data.repository.ThemeUtils
@@ -9,14 +10,25 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE)
 class KeyboardViewModelResizeTest {
+
+    private fun awaitResizeMode(viewModel: KeyboardViewModel) {
+        val deadline = System.currentTimeMillis() + 10_000L
+        while (!viewModel.isResizeMode.value && System.currentTimeMillis() < deadline) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(10)
+        }
+        assertTrue("Expected resize mode to become active", viewModel.isResizeMode.value)
+    }
 
     @Test
     fun startResizeMode_exposesStoredLayoutTypeAndKeySizeBeforeResizeModeIsActive() = runBlocking {
@@ -30,7 +42,7 @@ class KeyboardViewModelResizeTest {
 
         val viewModel = KeyboardViewModel()
         viewModel.startResizeMode(context)
-        withTimeout(10_000) { viewModel.isResizeMode.first { it } }
+        awaitResizeMode(viewModel)
 
         assertEquals("qwerty", viewModel.resizeLayoutType.value)
         assertEquals(75, viewModel.resizeKeySizePercent.value)
@@ -45,7 +57,7 @@ class KeyboardViewModelResizeTest {
 
         val viewModel = KeyboardViewModel()
         viewModel.startResizeMode(context, isButtonNav = true)
-        withTimeout(10_000) { viewModel.isResizeMode.first { it } }
+        awaitResizeMode(viewModel)
 
         assertEquals(0, viewModel.tempBottomOffset.value)
     }
@@ -59,7 +71,7 @@ class KeyboardViewModelResizeTest {
 
         val viewModel = KeyboardViewModel()
         viewModel.startResizeMode(context, isButtonNav = false)
-        withTimeout(10_000) { viewModel.isResizeMode.first { it } }
+        awaitResizeMode(viewModel)
 
         assertEquals(30, viewModel.tempBottomOffset.value)
     }
@@ -85,7 +97,7 @@ class KeyboardViewModelResizeTest {
 
         val qwertyVm = KeyboardViewModel()
         qwertyVm.startResizeMode(context)
-        withTimeout(10_000) { qwertyVm.isResizeMode.first { it } }
+        awaitResizeMode(qwertyVm)
         assertEquals("qwerty", qwertyVm.resizeLayoutType.value)
         assertEquals(84, qwertyVm.resizeKeySizePercent.value)
 
@@ -95,7 +107,7 @@ class KeyboardViewModelResizeTest {
 
         val hexVm = KeyboardViewModel()
         hexVm.startResizeMode(context)
-        withTimeout(10_000) { hexVm.isResizeMode.first { it } }
+        awaitResizeMode(hexVm)
         assertEquals("default", hexVm.resizeLayoutType.value)
         assertEquals(62, hexVm.resizeKeySizePercent.value)
     }
@@ -159,7 +171,7 @@ class KeyboardViewModelResizeTest {
         val viewModel = KeyboardViewModel()
         viewModel.updateDockedCardHeightPx(920)
         viewModel.startResizeMode(context, isButtonNav = false)
-        withTimeout(10_000) { viewModel.isResizeMode.first { it } }
+        awaitResizeMode(viewModel)
 
         assertEquals(920, viewModel.lockedResizeCardHeightPx.value)
         viewModel.updateDockedCardHeightPx(1040)

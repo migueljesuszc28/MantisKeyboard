@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.*
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.os.Build
 import android.text.StaticLayout
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -48,6 +49,7 @@ class KeyboardRenderer(private val context: Context) {
     val pText = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     val pPopupBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     val pBackground = Paint(Paint.ANTI_ALIAS_FLAG).apply { isFilterBitmap = true }
+    private val ownedBitmaps = mutableListOf<Bitmap>()
 
     private fun imageVectorToDrawable(imageVector: ImageVector): Drawable {
         val density = Density(context)
@@ -143,25 +145,26 @@ class KeyboardRenderer(private val context: Context) {
         path.transform(matrix)
 
         canvas.drawPath(path, paint)
+        ownedBitmaps.add(bitmap)
         return BitmapDrawable(context.resources, bitmap)
     }
 
     // Icons
-    val iconShift: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_shift) }
-    val iconShiftActive: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_shift_active) }
-    val iconShiftFilled: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_shift_filled) }
+    val iconShift: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_shift)?.mutate() }
+    val iconShiftActive: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_shift_active)?.mutate() }
+    val iconShiftFilled: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_shift_filled)?.mutate() }
     val iconDelete: Drawable? by lazy { imageVectorToDrawable(Icons.AutoMirrored.Outlined.Backspace) }
     val iconDeleteFilled: Drawable? by lazy { imageVectorToDrawable(Icons.AutoMirrored.Filled.Backspace) }
-    val iconEnter: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_enter) }
-    val iconSend: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_send) }
-    val iconSearch: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_search) }
-    val iconDone: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_done) }
-    val iconGo: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_go) }
-    val iconEmoji: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_emoji) }
-    val iconEmojiFilled: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_emoji_filled) }
+    val iconEnter: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_enter)?.mutate() }
+    val iconSend: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_send)?.mutate() }
+    val iconSearch: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_search)?.mutate() }
+    val iconDone: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_done)?.mutate() }
+    val iconGo: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_go)?.mutate() }
+    val iconEmoji: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_emoji)?.mutate() }
+    val iconEmojiFilled: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_emoji_filled)?.mutate() }
     val iconPuzzle: Drawable? by lazy { imageVectorToDrawable(Icons.Outlined.Extension) }
-    val iconLanguage: Drawable? by lazy { ContextCompat.getDrawable(context, android.R.drawable.ic_menu_mapmode) }
-    val iconSpace: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_space) }
+    val iconLanguage: Drawable? by lazy { ContextCompat.getDrawable(context, android.R.drawable.ic_menu_mapmode)?.mutate() }
+    val iconSpace: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_space)?.mutate() }
 
     // Colors
     var colorFill = 0
@@ -224,6 +227,18 @@ class KeyboardRenderer(private val context: Context) {
         staticLayoutCache.clear()
     }
 
+    fun release() {
+        clearCaches()
+        pFill.maskFilter = null
+        pSpec.maskFilter = null
+        pPress.maskFilter = null
+        pStroke.maskFilter = null
+        ownedBitmaps.forEach { bmp ->
+            if (!bmp.isRecycled) bmp.recycle()
+        }
+        ownedBitmaps.clear()
+    }
+
     fun applyThemeColors(theme: KeyboardTheme) {
         colorFill = theme.keyBackgroundColor
         colorSpec = theme.keyBackgroundSpecialColor
@@ -269,21 +284,23 @@ class KeyboardRenderer(private val context: Context) {
 
         val fillAlpha = ((Color.alpha(colorFill) / 255f) * theme.keysOpacity * 255).toInt().coerceIn(0, 255)
         val specAlpha = ((Color.alpha(colorSpec) / 255f) * theme.keysOpacity * 255).toInt().coerceIn(0, 255)
-        val pressAlpha = if (Color.alpha(colorPress) < 255) {
-            Color.alpha(colorPress)
-        } else {
-            255
-        }
+        val pressAlpha = ((Color.alpha(colorPress) / 255f) * theme.keysOpacity * 255).toInt().coerceIn(0, 255)
+        val strokeAlpha = ((Color.alpha(colorStroke) / 255f) * theme.keysOpacity * 255).toInt().coerceIn(0, 255)
         pFill.alpha = fillAlpha
         pSpec.alpha = specAlpha
         pPress.alpha = pressAlpha
+        pStroke.color = ColorUtils.setAlphaComponent(colorStroke, strokeAlpha)
     }
 
     fun applyTheme(theme: KeyboardTheme, view: View) {
         applyThemeColors(theme)
 
         if (theme.keysBlur > 0.1f) {
-            view.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+                view.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+            } else {
+                view.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            }
             val radius = theme.keysBlur.coerceAtLeast(0.1f)
             val filter = BlurMaskFilter(radius, BlurMaskFilter.Blur.NORMAL)
             pFill.maskFilter = filter
@@ -323,6 +340,38 @@ class KeyboardRenderer(private val context: Context) {
     var qwertyKeyCornerFactor: Float = 1.0f
     var spaceSwipeProgress: Float = 0f
 
+    internal fun isSpecialKey(key: KeyboardLayoutEngine.Key, themeId: String): Boolean {
+        if (layoutMode == KeyboardLayoutEngine.LayoutMode.PURE_NUMERIC && themeId == "m3_dynamic") {
+            return when (key.type) {
+                KeyboardLayoutEngine.KeyType.TOGGLE,
+                KeyboardLayoutEngine.KeyType.DELETE,
+                KeyboardLayoutEngine.KeyType.ENTER,
+                KeyboardLayoutEngine.KeyType.SPACE -> true
+                KeyboardLayoutEngine.KeyType.CHAR -> key.value.length == 1 && key.value[0].isDigit()
+                else -> false
+            }
+        }
+        return when (key.type) {
+            KeyboardLayoutEngine.KeyType.TOGGLE,
+            KeyboardLayoutEngine.KeyType.ENTER,
+            KeyboardLayoutEngine.KeyType.SYMBOL_PAGE,
+            KeyboardLayoutEngine.KeyType.FONT_PAGE,
+            KeyboardLayoutEngine.KeyType.EMOJI,
+            KeyboardLayoutEngine.KeyType.FUNCTIONS,
+            KeyboardLayoutEngine.KeyType.CLIPBOARD,
+            KeyboardLayoutEngine.KeyType.LANGUAGE,
+            KeyboardLayoutEngine.KeyType.DELETE -> true
+            KeyboardLayoutEngine.KeyType.CHAR -> when (layoutMode) {
+                KeyboardLayoutEngine.LayoutMode.PURE_NUMERIC ->
+                    key.value.isEmpty() || !key.value[0].isDigit()
+                KeyboardLayoutEngine.LayoutMode.NUMERIC ->
+                    themeId == "m3_dynamic" && key.value.length == 1 && key.value[0].isDigit()
+                else -> false
+            }
+            else -> false
+        }
+    }
+
     fun drawSingleKey(
         canvas: Canvas,
         key: KeyboardLayoutEngine.Key,
@@ -334,23 +383,22 @@ class KeyboardRenderer(private val context: Context) {
         overrideCx: Float? = null
     ) {
         val themeObj = theme ?: return
-        val individualColor = themeObj.individualKeyColors[key.value]
+        val rawIndividualColor = themeObj.individualKeyColors[key.value]
+        val individualColor = if (
+            themeObj.id == "default" &&
+            layoutMode != KeyboardLayoutEngine.LayoutMode.NUMERIC &&
+            layoutMode != KeyboardLayoutEngine.LayoutMode.PURE_NUMERIC &&
+            key.type == KeyboardLayoutEngine.KeyType.CHAR &&
+            key.value.length == 1 &&
+            key.value[0] in '0'..'9'
+        ) {
+            null
+        } else {
+            rawIndividualColor
+        }
         val activeBgColor: Int
 
-        val isSpecialKey = when (key.type) {
-            KeyboardLayoutEngine.KeyType.TOGGLE,
-            KeyboardLayoutEngine.KeyType.ENTER,
-            KeyboardLayoutEngine.KeyType.SYMBOL_PAGE,
-            KeyboardLayoutEngine.KeyType.FONT_PAGE,
-            KeyboardLayoutEngine.KeyType.EMOJI,
-            KeyboardLayoutEngine.KeyType.FUNCTIONS,
-            KeyboardLayoutEngine.KeyType.CLIPBOARD,
-            KeyboardLayoutEngine.KeyType.LANGUAGE,
-            KeyboardLayoutEngine.KeyType.DELETE -> true
-            KeyboardLayoutEngine.KeyType.CHAR ->
-                layoutMode == KeyboardLayoutEngine.LayoutMode.PURE_NUMERIC && (key.value.isEmpty() || !key.value[0].isDigit())
-            else -> false
-        }
+        val isSpecialKey = isSpecialKey(key, themeObj.id)
 
         val isShiftActive = key.type == KeyboardLayoutEngine.KeyType.SHIFT && (shifted || capsLock)
         val isActionKey = isSpecialKey || key.type == KeyboardLayoutEngine.KeyType.SHIFT || individualColor != null
@@ -365,6 +413,9 @@ class KeyboardRenderer(private val context: Context) {
                         val baseActionBg = individualColor ?: if (key.type == KeyboardLayoutEngine.KeyType.SHIFT) colorShiftInactive else colorSpec
                         ColorUtils.blendARGB(baseActionBg, colorSpecialText ?: colorText, 0.16f)
                     }
+                    themeObj.id == "default" &&
+                        key.type == KeyboardLayoutEngine.KeyType.CHAR &&
+                        individualColor != null -> individualColor
                     else -> colorPress
                 }
                 pPress.color = resolvedPressColor
@@ -391,21 +442,15 @@ class KeyboardRenderer(private val context: Context) {
         }
         val baseAlpha = Color.alpha(baseColor)
         val targetAlpha = ((baseAlpha / 255f) * themeObj.keysOpacity * 255).toInt().coerceIn(0, 255)
-        fill.alpha = if (pressed) {
-            if (baseAlpha < 255) {
-                (targetAlpha * 1.6f).toInt().coerceIn(0, 255)
-            } else {
-                255
-            }
-        } else {
-            targetAlpha
-        }
+        fill.alpha = targetAlpha
 
         if (!isFlatTransparentPress) {
             canvas.drawPath(key.path, fill)
 
-            if (strokeWidth > 0) {
+            if (strokeWidth > 0f && Color.alpha(colorStroke) > 0) {
                 val oldWidth = pStroke.strokeWidth
+                val strokeAlpha = ((Color.alpha(colorStroke) / 255f) * themeObj.keysOpacity * 255).toInt().coerceIn(0, 255)
+                pStroke.color = ColorUtils.setAlphaComponent(colorStroke, strokeAlpha)
                 pStroke.strokeWidth = strokeWidth / appliedScale
                 canvas.drawPath(key.strokePath, pStroke)
                 pStroke.strokeWidth = oldWidth
@@ -577,11 +622,10 @@ class KeyboardRenderer(private val context: Context) {
                     key.type == KeyboardLayoutEngine.KeyType.LANGUAGE -> colorIcon
                 else -> textColorCalculated
             }
-            val mutated = dr.mutate()
-            mutated.setTint(tint)
-            mutated.alpha = contentAlpha
-            mutated.draw(canvas)
-            mutated.alpha = 255
+            dr.setTint(tint)
+            dr.alpha = contentAlpha
+            dr.draw(canvas)
+            dr.alpha = 255
         } else {
             pText.color = textColorCalculated
             pText.alpha = contentAlpha
@@ -599,8 +643,9 @@ class KeyboardRenderer(private val context: Context) {
                 val spread = baseOffset + chevronSize * 0.65f * spaceSwipeProgress
                 val oldStroke = pStroke.strokeWidth
                 val oldColor = pStroke.color
-                pStroke.color = textColorCalculated
-                pStroke.alpha = (195f * spaceSwipeProgress * (contentAlpha / 255f)).toInt().coerceIn(0, 255)
+                val oldAlpha = pStroke.alpha
+                val chevronAlpha = (195f * spaceSwipeProgress * (contentAlpha / 255f)).toInt().coerceIn(0, 255)
+                pStroke.color = ColorUtils.setAlphaComponent(textColorCalculated, chevronAlpha)
                 pStroke.strokeWidth = max(2.2f, chevronSize * 0.22f)
 
                 // Chevron izquierdo (‹)
@@ -615,7 +660,7 @@ class KeyboardRenderer(private val context: Context) {
 
                 pStroke.strokeWidth = oldStroke
                 pStroke.color = oldColor
-                pStroke.alpha = 255
+                pStroke.alpha = oldAlpha
             }
             if (showLongPressIndicators && key.alternatives.isNotEmpty()) {
                 val dotR = if (key.isRectangular) min(key.rx, key.ry) * 0.085f else key.rx * 0.08f

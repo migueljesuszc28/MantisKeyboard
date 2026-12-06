@@ -32,6 +32,7 @@ fun KeyboardPreview(
     onKeyClick: ((KeyboardLayoutEngine.Key) -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val currentOnKeyClick by rememberUpdatedState(onKeyClick)
     val initialPrefs = remember(context) { ThemeUtils.getPreferencesSync(context) }
     val prefs by ThemeUtils.getDataStore(context).data.collectAsState(initial = initialPrefs)
     val layoutType = ThemeUtils.getLayoutType(prefs)
@@ -173,7 +174,7 @@ fun KeyboardPreview(
                             override fun onLongPressSelect(char: String) {}
                             override fun onSymbolPageChange(page: String) {}
                             override fun onKeyClick(key: KeyboardLayoutEngine.Key) {
-                                onKeyClick?.invoke(key)
+                                currentOnKeyClick?.invoke(key)
                             }
                         }
                     }
@@ -189,6 +190,10 @@ fun KeyboardPreview(
                     if (view.showNumberRow != showNumberRow) {
                         view.showNumberRow = showNumberRow
                     }
+                },
+                onRelease = { view ->
+                    view.listener = null
+                    view.clearTransientTouchState(dismissPopups = true)
                 },
                 modifier = Modifier.fillMaxWidth()
             )

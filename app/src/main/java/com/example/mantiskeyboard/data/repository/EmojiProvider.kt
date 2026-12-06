@@ -198,6 +198,14 @@ object EmojiProvider {
     }
 
     fun onEmojiCompatInitialized() {
+        if (emojiSupportEvaluatorOverride == null) {
+            val emojiCompatReady = try {
+                EmojiCompat.isConfigured() && EmojiCompat.get().loadState == EmojiCompat.LOAD_STATE_SUCCEEDED
+            } catch (_: Throwable) {
+                false
+            }
+            if (!emojiCompatReady) return
+        }
         supportCache = ConcurrentHashMap()
         if (rawCategories.isNotEmpty()) {
             rebuildVisibleCatalog()
@@ -948,23 +956,6 @@ object EmojiProvider {
         return grid
     }
 
-    fun hasVariations(emoji: String): Boolean {
-        val grid = getEmojiVariationGrid(emoji)
-        if (grid.isEmpty()) return false
-        val uniqueCount = grid.flatten().distinct().size
-        return uniqueCount > 1
-    }
-
-    fun getEmojiVariations(emoji: String): List<String> = getEmojiFamily(emoji).allVariations
-
-    fun supportsSkinTone(emoji: String): Boolean {
-        val family = emojiToFamily[emoji]
-        if (family != null) {
-            return family.allVariations.any { variant -> !skinVariantsMap[variant].isNullOrEmpty() }
-        }
-        return !skinVariantsMap[emoji.replace(skinToneRegex, "")].isNullOrEmpty()
-    }
-
     fun applySkinTone(emoji: String, modifier: String): String {
         val baseEmoji = emoji.replace(skinToneRegex, "")
         if (modifier.isEmpty()) return baseEmoji
@@ -984,10 +975,22 @@ object EmojiProvider {
         return emoji
     }
 
+    fun resolvePreferredVariant(
+        emoji: String,
+        stickyVariants: Map<String, String>
+    ): String {
+        if (emoji.isBlank() || stickyVariants.isEmpty()) return emoji
+        val canonical = getCanonicalEmoji(emoji)
+        val preferred = stickyVariants[canonical] ?: stickyVariants[emoji] ?: return emoji
+        if (preferred.isBlank()) return emoji
+        return if (isEmojiSupported(preferred)) preferred else emoji
+    }
+
     fun searchContextualEmojis(
         query: String,
         locale: String = "es",
-        limit: Int = 2
+        limit: Int = 2,
+        stickyVariants: Map<String, String> = emptyMap()
     ): List<String> {
         val normQuery = normalizeText(query)
         if (normQuery.length < 2) return emptyList()
@@ -998,7 +1001,12 @@ object EmojiProvider {
             if (!exactHits.isNullOrEmpty()) {
                 val supportedHits = exactHits.filter { isEmojiSupported(it) }
                 if (supportedHits.isNotEmpty()) {
-                    return if (supportedHits.size <= limit) supportedHits else supportedHits.take(limit)
+                    val resolvedHits = if (stickyVariants.isEmpty()) {
+                        supportedHits
+                    } else {
+                        supportedHits.map { resolvePreferredVariant(it, stickyVariants) }.distinct()
+                    }
+                    return if (resolvedHits.size <= limit) resolvedHits else resolvedHits.take(limit)
                 }
             }
         }

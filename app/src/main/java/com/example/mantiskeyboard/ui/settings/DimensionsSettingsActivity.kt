@@ -678,6 +678,11 @@ private fun KeyDimensionPreviewSection(
 ) {
     val context = LocalContext.current
     val renderer = remember(context) { KeyboardRenderer(context) }
+    DisposableEffect(renderer) {
+        onDispose {
+            renderer.release()
+        }
+    }
 
     val keyScale = (keySizePercent.coerceIn(50, 100)) / 100f
     val popupScale = (popupScalePercent.coerceIn(40, 150)) / 100f

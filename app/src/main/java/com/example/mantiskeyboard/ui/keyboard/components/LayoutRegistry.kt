@@ -18,6 +18,7 @@ object LayoutRegistry {
         ')' to listOf("}", "]", ">"),
         '.' to listOf("·", "…"),
         ',' to listOf(";", ":"),
+        ':' to listOf(";", "÷"),
         '-' to listOf("—", "_", "¯", "•", "·"),
         '+' to listOf("±"),
         '*' to listOf("★", "✝", "‡"),

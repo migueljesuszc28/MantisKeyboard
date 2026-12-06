@@ -45,6 +45,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -62,7 +64,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -149,9 +150,11 @@ fun FunctionsPanel(
 
     val isDragging = draggedAction != null
 
-    // Sincronizar orden local inmediatamente con el StateFlow cuando no hay un arrastre activo
-    if (!isDragging && workingPanelOrder != persistedPanelOrder) {
-        workingPanelOrder = persistedPanelOrder
+    // Sincronizar orden local con el StateFlow cuando no hay un arrastre activo
+    LaunchedEffect(persistedPanelOrder, isDragging) {
+        if (!isDragging && workingPanelOrder != persistedPanelOrder) {
+            workingPanelOrder = persistedPanelOrder
+        }
     }
 
     var rootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
@@ -503,9 +506,12 @@ fun FunctionsPanel(
             val ghostExitScale = remember { Animatable(1.12f) }
 
             val activeDragged = draggedAction
-            if (activeDragged != null) {
-                lastDraggedAction = activeDragged
-                lastGhostCenter = dragPointerInRoot - dragTouchOffsetInItem
+            val currentDragged by rememberUpdatedState(activeDragged)
+            SideEffect {
+                if (activeDragged != null) {
+                    lastDraggedAction = activeDragged
+                    lastGhostCenter = dragPointerInRoot - dragTouchOffsetInItem
+                }
             }
 
             LaunchedEffect(activeDragged) {
@@ -513,19 +519,24 @@ fun FunctionsPanel(
                     ghostExitAlpha.snapTo(1f)
                     ghostExitScale.snapTo(1.12f)
                 } else if (lastDraggedAction != null) {
-                    coroutineScope {
-                        launch {
-                            ghostExitScale.animateTo(0.86f, tween(110, easing = FastOutSlowInEasing))
+                    try {
+                        coroutineScope {
+                            launch {
+                                ghostExitScale.animateTo(0.86f, tween(110, easing = FastOutSlowInEasing))
+                            }
+                            launch {
+                                ghostExitAlpha.animateTo(0f, tween(95))
+                            }
                         }
-                        launch {
-                            ghostExitAlpha.animateTo(0f, tween(95))
+                    } finally {
+                        if (currentDragged == null) {
+                            lastDraggedAction = null
                         }
                     }
-                    lastDraggedAction = null
                 }
             }
 
-            val visibleGhostAction = activeDragged ?: if (ghostExitAlpha.value > 0.01f) lastDraggedAction else null
+            val visibleGhostAction = activeDragged ?: lastDraggedAction
             if (visibleGhostAction != null) {
                 val draggedVisuals = visibleGhostAction.resolveVisuals(
                     currentLocale = currentLocale,
@@ -533,23 +544,27 @@ fun FunctionsPanel(
                     isFloatingMode = isFloatingMode,
                     isSplitMode = isSplitMode
                 )
-                val activeDragScale by animateFloatAsState(
+                val activeDragScaleState: State<Float> = animateFloatAsState(
                     targetValue = if (hoveredBarSlot != null) 0.92f else 1.12f,
                     animationSpec = spring(dampingRatio = 0.72f, stiffness = 550f),
                     label = "drag_ghost_scale"
                 )
-                val targetDragScale = if (activeDragged == null) ghostExitScale.value else activeDragScale
-                val targetCenter = if (activeDragged != null) {
-                    dragPointerInRoot - dragTouchOffsetInItem
-                } else {
-                    lastGhostCenter
-                }
 
                 FloatingDraggedQuickAction(
                     icon = draggedVisuals.icon,
                     theme = theme,
                     accentColor = accentColor,
                     modifier = Modifier.graphicsLayer {
+                        val targetCenter = if (activeDragged != null) {
+                            dragPointerInRoot - dragTouchOffsetInItem
+                        } else {
+                            lastGhostCenter
+                        }
+                        val targetDragScale = if (activeDragged == null) {
+                            ghostExitScale.value
+                        } else {
+                            activeDragScaleState.value
+                        }
                         translationX = targetCenter.x - dragGhostHalfSizePx
                         translationY = targetCenter.y - dragGhostHalfSizePx
                         scaleX = targetDragScale

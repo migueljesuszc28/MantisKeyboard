@@ -54,6 +54,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -221,19 +222,23 @@ fun FloatingKeyboardContainer(
                 .width(scaledWidth)
                 .wrapContentHeight()
                 .padding(4.dp)
+                .onSizeChanged { size ->
+                    measuredCardWidthPx = size.width.toFloat()
+                    measuredCardHeightPx = size.height.toFloat()
+                }
                 .onGloballyPositioned { coordinates ->
-                    measuredCardWidthPx = coordinates.size.width.toFloat()
-                    measuredCardHeightPx = coordinates.size.height.toFloat()
-                    val bounds = coordinates.boundsInWindow()
-                    val rect = android.graphics.Rect(
-                        bounds.left.roundToInt(),
-                        bounds.top.roundToInt(),
-                        bounds.right.roundToInt(),
-                        bounds.bottom.roundToInt()
-                    )
-                    if (rect != lastReportedRect) {
-                        lastReportedRect = rect
-                        viewModel.updateFloatingCardRect(rect)
+                    if (!enterProgress.isRunning && enterProgress.value >= 0.99f) {
+                        val bounds = coordinates.boundsInWindow()
+                        val rect = android.graphics.Rect(
+                            bounds.left.roundToInt(),
+                            bounds.top.roundToInt(),
+                            bounds.right.roundToInt(),
+                            bounds.bottom.roundToInt()
+                        )
+                        if (rect != lastReportedRect) {
+                            lastReportedRect = rect
+                            viewModel.updateFloatingCardRect(rect)
+                        }
                     }
                 }
         ) {
@@ -266,7 +271,6 @@ fun FloatingKeyboardContainer(
                             )
                     ) {
                         val img = backgroundImage
-                        val hasImg = img != null && !img.isRecycled
                         val isDark = Color(theme.keyTextColor).luminance() > 0.5f
 
                         // Capa 1: Registro del Backdrop (imagen, scrim ambiental Glass o color sólido del tema)
@@ -276,9 +280,9 @@ fun FloatingKeyboardContainer(
                                 .clip(cardShape)
                                 .layerBackdrop(backdrop)
                         ) {
-                            if (hasImg) {
+                            if (img != null && !img.isRecycled) {
                                 Image(
-                                    bitmap = img!!.asImageBitmap(),
+                                    bitmap = img.asImageBitmap(),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .fillMaxSize()

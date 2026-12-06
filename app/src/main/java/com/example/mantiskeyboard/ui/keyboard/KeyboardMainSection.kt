@@ -59,8 +59,10 @@ fun KeyboardMainSection(
     val isEmojiSearchActive by viewModel.isEmojiSearchActive.collectAsState()
     val isCredentialsSearchActive by viewModel.isCredentialsSearchActive.collectAsState()
     val editingClipboardItem by viewModel.editingClipboardItem.collectAsState()
-    val isClipboardEditActive = editingClipboardItem != null
-    val isSearchActive = isEmojiSearchActive || isCredentialsSearchActive || isClipboardEditActive
+    val isClipboardEditActive = currentView == "clipboard" && editingClipboardItem != null
+    val isSearchActive = (currentView == "emoji" && isEmojiSearchActive) ||
+        (currentView == "credentials" && isCredentialsSearchActive) ||
+        isClipboardEditActive
     val inlinePanelHeight = if (isClipboardEditActive) 132.dp else 180.dp
     val animatedTopPaddingState = animateDpAsState(
         targetValue = if (isSearchActive) inlinePanelHeight else 0.dp,
@@ -215,6 +217,9 @@ fun KeyboardMainSection(
             }
         },
         update = { view ->
+            if (service != null && service.mKeyboardView !== view) {
+                service.mKeyboardView = view
+            }
             view.isResizeMode = isResizeMode
             view.hasPendingCommittedHeight = committedKeyboardHeight != null
             view.sharedTypeface = selectedTypeface
@@ -253,6 +258,13 @@ fun KeyboardMainSection(
 
             view.listener = keyboardListener
         },
+        onRelease = { view ->
+            view.clearTransientTouchState(dismissPopups = true)
+            view.listener = null
+            if (service?.mKeyboardView === view) {
+                service.mKeyboardView = null
+            }
+        },
         modifier = Modifier
             .fillMaxWidth()
             .layout { measurable, constraints ->
@@ -279,8 +291,10 @@ fun BoxScope.PanelsSection(
     val isEmojiSearchActive by viewModel.isEmojiSearchActive.collectAsState()
     val isCredentialsSearchActive by viewModel.isCredentialsSearchActive.collectAsState()
     val editingClipboardItem by viewModel.editingClipboardItem.collectAsState()
-    val isClipboardEditActive = editingClipboardItem != null
-    val isSearchActive = isEmojiSearchActive || isCredentialsSearchActive || isClipboardEditActive
+    val isClipboardEditActive = currentView == "clipboard" && editingClipboardItem != null
+    val isSearchActive = (currentView == "emoji" && isEmojiSearchActive) ||
+        (currentView == "credentials" && isCredentialsSearchActive) ||
+        isClipboardEditActive
     val targetInlineHeight = if (isClipboardEditActive || currentView == "clipboard") 132.dp else 226.dp
     val animatedInlineHeightState = animateDpAsState(
         targetValue = targetInlineHeight,

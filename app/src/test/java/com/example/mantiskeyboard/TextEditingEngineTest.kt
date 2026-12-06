@@ -5,6 +5,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnectionWrapper
 import androidx.test.core.app.ApplicationProvider
 import com.example.mantiskeyboard.logic.engine.PredictionEngine
 import com.example.mantiskeyboard.logic.engine.TouchPoint
@@ -373,5 +374,275 @@ class TextEditingEngineTest {
                 onStateUpdated = {}
             )
         )
+    }
+
+    @Test
+    fun testPlainCharsSkipBatchEditAndAutocorrectNeverNestsBatchEdits() {
+        val touchPoints = CopyOnWriteArrayList<TouchPoint>()
+        var currentDepth = 0
+        var maxDepth = 0
+        var beginCalls = 0
+        var endCalls = 0
+
+        val delegateIc = BaseInputConnection(View(context), true)
+        val trackingIc = object : InputConnectionWrapper(delegateIc, true) {
+            override fun beginBatchEdit(): Boolean {
+                beginCalls++
+                currentDepth++
+                if (currentDepth > maxDepth) maxDepth = currentDepth
+                super.beginBatchEdit()
+                return true
+            }
+
+            override fun endBatchEdit(): Boolean {
+                endCalls++
+                currentDepth--
+                super.endBatchEdit()
+                return true
+            }
+        }
+
+        // Plain characters must NOT invoke beginBatchEdit/endBatchEdit directly
+        listOf("c", "a", "n", "c", "i", "o", "n").forEach { ch ->
+            assertTrue(
+                textEditingEngine.handleChar(
+                    text = ch,
+                    ic = trackingIc,
+                    keyboardView = null,
+                    autoCorrect = true,
+                    autoCorrectForField = true,
+                    doubleSpacePeriod = true,
+                    allowPersonalizedLearning = false,
+                    currentWordTouchPoints = touchPoints,
+                    symbolsTypedCount = 0,
+                    onSymbolsTypedCountChanged = {},
+                    onStateUpdated = {}
+                )
+            )
+        }
+        assertEquals("Plain characters should not open batch edits", 0, beginCalls)
+        assertEquals(0, endCalls)
+
+        // Autocorrect on space should use at most 1 flat batch edit (never nested)
+        assertTrue(
+            textEditingEngine.handleChar(
+                text = " ",
+                ic = trackingIc,
+                keyboardView = null,
+                autoCorrect = true,
+                autoCorrectForField = true,
+                doubleSpacePeriod = true,
+                allowPersonalizedLearning = false,
+                currentWordTouchPoints = touchPoints,
+                symbolsTypedCount = 0,
+                onSymbolsTypedCountChanged = {},
+                onStateUpdated = {}
+            )
+        )
+        assertEquals("canción ", delegateIc.editable.toString())
+        assertEquals("Batch edit depth must return to 0", 0, currentDepth)
+        assertEquals("Autocorrect should use exactly 1 flat batch edit", 1, beginCalls)
+        assertTrue("Batch edits must never nest (maxDepth=$maxDepth)", maxDepth <= 1)
+        assertEquals(beginCalls, endCalls)
+    }
+
+    @Test
+    fun testBatchEditAlwaysBalancesWhenInputConnectionThrows() {
+        var currentDepth = 0
+        val throwingIc = object : BaseInputConnection(View(context), true) {
+            init {
+                editable?.append("cancion")
+            }
+
+            override fun beginBatchEdit(): Boolean {
+                currentDepth++
+                return true
+            }
+
+            override fun endBatchEdit(): Boolean {
+                currentDepth--
+                return true
+            }
+
+            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                throw IllegalStateException("Simulated remote editor failure")
+            }
+        }
+
+        val replaced = textEditingEngine.replaceLastWord("canción ", throwingIc)
+        assertFalse(replaced)
+        assertEquals("endBatchEdit must run in finally even when commitText throws", 0, currentDepth)
+
+        val enterOk = textEditingEngine.handleEnter(
+            ic = throwingIc,
+            editorInfo = EditorInfo().apply { imeOptions = EditorInfo.IME_ACTION_NONE },
+            allowPersonalizedLearning = false,
+            autoCorrect = true,
+            autoCorrectForField = true,
+            onStateUpdated = {}
+        )
+        assertFalse(enterOk)
+        assertEquals("endBatchEdit must balance after handleEnter exception", 0, currentDepth)
+    }
+
+    @Test
+    fun testWithBatchEditDoesNotCallEndBatchEditWhenBeginReturnsFalse() {
+        var endCalls = 0
+        val rejectedBatchIc = object : BaseInputConnection(View(context), true) {
+            init {
+                editable?.append("cancion")
+            }
+
+            override fun beginBatchEdit(): Boolean = false
+
+            override fun endBatchEdit(): Boolean {
+                endCalls++
+                return true
+            }
+
+            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean = true
+
+            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean = true
+        }
+
+        assertTrue(textEditingEngine.replaceLastWord("canción ", rejectedBatchIc))
+        assertEquals("endBatchEdit must not be called if beginBatchEdit returned false", 0, endCalls)
+    }
+
+    @Test
+    fun testDeleteFailureShortCircuitsCommitInBatchEdits() {
+        val touchPoints = CopyOnWriteArrayList<TouchPoint>()
+        var commitCalls = 0
+        val noDeleteIc = object : BaseInputConnection(View(context), true) {
+            init {
+                editable?.append("hola ")
+            }
+
+            override fun getTextBeforeCursor(length: Int, flags: Int): CharSequence =
+                editable.toString().takeLast(length)
+
+            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean = false
+
+            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                commitCalls++
+                return super.commitText(text, newCursorPosition)
+            }
+        }
+
+        // 1. Double-space period
+        textEditingEngine.lastKeyWasSpace = true
+        textEditingEngine.lastKeyTime = System.currentTimeMillis()
+        assertFalse(
+            textEditingEngine.handleChar(
+                text = " ",
+                ic = noDeleteIc,
+                keyboardView = null,
+                autoCorrect = false,
+                autoCorrectForField = false,
+                doubleSpacePeriod = true,
+                allowPersonalizedLearning = false,
+                currentWordTouchPoints = touchPoints,
+                symbolsTypedCount = 0,
+                onSymbolsTypedCountChanged = {},
+                onStateUpdated = {}
+            )
+        )
+        assertEquals("commitText must not run if double-space delete fails", 0, commitCalls)
+
+        // 2. Non-autocorrect punctuation trim
+        assertFalse(
+            textEditingEngine.handleChar(
+                text = ".",
+                ic = noDeleteIc,
+                keyboardView = null,
+                autoCorrect = false,
+                autoCorrectForField = false,
+                doubleSpacePeriod = false,
+                allowPersonalizedLearning = false,
+                currentWordTouchPoints = touchPoints,
+                symbolsTypedCount = 0,
+                onSymbolsTypedCountChanged = {},
+                onStateUpdated = {}
+            )
+        )
+        assertEquals("commitText must not run if punctuation space trim fails", 0, commitCalls)
+
+        // 3. Undo autocorrect
+        textEditingEngine.lastAutoCorrection = TextEditingEngine.LastCorrection(
+            original = "hola",
+            corrected = "hola",
+            separator = " "
+        )
+        noDeleteIc.editable?.clear()
+        noDeleteIc.editable?.append("hola ")
+        assertFalse(
+            textEditingEngine.handleDelete(
+                ic = noDeleteIc,
+                keyboardView = null,
+                undoCorrectionOnBackspace = true,
+                currentWordTouchPoints = touchPoints,
+                symbolsTypedCount = 0,
+                allowPersonalizedLearning = false,
+                onSymbolsTypedCountChanged = {},
+                onStateUpdated = {}
+            )
+        )
+        assertEquals("commitText must not run if undo delete fails", 0, commitCalls)
+    }
+
+    @Test
+    fun testHandleEnterDoesNotCommitNewlineOrLearnWhenReplacementOrCommitFails() {
+        val uniqueWord = "cancion"
+        val uniqueTypo = "hkla"
+        predictionEngine.removeLearnedWord(uniqueTypo)
+
+        val committedTexts = mutableListOf<String>()
+        val failNewlineIc = object : BaseInputConnection(View(context), true) {
+            init {
+                editable?.append(uniqueWord)
+            }
+
+            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                committedTexts.add(text?.toString() ?: "")
+                if (text?.toString() == "\n") return false
+                return super.commitText(text, newCursorPosition)
+            }
+        }
+
+        val accepted = textEditingEngine.handleEnter(
+            ic = failNewlineIc,
+            editorInfo = EditorInfo().apply { imeOptions = EditorInfo.IME_ACTION_NONE },
+            allowPersonalizedLearning = true,
+            autoCorrect = true,
+            autoCorrectForField = true,
+            onStateUpdated = {}
+        )
+        assertFalse(accepted)
+        assertEquals(null, textEditingEngine.lastAutoCorrection)
+
+        // If replacement itself fails, newline must not be committed
+        committedTexts.clear()
+        val failReplaceIc = object : BaseInputConnection(View(context), true) {
+            init {
+                editable?.append(uniqueWord)
+            }
+
+            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                committedTexts.add(text?.toString() ?: "")
+                return false
+            }
+        }
+
+        val replacedAndEntered = textEditingEngine.handleEnter(
+            ic = failReplaceIc,
+            editorInfo = EditorInfo().apply { imeOptions = EditorInfo.IME_ACTION_NONE },
+            allowPersonalizedLearning = true,
+            autoCorrect = true,
+            autoCorrectForField = true,
+            onStateUpdated = {}
+        )
+        assertFalse(replacedAndEntered)
+        assertFalse("Newline must not be committed when word replacement failed", committedTexts.contains("\n"))
+        assertEquals(null, textEditingEngine.lastAutoCorrection)
     }
 }
