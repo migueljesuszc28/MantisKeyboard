@@ -210,6 +210,8 @@
     <string name="section_typing_correction">Typing &amp; Correction</string>
     <string name="setting_gesture_typing">Glide typing</string>
     <string name="setting_gesture_typing_summary">Type words by sliding your finger across keys</string>
+    <string name="setting_n_swipe_enye">Swipe up on N for Ñ</string>
+    <string name="setting_n_swipe_enye_summary">Slide upward on the N key to type the letter Ñ</string>
     <string name="setting_auto_correct">Auto-correction</string>
     <string name="setting_auto_correct_summary">Automatically correct words when pressing space</string>
     <string name="setting_undo_correction">Undo correction on backspace</string>
@@ -331,6 +333,7 @@
     <!-- Biometric Authentication (BiometricAuthActivity) -->
     <string name="biometric_keyboard_title">Keyboard Authentication</string>
     <string name="biometric_keyboard_subtitle">Unlock your saved passwords</string>
+    <string name="biometric_auth_unavailable">Biometric authentication is currently unavailable</string>
 
     <!-- Personal Dictionary (UserDictionaryActivity) -->
     <string name="sort_words_desc">Sort words</string>

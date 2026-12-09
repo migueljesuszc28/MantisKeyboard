@@ -209,10 +209,7 @@ class ThemeEditorActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         if (isFinishing) {
-            val appCtx = applicationContext
-            CoroutineScope(Dispatchers.IO).launch {
-                ThemeUtils.cleanupOrphanedBackgroundImages(appCtx)
-            }
+            ThemeUtils.scheduleOrphanedBackgroundCleanup(applicationContext)
         }
     }
 }

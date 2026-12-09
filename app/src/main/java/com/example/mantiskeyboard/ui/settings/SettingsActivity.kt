@@ -389,8 +389,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                             onSelect = { value ->
                                 showAppLangDialog = false
                                 scope.launch {
-                                    ThemeUtils.cachedAppLanguage = value
-                                    dataStore.edit { it[ThemeUtils.APP_LANGUAGE] = value }
+                                    ThemeUtils.saveAppLanguage(context, value)
                                     AppCompatDelegate.setApplicationLocales(
                                         LocaleListCompat.forLanguageTags(value)
                                     )
@@ -751,6 +750,14 @@ fun SettingsScreen(onBack: () -> Unit) {
                         key = ThemeUtils.GESTURE_TYPING_ENABLED,
                         defaultValue = true,
                         icon = Icons.Default.Gesture,
+                        context = context
+                    )
+                    SettingsGap()
+                    SwitchPreference(
+                        title = stringResource(R.string.setting_n_swipe_enye),
+                        subtitle = stringResource(R.string.setting_n_swipe_enye_summary),
+                        key = ThemeUtils.N_SWIPE_ENYE_ENABLED,
+                        defaultValue = true,
                         context = context
                     )
                     SettingsGap()

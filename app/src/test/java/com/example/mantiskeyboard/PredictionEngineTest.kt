@@ -859,4 +859,395 @@ class PredictionEngineTest {
         predictionEngine.removeLearnedWord("mantis")
         predictionEngine.initialize("es")
     }
+
+    @Test
+    fun testSingleAccidentalLocalBigramDoesNotBeatStrongBinaryBigram() {
+        predictionEngine.learnFromInput("zapatilla", prev1 = "de")
+        val nextAfterDe = predictionEngine.getSuggestions("", previousWord = "de", limit = 3)
+            .map { it.text.lowercase() }
+        assertFalse("Un bigrama accidental único no debe desplazar al primer lugar los bigramas fuertes de 'de': $nextAfterDe", nextAfterDe.firstOrNull() == "zapatilla")
+        predictionEngine.removeLearnedWord("zapatilla")
+    }
+
+    @Test
+    fun testGestureRepeatedNonAdjacentLetters() {
+        val keyMap = listOf(
+            PredictionEngine.CharPoint('b', 500f, 300f),
+            PredictionEngine.CharPoint('a', 100f, 200f),
+            PredictionEngine.CharPoint('n', 600f, 300f)
+        )
+        val bananaPoints = listOf(
+            PointF(500f, 300f), // b
+            PointF(100f, 200f), // a
+            PointF(350f, 250f),
+            PointF(600f, 300f), // n
+            PointF(350f, 250f),
+            PointF(100f, 200f), // a
+            PointF(350f, 250f),
+            PointF(600f, 300f), // n
+            PointF(350f, 250f),
+            PointF(100f, 200f)  // a
+        )
+        val suggestions = predictionEngine.getGestureSuggestions(bananaPoints, keyMap, limit = 5)
+            .map { it.text.lowercase() }
+        assertTrue("El gesto b-a-n-a-n-a con letras repetidas no adyacentes debe incluir 'banana': $suggestions", suggestions.contains("banana"))
+    }
+
+    @Test
+    fun testBilingualSentenceStartEnglishWordDetection() = runBlocking {
+        predictionEngine.initialize("es", secondaryLangs = listOf("en"))
+        // Al inicio de oración en modo bilingüe es+en, una palabra inequívocamente inglesa no debe recibir corrección española
+        assertNull("Palabra inglesa 'thanks' al inicio en modo bilingüe es+en debe respetarse", predictionEngine.getAutocorrection("thanks"))
+        predictionEngine.initialize("es")
+    }
+
+    @Test
+    fun testTouchCalibrationOrientationIsolation() {
+        val centers = mapOf(
+            'c' to PointF(100f, 100f),
+            'a' to PointF(200f, 100f),
+            's' to PointF(300f, 100f)
+        )
+        predictionEngine.updateKeyCenters(centers)
+        predictionEngine.setFloatingMode(false)
+        predictionEngine.setLandscapeMode(false)
+        predictionEngine.resetCalibration()
+
+        repeat(4) {
+            predictionEngine.registerConfirmedWordTouch(
+                listOf(
+                    TouchPoint('c', 110f, 100f),
+                    TouchPoint('a', 210f, 100f),
+                    TouchPoint('s', 310f, 100f),
+                    TouchPoint('a', 210f, 100f)
+                ),
+                "casa"
+            )
+        }
+        val portraitOffset = predictionEngine.getCalibrationOffset()
+        assertTrue("Vertical debe tener sesgo X positivo", portraitOffset.first > 0f)
+
+        predictionEngine.setLandscapeMode(true)
+        assertEquals("Horizontal debe iniciar aislado sin sesgo", 0f, predictionEngine.getCalibrationOffset().first, 0.001f)
+        predictionEngine.setLandscapeMode(false)
+        predictionEngine.resetCalibration()
+    }
+
+    @Test
+    fun testGestureDecoderAllocateBranchBudgetDoesNotThrowOnSmallBudget() {
+        val decoder = com.example.mantiskeyboard.logic.engine.GestureDecoder { PredictionEngine.stripAccentsStatic(it) }
+        // Caso exacto del crash reportado en logcat (maxAllowed=6 < min=15 cuando remainingBudget=106, branchesLeft=5..7)
+        for (remaining in 0..200) {
+            for (branches in 1..20) {
+                val allocated = decoder.allocateBranchBudget(remaining, branches)
+                if (remaining <= 0) {
+                    assertEquals(0, allocated)
+                } else {
+                    assertTrue("El presupuesto asignado ($allocated) debe ser positivo para remaining=$remaining, branches=$branches", allocated >= 1)
+                    assertTrue("El presupuesto asignado ($allocated) no debe exceder remaining=$remaining", allocated <= remaining)
+                }
+            }
+        }
+
+        // Además verificar end-to-end con muchos caracteres cercanos al punto inicial del gesto
+        val denseKeyMap = listOf(
+            PredictionEngine.CharPoint('q', 50f, 100f),
+            PredictionEngine.CharPoint('w', 100f, 100f),
+            PredictionEngine.CharPoint('e', 150f, 100f),
+            PredictionEngine.CharPoint('r', 200f, 100f),
+            PredictionEngine.CharPoint('t', 250f, 100f),
+            PredictionEngine.CharPoint('a', 75f, 150f),
+            PredictionEngine.CharPoint('s', 125f, 150f),
+            PredictionEngine.CharPoint('d', 175f, 150f),
+            PredictionEngine.CharPoint('f', 225f, 150f),
+            PredictionEngine.CharPoint('o', 400f, 100f),
+            PredictionEngine.CharPoint('l', 400f, 150f),
+            PredictionEngine.CharPoint('h', 300f, 150f)
+        )
+        val gesturePoints = listOf(
+            PointF(145f, 125f),
+            PointF(200f, 125f),
+            PointF(300f, 140f),
+            PointF(400f, 100f)
+        )
+        val suggestions = predictionEngine.getGestureSuggestions(gesturePoints, denseKeyMap, limit = 5)
+        assertNotNull(suggestions)
+    }
+
+    @Test
+    fun testShortWordAutocorrectionsWithRealTouchPointsAndVerticalNeighbors() {
+        // Simula geometría QWERTY completa de teléfono (alto de fila > ancho de tecla)
+        val qwertyCenters = mapOf(
+            'q' to PointF(54f, 100f), 'w' to PointF(162f, 100f), 'e' to PointF(270f, 100f),
+            'r' to PointF(378f, 100f), 't' to PointF(486f, 100f), 'y' to PointF(594f, 100f),
+            'u' to PointF(702f, 100f), 'i' to PointF(810f, 100f), 'o' to PointF(918f, 100f),
+            'p' to PointF(1026f, 100f),
+            'a' to PointF(54f, 250f), 's' to PointF(162f, 250f), 'd' to PointF(270f, 250f),
+            'f' to PointF(378f, 250f), 'g' to PointF(486f, 250f), 'h' to PointF(594f, 250f),
+            'j' to PointF(702f, 250f), 'k' to PointF(810f, 250f), 'l' to PointF(918f, 250f),
+            'z' to PointF(162f, 400f), 'x' to PointF(270f, 400f), 'c' to PointF(378f, 400f),
+            'v' to PointF(486f, 400f), 'b' to PointF(594f, 400f), 'n' to PointF(702f, 400f),
+            'm' to PointF(810f, 400f)
+        )
+        predictionEngine.updateKeyCenters(qwertyCenters)
+
+        fun touchesFor(word: String): List<TouchPoint> =
+            word.mapNotNull { ch -> qwertyCenters[ch]?.let { TouchPoint(ch, it.x, it.y) } }
+
+        // Vecino horizontal en el centro exacto de la tecla vecina: "yp" -> "yo"
+        assertEquals(
+            "yo",
+            predictionEngine.getAutocorrection("yp", touchPoints = touchesFor("yp"))?.text?.lowercase()
+        )
+        // Vecinos verticales/diagonales (antes bloqueados por fuzzyMaxDist=0.85 y BeamSearch):
+        assertEquals(
+            "yo",
+            predictionEngine.getAutocorrection("yl", touchPoints = touchesFor("yl"))?.text?.lowercase()
+        )
+        assertEquals(
+            "no",
+            predictionEngine.getAutocorrection("nl", touchPoints = touchesFor("nl"))?.text?.lowercase()
+        )
+        assertEquals(
+            "te",
+            predictionEngine.getAutocorrection("td", touchPoints = touchesFor("td"))?.text?.lowercase()
+        )
+        assertEquals(
+            "de",
+            predictionEngine.getAutocorrection("dw", touchPoints = touchesFor("dw"))?.text?.lowercase()
+        )
+        assertEquals(
+            "la",
+            predictionEngine.getAutocorrection("lq", touchPoints = touchesFor("lq"))?.text?.lowercase()
+        )
+        // Toque ligeramente alto en 'k' (hacia 'i') debe preferir "mi" sobre la abreviatura "km"
+        val mkTouchesNearI = listOf(
+            TouchPoint('m', 810f, 400f),
+            TouchPoint('k', 810f, 195f)
+        )
+        assertEquals(
+            "mi",
+            predictionEngine.getAutocorrection("mk", touchPoints = mkTouchesNearI)?.text?.lowercase()
+        )
+        // Omisión y transposición en palabras de 2-3 letras con touchPoints reales:
+        assertEquals(
+            "que",
+            predictionEngine.getAutocorrection("qe", touchPoints = touchesFor("qe"))?.text?.lowercase()
+        )
+        assertEquals(
+            "que",
+            predictionEngine.getAutocorrection("qeu", touchPoints = touchesFor("qeu"))?.text?.lowercase()
+        )
+        assertEquals(
+            "hola",
+            predictionEngine.getAutocorrection("hoal", touchPoints = touchesFor("hoal"))?.text?.lowercase()
+        )
+        assertEquals(
+            "hola",
+            predictionEngine.getAutocorrection("holaa", touchPoints = touchesFor("holaa"))?.text?.lowercase()
+        )
+        // Palabra de 4 letras con 2 errores adyacentes: "jpla" -> "hola", y "hoks" -> "hola" o "hoja"
+        assertEquals(
+            "hola",
+            predictionEngine.getAutocorrection("jpla", touchPoints = touchesFor("jpla"))?.text?.lowercase()
+        )
+        val hoksCorr = predictionEngine.getAutocorrection("hoks", touchPoints = touchesFor("hoks"))?.text?.lowercase()
+        assertTrue("Se esperaba 'hola' u 'hoja' para 'hoks', fue: $hoksCorr", hoksCorr == "hola" || hoksCorr == "hoja")
+        // Desambiguación diacrítica sobre corrección corta: "dime qeu" -> "qué"
+        assertEquals(
+            "qué",
+            predictionEngine.getAutocorrection("qeu", previousWord = "dime", touchPoints = touchesFor("qeu"))?.text?.lowercase()
+        )
+
+        // Prefijos válidos siguen protegidos incluso con touchPoints reales
+        assertNull(predictionEngine.getAutocorrection("ho", touchPoints = touchesFor("ho")))
+        assertNull(predictionEngine.getAutocorrection("hol", touchPoints = touchesFor("hol")))
+        assertNull(predictionEngine.getAutocorrection("oy", touchPoints = touchesFor("oy")))
+    }
+
+    @Test
+    fun testGestureLivePreviewReturnsSuggestionsQuickly() {
+        val keyMap = listOf(
+            PredictionEngine.CharPoint('q', 54f, 100f),
+            PredictionEngine.CharPoint('w', 162f, 100f),
+            PredictionEngine.CharPoint('e', 270f, 100f),
+            PredictionEngine.CharPoint('r', 378f, 100f),
+            PredictionEngine.CharPoint('t', 486f, 100f),
+            PredictionEngine.CharPoint('y', 594f, 100f),
+            PredictionEngine.CharPoint('u', 702f, 100f),
+            PredictionEngine.CharPoint('i', 810f, 100f),
+            PredictionEngine.CharPoint('o', 918f, 100f),
+            PredictionEngine.CharPoint('p', 1026f, 100f),
+            PredictionEngine.CharPoint('a', 54f, 250f),
+            PredictionEngine.CharPoint('s', 162f, 250f),
+            PredictionEngine.CharPoint('d', 270f, 250f),
+            PredictionEngine.CharPoint('f', 378f, 250f),
+            PredictionEngine.CharPoint('g', 486f, 250f),
+            PredictionEngine.CharPoint('h', 594f, 250f),
+            PredictionEngine.CharPoint('j', 702f, 250f),
+            PredictionEngine.CharPoint('k', 810f, 250f),
+            PredictionEngine.CharPoint('l', 918f, 250f),
+            PredictionEngine.CharPoint('z', 162f, 400f),
+            PredictionEngine.CharPoint('x', 270f, 400f),
+            PredictionEngine.CharPoint('c', 378f, 400f),
+            PredictionEngine.CharPoint('v', 486f, 400f),
+            PredictionEngine.CharPoint('b', 594f, 400f),
+            PredictionEngine.CharPoint('n', 702f, 400f),
+            PredictionEngine.CharPoint('m', 810f, 400f)
+        )
+        val fullHolaPoints = listOf(
+            PointF(594f, 250f), // h
+            PointF(750f, 175f),
+            PointF(918f, 100f), // o
+            PointF(918f, 250f), // l
+            PointF(486f, 250f),
+            PointF(54f, 250f)   // a
+        )
+        val liveResults = predictionEngine.getGestureSuggestions(
+            points = fullHolaPoints,
+            keyMap = keyMap,
+            limit = 4,
+            livePreview = true
+        )
+        assertTrue("El modo livePreview debe devolver sugerencias", liveResults.isNotEmpty())
+        assertTrue("El gesto h-o-l-a en livePreview debe incluir 'hola': ${liveResults.map { it.text }}",
+            liveResults.any { it.text.equals("hola", ignoreCase = true) })
+    }
+
+    private fun fullSpanishQwertyKeyMap(): List<PredictionEngine.CharPoint> = listOf(
+        PredictionEngine.CharPoint('q', 54f, 100f),
+        PredictionEngine.CharPoint('w', 162f, 100f),
+        PredictionEngine.CharPoint('e', 270f, 100f),
+        PredictionEngine.CharPoint('r', 378f, 100f),
+        PredictionEngine.CharPoint('t', 486f, 100f),
+        PredictionEngine.CharPoint('y', 594f, 100f),
+        PredictionEngine.CharPoint('u', 702f, 100f),
+        PredictionEngine.CharPoint('i', 810f, 100f),
+        PredictionEngine.CharPoint('o', 918f, 100f),
+        PredictionEngine.CharPoint('p', 1026f, 100f),
+        PredictionEngine.CharPoint('a', 54f, 250f),
+        PredictionEngine.CharPoint('s', 162f, 250f),
+        PredictionEngine.CharPoint('d', 270f, 250f),
+        PredictionEngine.CharPoint('f', 378f, 250f),
+        PredictionEngine.CharPoint('g', 486f, 250f),
+        PredictionEngine.CharPoint('h', 594f, 250f),
+        PredictionEngine.CharPoint('j', 702f, 250f),
+        PredictionEngine.CharPoint('k', 810f, 250f),
+        PredictionEngine.CharPoint('l', 918f, 250f),
+        PredictionEngine.CharPoint('ñ', 1026f, 250f),
+        PredictionEngine.CharPoint('z', 162f, 400f),
+        PredictionEngine.CharPoint('x', 270f, 400f),
+        PredictionEngine.CharPoint('c', 378f, 400f),
+        PredictionEngine.CharPoint('v', 486f, 400f),
+        PredictionEngine.CharPoint('b', 594f, 400f),
+        PredictionEngine.CharPoint('n', 702f, 400f),
+        PredictionEngine.CharPoint('m', 810f, 400f)
+    )
+
+    private fun buildSwipeTrace(
+        word: String,
+        keyMap: List<PredictionEngine.CharPoint>,
+        stepsPerSegment: Int = 4
+    ): Pair<List<PointF>, List<Long>> {
+        val byChar = keyMap.associateBy { it.char }
+        val pts = mutableListOf<PointF>()
+        val times = mutableListOf<Long>()
+        var now = 0L
+        var prevPt: PredictionEngine.CharPoint? = null
+        var prevChar: Char? = null
+
+        for (ch in word) {
+            val cp = byChar[ch] ?: continue
+            if (prevPt == null) {
+                pts.add(PointF(cp.x, cp.y))
+                times.add(now)
+            } else if (prevChar == ch) {
+                // Pausa (dwell) para letra doble
+                now += 110L
+                pts.add(PointF(cp.x + 2f, cp.y + 1f))
+                times.add(now)
+            } else {
+                for (step in 1..stepsPerSegment) {
+                    val f = step.toFloat() / stepsPerSegment
+                    now += 14L
+                    pts.add(
+                        PointF(
+                            prevPt.x + (cp.x - prevPt.x) * f,
+                            prevPt.y + (cp.y - prevPt.y) * f
+                        )
+                    )
+                    times.add(now)
+                }
+            }
+            prevPt = cp
+            prevChar = ch
+        }
+        return pts to times
+    }
+
+    @Test
+    fun testGestureAccuracyOnFullQwertyIncludingLateAlphabetReturnAndShortWords() {
+        val keyMap = fullSpanishQwertyKeyMap()
+
+        // Palabras comunes + prefijos tardíos (co/cu/po/pu/to/mu/nu) + cortas (2 letras) + retorno/bucle (oso/ese/somos)
+        val expectedTopWords = listOf(
+            "hola", "casa", "como", "cuando", "por", "porque", "todo", "punto",
+            "mundo", "nunca", "nuevo", "tiempo", "bueno", "perro", "oso", "ese",
+            "somos", "no", "yo", "de", "la"
+        )
+        for (target in expectedTopWords) {
+            val (pts, ts) = buildSwipeTrace(target, keyMap)
+            val results = predictionEngine.getGestureSuggestions(pts, keyMap, limit = 5, timestamps = ts)
+            assertTrue("Debe devolver resultados para '$target'", results.isNotEmpty())
+            val topText = PredictionEngine.stripAccentsStatic(results.first().text.lowercase())
+            assertEquals(
+                "Para el trazo '$target', el #1 debe ser '$target' pero fue ${results.map { "${it.text}(${"%.2f".format(it.confidence)})" }}",
+                target,
+                topText
+            )
+            assertTrue(
+                "Confianza del trazo limpio '$target' debe superar el umbral de commit (${results.first().confidence})",
+                results.first().confidence >= 0.30f
+            )
+        }
+
+        // En QWERTY español CON tecla 'ñ', deslizar n-i-n-o también debe encontrar "niño"
+        val (ninoPts, ninoTs) = buildSwipeTrace("nino", keyMap)
+        val ninoResults = predictionEngine.getGestureSuggestions(ninoPts, keyMap, limit = 5, timestamps = ninoTs)
+        assertEquals(
+            "Deslizar n-i-n-o en QWERTY español debe resolver 'niño': ${ninoResults.map { it.text }}",
+            "niño",
+            ninoResults.firstOrNull()?.text?.lowercase()
+        )
+
+        // Contexto de bigrama binario: "buenos" + trazo "dias" -> "días"
+        val (diasPts, diasTs) = buildSwipeTrace("dias", keyMap)
+        val diasResults = predictionEngine.getGestureSuggestions(diasPts, keyMap, limit = 5, previousWord = "buenos", timestamps = diasTs)
+        assertEquals(
+            "Con contexto 'buenos', el trazo 'dias' debe priorizar 'días': ${diasResults.map { it.text }}",
+            "días",
+            diasResults.firstOrNull()?.text?.lowercase()
+        )
+    }
+
+    @Test
+    fun testGestureEnglishContractionsAndGarbageRejection() = runBlocking {
+        val keyMap = fullSpanishQwertyKeyMap()
+
+        // Garabato absurdo sin palabra válida no debe producir alta confianza
+        val (scribblePts, scribbleTs) = buildSwipeTrace("qmzpqxp", keyMap)
+        val scribbleResults = predictionEngine.getGestureSuggestions(scribblePts, keyMap, limit = 3, timestamps = scribbleTs)
+        assertTrue(
+            "Un garabato inválido no debe superar el umbral de commit: ${scribbleResults.map { "${it.text}(${it.confidence})" }}",
+            scribbleResults.isEmpty() || scribbleResults.first().confidence < 0.08f
+        )
+
+        // Contracciones en inglés (apóstrofo ignorado espacialmente)
+        predictionEngine.initialize("en")
+        val (dontPts, dontTs) = buildSwipeTrace("dont", keyMap)
+        val dontResults = predictionEngine.getGestureSuggestions(dontPts, keyMap, limit = 5, timestamps = dontTs)
+            .map { it.text.lowercase() }
+        assertTrue("El trazo 'dont' en inglés debe incluir \"don't\": $dontResults", dontResults.contains("don't"))
+        predictionEngine.initialize("es")
+    }
 }

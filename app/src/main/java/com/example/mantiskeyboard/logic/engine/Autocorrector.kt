@@ -1,5 +1,7 @@
 package com.example.mantiskeyboard.logic.engine
 
+import java.util.Locale
+
 /**
  * Encapsula la lógica de autocorrección inteligente basada en confianza,
  * distancia Levenshtein ponderada y margen competitivo respecto al segundo candidato.
@@ -70,7 +72,7 @@ class Autocorrector(
         } else null
 
         if (resolvedDiacritic != null) {
-            if (resolvedDiacritic.text.lowercase() != cleaned.lowercase()) {
+            if (resolvedDiacritic.text.lowercase(Locale.ROOT) != cleaned.lowercase(Locale.ROOT)) {
                 return resolvedDiacritic.copy(
                     isCorrection = true,
                     confidence = maxOf(resolvedDiacritic.confidence, 0.9f)
@@ -95,34 +97,68 @@ class Autocorrector(
         val best = corrections[0]
 
         // No reemplazar prefijos incompletos de palabras válidas muy probables (ej. "hol" -> "hola", "ho" -> "hola")
+        val cleanedLower = cleaned.lowercase(Locale.ROOT)
+        val bestLower = best.text.lowercase(Locale.ROOT)
         val topPrefixCompletion = candidates
-            .filter { !it.isCorrection && it.text.lowercase().startsWith(cleaned.lowercase()) && it.text.length > cleaned.length }
+            .filter { !it.isCorrection && it.text.lowercase(Locale.ROOT).startsWith(cleanedLower) && it.text.length > cleaned.length }
             .maxByOrNull { it.score }
         if (topPrefixCompletion != null && topPrefixCompletion.score >= best.score * 0.85) {
             return null
         }
 
-        val dist = weightedDistanceFn(cleaned.lowercase(), best.text.lowercase())
-        val maxDist = if (cleaned.length == 2) 0.85 else AUTOCORRECT_MAX_DISTANCE
-        val minConf = if (cleaned.length == 2) 0.50f else AUTOCORRECT_MIN_CONFIDENCE
+        val dist = weightedDistanceFn(cleanedLower, bestLower)
+        val maxDist = if (cleaned.length == 2) 0.95 else AUTOCORRECT_MAX_DISTANCE
+        val minConf = if (cleaned.length == 2) 0.40f else AUTOCORRECT_MIN_CONFIDENCE
         if (dist > maxDist) return null
         if (best.confidence < minConf) return null
 
-        val second = corrections.getOrNull(1)
+        val bestNorm = PredictionEngine.stripAccents(bestLower)
+        val second = corrections.firstOrNull {
+            PredictionEngine.stripAccents(it.text.lowercase(Locale.ROOT)) != bestNorm
+        }
         if (second != null && second.score > 0.0) {
             val marginRatio = if (cleaned.length <= 4) SCORE_MARGIN_RATIO_SHORT else SCORE_MARGIN_RATIO
-            val secondDist = weightedDistanceFn(cleaned.lowercase(), second.text.lowercase())
+            val secondDist = weightedDistanceFn(cleanedLower, second.text.lowercase(Locale.ROOT))
             val clearlyCloser = dist + 0.15 < secondDist && best.score > second.score
             if (!clearlyCloser && best.score < second.score * marginRatio) {
                 return null
             }
         }
 
+        var resolvedBest = best
+        if (isSpanish) {
+            val sameBaseSiblings = corrections.filter {
+                PredictionEngine.stripAccents(it.text.lowercase(Locale.ROOT)) == bestNorm
+            }
+            if (sameBaseSiblings.size > 1 || diacriticManager.isDiacriticWord(bestNorm)) {
+                val diacriticWinner = diacriticManager.resolveDiacriticCandidate(
+                    typedWord = best.text,
+                    candidates = sameBaseSiblings,
+                    previousWord = previousWord,
+                    prev2 = prev2,
+                    patternLearningManager = patternLearningManager,
+                    isKnownWordExactFn = isKnownWordExactFn,
+                    isSpanishActive = true,
+                    hasLeadingInterrogative = hasLeadingInterrogative
+                )
+                if (diacriticWinner != null && diacriticWinner.text.lowercase(Locale.ROOT) != bestLower) {
+                    val casedText = when {
+                        best.text.length > 1 && best.text.all { it.isUpperCase() } -> diacriticWinner.text.uppercase(Locale.ROOT)
+                        best.text.firstOrNull()?.isUpperCase() == true -> diacriticWinner.text.replaceFirstChar {
+                            if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString()
+                        }
+                        else -> diacriticWinner.text
+                    }
+                    resolvedBest = best.copy(text = casedText)
+                }
+            }
+        }
+
         // En contexto no español (inglés o frase detectada en inglés), no forzar tildes del español (ej. "mas" -> "más")
-        if (!isSpanish && PredictionEngine.stripAccents(best.text.lowercase()) == PredictionEngine.stripAccents(cleaned.lowercase())) {
+        if (!isSpanish && PredictionEngine.stripAccents(resolvedBest.text.lowercase(Locale.ROOT)) == PredictionEngine.stripAccents(cleanedLower)) {
             return null
         }
 
-        return best
+        return resolvedBest
     }
 }

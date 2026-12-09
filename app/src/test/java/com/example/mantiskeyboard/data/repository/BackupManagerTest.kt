@@ -3,6 +3,7 @@ package com.example.mantiskeyboard.data.repository
 import android.content.Context
 import android.net.Uri
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.test.core.app.ApplicationProvider
 import com.example.mantiskeyboard.ui.settings.fontselector.FontManager
 import kotlinx.coroutines.flow.first
@@ -159,5 +160,59 @@ class BackupManagerTest {
         } finally {
             exportFile.delete()
         }
+    }
+
+    @Test
+    fun importBackup_ignoresDisallowedPreferenceKeys() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val zipFile = File.createTempFile("allowlist_backup", ".mantisdata", context.cacheDir)
+        try {
+            ZipOutputStream(FileOutputStream(zipFile)).use { zipOut ->
+                zipOut.putNextEntry(ZipEntry("preferences.json"))
+                zipOut.write(
+                    """{"keyboard_height":68,"sticky_emoji_food":"🍕","malicious_injected_key":"evil"}"""
+                        .toByteArray()
+                )
+                zipOut.closeEntry()
+            }
+
+            val result = BackupManager.importBackup(context, Uri.fromFile(zipFile))
+            assertTrue(result.isSuccess)
+
+            val mainPrefs = ThemeUtils.getDataStore(context).data.first()
+            assertEquals(68, mainPrefs[ThemeUtils.KEYBOARD_HEIGHT])
+            assertFalse(mainPrefs.contains(stringPreferencesKey("malicious_injected_key")))
+
+            val transientPrefs = ThemeUtils.getTransientDataStore(context).data.first()
+            assertEquals("🍕", transientPrefs[stringPreferencesKey("sticky_emoji_food")])
+            assertFalse(transientPrefs.contains(stringPreferencesKey("malicious_injected_key")))
+        } finally {
+            zipFile.delete()
+        }
+    }
+
+    @Test
+    fun importBackup_rejectsExcessiveZipEntries() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manyEntriesFile = File.createTempFile("many_entries", ".mantisdata", context.cacheDir)
+        try {
+            ZipOutputStream(FileOutputStream(manyEntriesFile)).use { zipOut ->
+                repeat(2050) { idx ->
+                    zipOut.putNextEntry(ZipEntry("ignored_$idx.txt"))
+                    zipOut.closeEntry()
+                }
+            }
+
+            val result = BackupManager.importBackup(context, Uri.fromFile(manyEntriesFile))
+            assertTrue("ZIP with >2048 entries must fail", result.isFailure)
+        } finally {
+            manyEntriesFile.delete()
+        }
+    }
+
+    @Test
+    fun isMantisDataFile_rejectsUnknownUriWithNoNameAndNoStream() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertFalse(BackupManager.isMantisDataFile(context, Uri.parse("content://invalid.authority")))
     }
 }

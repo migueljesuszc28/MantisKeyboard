@@ -9,6 +9,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.write
@@ -21,6 +22,8 @@ class UserDictionary(private val context: Context) {
 
     companion object {
         private const val MAX_ENTRIES = 5000
+        private const val MAX_PENDING_COUNTS = 1500
+        private const val PENDING_MAX_AGE_MS = 30L * 24 * 3600 * 1000L
         private const val DEBOUNCE_DELAY_MS = 1000L
         private const val USER_DICT_FILE = "user_dict.txt"
     }
@@ -40,6 +43,7 @@ class UserDictionary(private val context: Context) {
 
     private val userWordsMap = LinkedHashMap<String, UserWordData>()
     private val wordCounts = mutableMapOf<String, Int>()
+    private val pendingTimestamps = mutableMapOf<String, Long>()
 
     private val ioScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var saveJob: Job? = null
@@ -55,6 +59,7 @@ class UserDictionary(private val context: Context) {
             root.children.clear()
             userWordsMap.clear()
             wordCounts.clear()
+            pendingTimestamps.clear()
 
             val file = File(context.filesDir, USER_DICT_FILE)
             if (file.exists()) {
@@ -64,16 +69,24 @@ class UserDictionary(private val context: Context) {
                     val parts = unescapeLine(line)
                     if (parts.isNotEmpty()) {
                         val rawWord = parts[0].trim()
-                        val word = rawWord.lowercase()
+                        val word = rawWord.lowercase(Locale.ROOT)
                         if (word.isNotEmpty()) {
                             val freq = parts.getOrNull(1)?.toIntOrNull() ?: 200
                             val timestamp = parts.getOrNull(2)?.toLongOrNull() ?: (baseTime + index * 1000L)
                             val count = parts.getOrNull(3)?.toIntOrNull() ?: 0
 
-                            insertLocked(word, freq, isUser = true, originalWord = rawWord)
-                            userWordsMap[word] = UserWordData(freq, timestamp, originalWord = rawWord)
-                            if (count > 0) {
-                                wordCounts[word] = count
+                            if (freq <= 0) {
+                                // Candidato pendiente (aún no promovido al diccionario activo)
+                                if (count > 0) {
+                                    wordCounts[word] = count
+                                    pendingTimestamps[word] = timestamp
+                                }
+                            } else {
+                                insertLocked(word, freq, isUser = true, originalWord = rawWord)
+                                userWordsMap[word] = UserWordData(freq, timestamp, originalWord = rawWord)
+                                if (count > 0) {
+                                    wordCounts[word] = count
+                                }
                             }
                         }
                     }
@@ -92,16 +105,25 @@ class UserDictionary(private val context: Context) {
     }
 
     fun saveUserDictionaryNow() {
+        val now = System.currentTimeMillis()
         val entriesSnapshot = rwLock.read {
-            userWordsMap.entries.map { (word, data) ->
+            val list = ArrayList<Quadruple<String, Int, Long, Int>>(userWordsMap.size + pendingTimestamps.size)
+            userWordsMap.entries.forEach { (word, data) ->
                 val count = wordCounts[word] ?: 0
-                Quadruple(data.originalWord.ifEmpty { word }, data.frequency, data.timestamp, count)
+                list.add(Quadruple(data.originalWord.ifEmpty { word }, data.frequency, data.timestamp, count))
             }
+            wordCounts.entries.forEach { (word, count) ->
+                if (count > 0 && !userWordsMap.containsKey(word)) {
+                    list.add(Quadruple(word, 0, pendingTimestamps[word] ?: now, count))
+                }
+            }
+            list
         }
 
         try {
             val targetFile = File(context.filesDir, USER_DICT_FILE)
             val tempFile = File(context.filesDir, "$USER_DICT_FILE.tmp")
+            val backupFile = File(context.filesDir, "$USER_DICT_FILE.bak")
 
             tempFile.bufferedWriter().use { writer ->
                 entriesSnapshot.forEach { (word, freq, timestamp, count) ->
@@ -111,8 +133,19 @@ class UserDictionary(private val context: Context) {
             }
 
             if (tempFile.exists()) {
-                if (targetFile.exists()) targetFile.delete()
-                tempFile.renameTo(targetFile)
+                if (targetFile.exists()) {
+                    if (backupFile.exists()) backupFile.delete()
+                    if (!targetFile.renameTo(backupFile)) {
+                        targetFile.delete()
+                    }
+                }
+                if (!tempFile.renameTo(targetFile)) {
+                    tempFile.copyTo(targetFile, overwrite = true)
+                    tempFile.delete()
+                }
+                if (targetFile.exists() && backupFile.exists()) {
+                    backupFile.delete()
+                }
             }
         } catch (e: Exception) {
             Log.e("UserDictionary", "Error guardando diccionario de usuario: ${e.message}")
@@ -123,13 +156,24 @@ class UserDictionary(private val context: Context) {
 
     fun addUserWord(word: String, frequency: Int = 800, immediateSave: Boolean = true) {
         val trimmed = word.trim()
-        val w = trimmed.lowercase()
+        val w = trimmed.lowercase(Locale.ROOT)
         if (w.isEmpty()) return
 
         rwLock.write {
-            evictIfOverCapacity()
-            insertLocked(w, frequency, isUser = true, originalWord = trimmed)
-            userWordsMap[w] = UserWordData(frequency, System.currentTimeMillis(), originalWord = trimmed)
+            val existing = userWordsMap[w]
+            val effectiveFreq = if (existing != null) maxOf(existing.frequency, frequency) else frequency
+            val effectiveOriginal = when {
+                existing == null -> trimmed
+                trimmed != w -> trimmed
+                frequency >= existing.frequency -> trimmed
+                else -> existing.originalWord.ifEmpty { trimmed }
+            }
+            if (existing == null) {
+                evictIfOverCapacity()
+            }
+            pendingTimestamps.remove(w)
+            insertLocked(w, effectiveFreq, isUser = true, originalWord = effectiveOriginal)
+            userWordsMap[w] = UserWordData(effectiveFreq, System.currentTimeMillis(), originalWord = effectiveOriginal)
         }
         if (immediateSave) {
             saveUserDictionaryNow()
@@ -152,11 +196,34 @@ class UserDictionary(private val context: Context) {
     }
 
     fun recordWordCount(word: String): Int {
-        return rwLock.write {
-            val count = (wordCounts[word] ?: 0) + 1
-            wordCounts[word] = count
+        val lower = word.lowercase(Locale.ROOT).trim()
+        if (lower.isEmpty()) return 0
+        var shouldScheduleSave = false
+        val newCount = rwLock.write {
+            val count = (wordCounts[lower] ?: 0) + 1
+            wordCounts[lower] = count
+            if (!userWordsMap.containsKey(lower)) {
+                pendingTimestamps.putIfAbsent(lower, System.currentTimeMillis())
+                if (pendingTimestamps.size > MAX_PENDING_COUNTS) {
+                    val toDrop = pendingTimestamps.entries
+                        .sortedBy { it.value }
+                        .take(100)
+                        .map { it.key }
+                    toDrop.forEach { key ->
+                        pendingTimestamps.remove(key)
+                        if (!userWordsMap.containsKey(key)) {
+                            wordCounts.remove(key)
+                        }
+                    }
+                }
+                shouldScheduleSave = true
+            }
             count
         }
+        if (shouldScheduleSave) {
+            saveUserDictionaryDebounced()
+        }
+        return newCount
     }
 
     fun getWordCount(word: String): Int {
@@ -164,20 +231,55 @@ class UserDictionary(private val context: Context) {
     }
 
     fun removeUserWord(word: String) {
-        rwLock.write {
-            val lower = word.lowercase().trim()
-            if (userWordsMap.remove(lower) != null) {
-                wordCounts.remove(lower)
+        val modified = rwLock.write {
+            val lower = word.lowercase(Locale.ROOT).trim()
+            val removedWord = userWordsMap.remove(lower) != null
+            val removedCount = wordCounts.remove(lower) != null
+            pendingTimestamps.remove(lower)
+            if (removedWord) {
                 unmarkAndPruneLocked(lower)
             }
+            removedWord || removedCount
         }
-        saveUserDictionaryDebounced()
+        if (modified) {
+            saveUserDictionaryDebounced()
+        }
+    }
+
+    fun removeUserWords(words: Collection<String>, immediateSave: Boolean = false): Boolean {
+        if (words.isEmpty()) return false
+        val modified = rwLock.write {
+            var changed = false
+            for (word in words) {
+                val lower = word.lowercase(Locale.ROOT).trim()
+                if (userWordsMap.remove(lower) != null) {
+                    changed = true
+                }
+                if (wordCounts.remove(lower) != null) {
+                    changed = true
+                }
+                pendingTimestamps.remove(lower)
+            }
+            if (changed) {
+                rebuildTrieLocked()
+            }
+            changed
+        }
+        if (modified) {
+            if (immediateSave) {
+                saveUserDictionaryNow()
+            } else {
+                saveUserDictionaryDebounced()
+            }
+        }
+        return modified
     }
 
     fun removeAllUserWords() {
         rwLock.write {
             userWordsMap.clear()
             wordCounts.clear()
+            pendingTimestamps.clear()
             root.children.clear()
         }
         saveUserDictionaryDebounced()
@@ -196,13 +298,13 @@ class UserDictionary(private val context: Context) {
     }
 
     fun contains(word: String): Boolean {
-        return rwLock.read { userWordsMap.containsKey(word.lowercase()) }
+        return rwLock.read { userWordsMap.containsKey(word.lowercase(Locale.ROOT)) }
     }
 
     fun isWordInTrie(word: String): Boolean {
         return rwLock.read {
             var current: TrieNode? = root
-            for (char in word.lowercase()) {
+            for (char in word.lowercase(Locale.ROOT)) {
                 current = current?.children?.get(char) ?: return@read false
             }
             current?.isWord == true
@@ -215,7 +317,7 @@ class UserDictionary(private val context: Context) {
 
     private fun insertLocked(word: String, freq: Int, isUser: Boolean, originalWord: String? = null) {
         var current = root
-        word.lowercase().forEach { char ->
+        word.lowercase(Locale.ROOT).forEach { char ->
             current = current.children.getOrPut(char) { TrieNode() }
         }
         current.isWord = true
@@ -225,7 +327,7 @@ class UserDictionary(private val context: Context) {
     }
 
     fun unlearnAutoLearnedWord(word: String) {
-        val lower = word.lowercase().trim()
+        val lower = word.lowercase(Locale.ROOT).trim()
         var modified = false
         rwLock.write {
             val data = userWordsMap[lower]
@@ -235,6 +337,15 @@ class UserDictionary(private val context: Context) {
                     userWordsMap.remove(lower)
                     wordCounts.remove(lower)
                     unmarkAndPruneLocked(lower)
+                } else {
+                    wordCounts[lower] = count
+                }
+                modified = true
+            } else if (data == null && wordCounts.containsKey(lower)) {
+                val count = (wordCounts[lower] ?: 0) - 1
+                if (count <= 0) {
+                    wordCounts.remove(lower)
+                    pendingTimestamps.remove(lower)
                 } else {
                     wordCounts[lower] = count
                 }
@@ -285,6 +396,17 @@ class UserDictionary(private val context: Context) {
                     wordCounts.remove(word)
                 }
                 rebuildTrieLocked()
+                removedAny = true
+            }
+
+            val expiredPending = pendingTimestamps.filterValues { ts -> (now - ts) > PENDING_MAX_AGE_MS }.keys.toList()
+            if (expiredPending.isNotEmpty()) {
+                expiredPending.forEach { word ->
+                    pendingTimestamps.remove(word)
+                    if (!userWordsMap.containsKey(word)) {
+                        wordCounts.remove(word)
+                    }
+                }
                 removedAny = true
             }
         }

@@ -53,17 +53,15 @@ class KeyboardLayoutEngine {
     ) {
         val path: Path = Path()
         val strokePath: Path = Path()
+        val bounds: android.graphics.RectF = android.graphics.RectF()
         var currentScale = 1.0f
         var scaleVelocity = 0.0f
         var targetScale = 1.0f
         var isPressed = false
+        var flatReleaseUntilUptimeMs: Long = 0L
 
         init {
             updatePath()
-        }
-
-        private companion object {
-            val tempRectF = android.graphics.RectF()
         }
 
         fun updatePath() {
@@ -76,9 +74,10 @@ class KeyboardLayoutEngine {
                     else -> min(rx, ry) * factor
                 }
 
-                tempRectF.set(cx - rx, cy - ry, cx + rx, cy + ry)
-                path.addRoundRect(tempRectF, rxCorner, rxCorner, Path.Direction.CW)
-                strokePath.addRoundRect(tempRectF, rxCorner, rxCorner, Path.Direction.CW)
+                val rect = android.graphics.RectF(cx - rx, cy - ry, cx + rx, cy + ry)
+                path.addRoundRect(rect, rxCorner, rxCorner, Path.Direction.CW)
+                strokePath.addRoundRect(rect, rxCorner, rxCorner, Path.Direction.CW)
+                bounds.set(rect)
                 return
             }
             val s32 = 0.8660254f
@@ -280,6 +279,7 @@ class KeyboardLayoutEngine {
                 }
             }
             path.close()
+            path.computeBounds(bounds, true)
         }
 
         fun contains(x: Float, y: Float): Boolean {

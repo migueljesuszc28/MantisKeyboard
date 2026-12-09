@@ -210,6 +210,8 @@
     <string name="section_typing_correction">Escritura y Corrección</string>
     <string name="setting_gesture_typing">Escritura por deslizamiento</string>
     <string name="setting_gesture_typing_summary">Escribir palabras deslizando el dedo por las teclas</string>
+    <string name="setting_n_swipe_enye">Deslizar en N para Ñ</string>
+    <string name="setting_n_swipe_enye_summary">Desliza hacia arriba en la tecla N para escribir la letra Ñ</string>
     <string name="setting_auto_correct">Auto-corrección</string>
     <string name="setting_auto_correct_summary">Corregir automáticamente palabras al presionar espacio</string>
     <string name="setting_undo_correction">Deshacer corrección al borrar</string>
@@ -331,6 +333,7 @@
     <!-- Autenticación Biometría (BiometricAuthActivity) -->
     <string name="biometric_keyboard_title">Autenticación para Teclado</string>
     <string name="biometric_keyboard_subtitle">Desbloquea tus contraseñas guardadas</string>
+    <string name="biometric_auth_unavailable">La autenticación biométrica no está disponible en este momento</string>
 
     <!-- Diccionario Personal (UserDictionaryActivity) -->
     <string name="sort_words_desc">Ordenar palabras</string>

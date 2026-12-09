@@ -32,9 +32,9 @@ import com.example.mantiskeyboard.data.repository.KeyboardTheme
 import com.example.mantiskeyboard.data.repository.ThemeUtils.getKeyboardString
 import com.example.mantiskeyboard.ui.component.LiquidGlassSurfaceBox
 import com.example.mantiskeyboard.ui.component.LocalGlassEffectConfig
-import com.example.mantiskeyboard.ui.component.buildInteractiveLayerBlock
 import com.example.mantiskeyboard.ui.component.liquidGlassSurface
 import com.example.mantiskeyboard.ui.component.rememberAdaptiveGlassContentColor
+import com.example.mantiskeyboard.ui.component.rememberInteractiveLayerBlock
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
 
 @Composable
@@ -242,6 +242,7 @@ fun ResizeOverlay(
                 }
 
                 // 2. Pad de Arrastre/Movimiento Central (Botón Circular 4 Flechas)
+                val moveLayerBlock = rememberInteractiveLayerBlock(moveHighlight, 3.dp)
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -250,7 +251,7 @@ fun ResizeOverlay(
                             config = controlGlassConfig,
                             shape = CircleShape,
                             highlightAlpha = 0.30f,
-                            layerBlock = buildInteractiveLayerBlock(moveHighlight, 3.dp),
+                            layerBlock = moveLayerBlock,
                             fallbackColor = controlContainerColor
                         )
                         .pointerInput(viewModel) {

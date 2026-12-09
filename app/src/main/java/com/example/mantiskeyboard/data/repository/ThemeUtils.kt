@@ -3,8 +3,10 @@ package com.example.mantiskeyboard.data.repository
 import android.app.Activity
 import android.content.Context
 import android.content.res.Configuration
+import android.content.res.Resources
 import androidx.annotation.StringRes
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -16,27 +18,37 @@ import androidx.core.graphics.scale
 import androidx.core.graphics.toColorInt
 import androidx.core.net.toUri
 import androidx.compose.ui.graphics.toArgb
+import androidx.core.content.edit
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.SharedPreferencesMigration
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.mantiskeyboard.ui.component.GlassEffectConfig
 import com.example.mantiskeyboard.ui.component.GlassStyle
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import androidx.palette.graphics.Palette
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
 @Serializable
@@ -185,6 +197,7 @@ object ThemeUtils {
     val AUTO_CAPITALIZE = booleanPreferencesKey("auto_capitalize")
     val AUTO_CORRECT = booleanPreferencesKey("auto_correct")
     val GESTURE_TYPING_ENABLED = booleanPreferencesKey("gesture_typing_enabled")
+    val N_SWIPE_ENYE_ENABLED = booleanPreferencesKey("n_swipe_enye_enabled")
     val SPACEBAR_CURSOR_CONTROL = booleanPreferencesKey("spacebar_cursor_control")
     val DOUBLE_SPACE_PERIOD = booleanPreferencesKey("double_space_period")
     val UNDO_CORRECTION_ON_BACKSPACE = booleanPreferencesKey("undo_correction_on_backspace")
@@ -271,16 +284,56 @@ object ThemeUtils {
         }
     }
 
+    private const val BOOTSTRAP_PREFS_NAME = "mantis_bootstrap_prefs"
+    private const val BOOTSTRAP_KEY_APP_LANG = "app_language"
+    private const val BOOTSTRAP_KEY_APP_THEME = "app_theme"
+
+    private val backgroundCacheScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val cacheWarmupStarted = AtomicBoolean(false)
+
+    private fun saveBootstrapValue(context: Context, key: String, value: String) {
+        try {
+            val appCtx = context.applicationContext ?: context
+            appCtx.getSharedPreferences(BOOTSTRAP_PREFS_NAME, Context.MODE_PRIVATE).edit {
+                putString(key, value)
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun readBootstrapValue(context: Context, key: String): String? {
+        return try {
+            val appCtx = context.applicationContext ?: context
+            appCtx.getSharedPreferences(BOOTSTRAP_PREFS_NAME, Context.MODE_PRIVATE).getString(key, null)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     suspend fun warmUpCaches(context: Context) = withContext(Dispatchers.IO) {
         try {
-            val appContext = context.applicationContext
+            val appContext = context.applicationContext ?: context
             val prefs = appContext.dataStore.data.first()
             cachedPrefs = prefs
-            cachedAppTheme = prefs[APP_THEME] ?: "system"
-            cachedAppLanguage = prefs[APP_LANGUAGE] ?: "es"
-            cachedGlassEffectConfig = parseGlassEffectConfig(prefs)
+            val appTheme = prefs[APP_THEME] ?: "system"
+            val appLang = prefs[APP_LANGUAGE] ?: "es"
+            val glassCfg = parseGlassEffectConfig(prefs)
+            cachedAppTheme = appTheme
+            cachedAppLanguage = appLang
+            cachedGlassEffectConfig = glassCfg
+            _glassEffectConfigFlow.value = glassCfg
+            saveBootstrapValue(appContext, BOOTSTRAP_KEY_APP_THEME, appTheme)
+            saveBootstrapValue(appContext, BOOTSTRAP_KEY_APP_LANG, appLang)
             ensureTransientDataMigrated(appContext)
         } catch (_: Exception) {
+        }
+    }
+
+    private fun ensureAsyncWarmUp(context: Context) {
+        if (cacheWarmupStarted.compareAndSet(false, true)) {
+            val appCtx = context.applicationContext ?: context
+            backgroundCacheScope.launch {
+                warmUpCaches(appCtx)
+            }
         }
     }
 
@@ -305,12 +358,13 @@ object ThemeUtils {
      * detectes un cambio de wallpaper (Intent.ACTION_WALLPAPER_CHANGED) o en
      * onConfigurationChanged(), para que el tema "m3_dynamic" se recalcule.
      */
-    private val themeRefreshTrigger = MutableSharedFlow<Unit>(replay = 1).apply {
-        tryEmit(Unit)
+    private val themeRefreshVersion = AtomicLong(0L)
+    private val themeRefreshTrigger = MutableSharedFlow<Long>(replay = 1).apply {
+        tryEmit(0L)
     }
 
     fun notifyDynamicColorsChanged() {
-        themeRefreshTrigger.tryEmit(Unit)
+        themeRefreshTrigger.tryEmit(themeRefreshVersion.incrementAndGet())
     }
 
     @Volatile
@@ -326,23 +380,22 @@ object ThemeUtils {
         cachedPrefs = prefs
     }
 
+    fun getCachedPrefs(): Preferences? = cachedPrefs
+
     fun getPreferencesSync(context: Context): Preferences {
         cachedPrefs?.let { return it }
-        val prefs = try {
-            runBlocking(Dispatchers.IO) {
-                context.applicationContext.dataStore.data.first()
-            }
-        } catch (_: Exception) {
-            emptyPreferences()
-        }
-        cachedPrefs = prefs
-        return prefs
+        ensureAsyncWarmUp(context)
+        return emptyPreferences()
     }
 
     fun getAppThemeSync(context: Context): String {
         cachedAppTheme?.let { return it }
+        val bootstrap = readBootstrapValue(context, BOOTSTRAP_KEY_APP_THEME)
+        if (bootstrap != null) {
+            cachedAppTheme = bootstrap
+            return bootstrap
+        }
         val theme = getPreferencesSync(context)[APP_THEME] ?: "system"
-        cachedAppTheme = theme
         return theme
     }
 
@@ -354,6 +407,7 @@ object ThemeUtils {
             cachedAppTheme = theme
             theme
         }
+        .distinctUntilChanged()
 
     fun getKeyboardThemeSync(context: Context): KeyboardTheme {
         val prefs = getPreferencesSync(context)
@@ -361,19 +415,33 @@ object ThemeUtils {
         return getThemeById(context, themeId, prefs)
     }
 
-    fun getKeyboardThemeFlow(context: Context): Flow<KeyboardTheme> = combine(
-        context.dataStore.data.catch { exception ->
-            if (exception is IOException) emit(emptyPreferences()) else throw exception
-        },
-        themeRefreshTrigger,
-    ) { prefs, _ -> prefs }
-        .map { prefs ->
-            cachedPrefs = prefs
-            val themeId = prefs[KEYBOARD_THEME] ?: "default"
-            getThemeById(context, themeId, prefs)
+    fun getKeyboardThemeFlow(context: Context): Flow<KeyboardTheme> {
+        val appContext = context.applicationContext ?: context
+        val themeKeyFlow = appContext.dataStore.data
+            .catch { exception ->
+                if (exception is IOException) emit(emptyPreferences()) else throw exception
+            }
+            .map { prefs ->
+                cachedPrefs = prefs
+                val themeId = prefs[KEYBOARD_THEME] ?: "default"
+                val customJson = if (themeId.startsWith("custom_")) prefs[CUSTOM_THEMES] else null
+                themeId to customJson
+            }
+            .distinctUntilChanged()
+
+        return combine(themeKeyFlow, themeRefreshTrigger) { (themeId, customJson), _ ->
+            getThemeById(appContext, themeId, customJson)
         }
+            .flowOn(Dispatchers.Default)
+            .distinctUntilChanged()
+    }
 
     private fun getThemeById(context: Context, themeId: String, prefs: Preferences): KeyboardTheme {
+        val customJson = if (themeId.startsWith("custom_")) prefs[CUSTOM_THEMES] else null
+        return getThemeById(context, themeId, customJson)
+    }
+
+    private fun getThemeById(context: Context, themeId: String, customThemesJson: String?): KeyboardTheme {
         return when (themeId) {
             "default" -> getDefaultTheme(context)
             "light" -> KeyboardTheme(
@@ -499,9 +567,9 @@ object ThemeUtils {
             )
             else -> {
                 if (themeId.startsWith("custom_")) {
-                    val customThemesJson = prefs[CUSTOM_THEMES] ?: "[]"
+                    val rawJson = customThemesJson ?: "[]"
                     val customThemes: List<KeyboardTheme> = try {
-                        json.decodeFromString(customThemesJson)
+                        json.decodeFromString(rawJson)
                     } catch (_: Exception) { emptyList() }
                     customThemes.find { it.id == themeId } ?: getDefaultTheme(context)
                 } else {
@@ -633,19 +701,25 @@ object ThemeUtils {
 
     suspend fun saveAppTheme(context: Context, theme: String) {
         cachedAppTheme = theme
+        saveBootstrapValue(context, BOOTSTRAP_KEY_APP_THEME, theme)
         context.dataStore.edit { it[APP_THEME] = theme }
     }
 
-    private fun buildAllThemes(context: Context, prefs: Preferences): List<KeyboardTheme> {
+    suspend fun saveAppLanguage(context: Context, lang: String) {
+        cachedAppLanguage = lang
+        saveBootstrapValue(context, BOOTSTRAP_KEY_APP_LANG, lang)
+        context.dataStore.edit { it[APP_LANGUAGE] = lang }
+    }
+
+    private fun buildAllThemes(context: Context, customThemesJson: String): List<KeyboardTheme> {
         val themes = mutableListOf<KeyboardTheme>()
         themes.add(getDefaultTheme(context))
-        themes.add(getThemeById(context, "light", prefs))
-        themes.add(getThemeById(context, "dark", prefs))
-        themes.add(getThemeById(context, "glass", prefs))
-        themes.add(getThemeById(context, "m3_dynamic", prefs))
-        themes.add(getThemeById(context, "linux", prefs))
+        themes.add(getThemeById(context, "light", null))
+        themes.add(getThemeById(context, "dark", null))
+        themes.add(getThemeById(context, "glass", null))
+        themes.add(getThemeById(context, "m3_dynamic", null))
+        themes.add(getThemeById(context, "linux", null))
 
-        val customThemesJson = prefs[CUSTOM_THEMES] ?: "[]"
         val customThemes: List<KeyboardTheme> = try {
             json.decodeFromString(customThemesJson)
         } catch (_: Exception) { emptyList() }
@@ -654,21 +728,29 @@ object ThemeUtils {
     }
 
     fun getAllThemesSync(context: Context): List<KeyboardTheme> =
-        buildAllThemes(context, getPreferencesSync(context))
+        buildAllThemes(context, getPreferencesSync(context)[CUSTOM_THEMES] ?: "[]")
 
-    fun getAllThemesFlow(context: Context): Flow<List<KeyboardTheme>> = combine(
-        context.dataStore.data.catch { if (it is IOException) emit(emptyPreferences()) else throw it },
-        themeRefreshTrigger
-    ) { prefs, _ -> prefs }
-        .map { prefs ->
-            cachedPrefs = prefs
-            buildAllThemes(context, prefs)
+    fun getAllThemesFlow(context: Context): Flow<List<KeyboardTheme>> {
+        val appContext = context.applicationContext ?: context
+        val customJsonFlow = appContext.dataStore.data
+            .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
+            .map { prefs ->
+                cachedPrefs = prefs
+                prefs[CUSTOM_THEMES] ?: "[]"
+            }
+            .distinctUntilChanged()
+
+        return combine(customJsonFlow, themeRefreshTrigger) { customJson, _ ->
+            buildAllThemes(appContext, customJson)
         }
+            .flowOn(Dispatchers.Default)
+            .distinctUntilChanged()
+    }
 
     suspend fun getAllThemes(context: Context): List<KeyboardTheme> = withContext(Dispatchers.IO) {
         val prefs = context.dataStore.data.first()
         cachedPrefs = prefs
-        buildAllThemes(context, prefs)
+        buildAllThemes(context, prefs[CUSTOM_THEMES] ?: "[]")
     }
 
     suspend fun saveCustomTheme(context: Context, theme: KeyboardTheme) {
@@ -707,34 +789,46 @@ object ThemeUtils {
         cleanupOrphanedBackgroundImages(context)
     }
 
+    private val backgroundCleanupMutex = Mutex()
+
+    fun scheduleOrphanedBackgroundCleanup(context: Context) {
+        val appCtx = context.applicationContext ?: context
+        backgroundCacheScope.launch {
+            cleanupOrphanedBackgroundImages(appCtx)
+        }
+    }
+
     suspend fun cleanupOrphanedBackgroundImages(
         context: Context,
         activeThemeImageUris: Set<String> = emptySet()
     ) = withContext(Dispatchers.IO) {
-        try {
-            val prefs = context.dataStore.data.first()
-            val customThemesJson = prefs[CUSTOM_THEMES] ?: "[]"
-            val customThemes: List<KeyboardTheme> = try {
-                json.decodeFromString(customThemesJson)
-            } catch (_: Exception) { emptyList() }
+        backgroundCleanupMutex.withLock {
+            try {
+                val appCtx = context.applicationContext ?: context
+                val prefs = appCtx.dataStore.data.first()
+                val customThemesJson = prefs[CUSTOM_THEMES] ?: "[]"
+                val customThemes: List<KeyboardTheme> = try {
+                    json.decodeFromString(customThemesJson)
+                } catch (_: Exception) { emptyList() }
 
-            val referencedPaths = buildSet {
-                customThemes.mapNotNull { it.backgroundImageUri }.forEach { uriStr ->
-                    uriStr.toUri().path?.let { add(it) }
+                val referencedPaths = buildSet {
+                    customThemes.mapNotNull { it.backgroundImageUri }.forEach { uriStr ->
+                        uriStr.toUri().path?.let { add(it) }
+                    }
+                    activeThemeImageUris.forEach { uriStr ->
+                        uriStr.toUri().path?.let { add(it) }
+                    }
                 }
-                activeThemeImageUris.forEach { uriStr ->
-                    uriStr.toUri().path?.let { add(it) }
-                }
-            }
 
-            context.filesDir.listFiles { file ->
-                file.isFile && file.name.startsWith("keyboard_bg_") && file.name.endsWith(".jpg")
-            }?.forEach { file ->
-                if (file.absolutePath !in referencedPaths) {
-                    file.delete()
+                appCtx.filesDir.listFiles { file ->
+                    file.isFile && file.name.startsWith("keyboard_bg_") && file.name.endsWith(".jpg")
+                }?.forEach { file ->
+                    if (file.absolutePath !in referencedPaths) {
+                        file.delete()
+                    }
                 }
-            }
-        } catch (_: Exception) {}
+            } catch (_: Exception) {}
+        }
     }
 
     fun loadBitmapFromUri(context: Context, uriString: String): Bitmap? {
@@ -781,16 +875,20 @@ object ThemeUtils {
         val h = (bitmap.height * scale).toInt().coerceAtLeast(1)
 
         val small = bitmap.scale(w, h, filter = true)
-        val blurred = small.copy(Bitmap.Config.ARGB_8888, true)
-        small.recycle()
+        val blurred = if (small !== bitmap && small.isMutable && small.config == Bitmap.Config.ARGB_8888) {
+            small
+        } else {
+            small.copy(Bitmap.Config.ARGB_8888, true).also {
+                if (small !== bitmap) small.recycle()
+            }
+        }
 
         val r = (radius * scale).toInt().coerceAtLeast(1)
         stackBlur(blurred, r)
 
-        val result = blurred.scale(width = bitmap.width, height = bitmap.height, filter = true)
-        blurred.recycle()
-
-        return result
+        // Devolver el bitmap desenfocado en escala reducida: el escalado bilineal por GPU/Canvas
+        // preserva la misma calidad visual suave ahorrando ~4x-11x de RAM.
+        return blurred
     }
 
     private fun stackBlur(bitmap: Bitmap, radius: Int) {
@@ -1082,25 +1180,52 @@ object ThemeUtils {
         )
     }
 
-    fun getGlassEffectConfigSync(context: Context): GlassEffectConfig {
-        cachedGlassEffectConfig?.let { return it }
-        val config = try {
-            runBlocking(Dispatchers.IO) {
-                parseGlassEffectConfig(context.dataStore.data.first())
+    private val defaultGlassConfig = GlassEffectConfig(blurRadius = 0f, surfaceOpacity = 0.8f)
+    private val _glassEffectConfigFlow = MutableStateFlow(defaultGlassConfig)
+    private val glassConfigCollectorStarted = AtomicBoolean(false)
+
+    fun observeGlassEffectConfig(context: Context): StateFlow<GlassEffectConfig> {
+        cachedGlassEffectConfig?.let { current ->
+            if (_glassEffectConfigFlow.value != current) {
+                _glassEffectConfigFlow.value = current
             }
-        } catch (_: Exception) {
-            GlassEffectConfig(blurRadius = 0f, surfaceOpacity = 0.8f)
         }
-        cachedGlassEffectConfig = config
-        return config
+        if (glassConfigCollectorStarted.compareAndSet(false, true)) {
+            val appCtx = context.applicationContext ?: context
+            backgroundCacheScope.launch {
+                appCtx.dataStore.data
+                    .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
+                    .map { parseGlassEffectConfig(it) }
+                    .distinctUntilChanged()
+                    .collect { config ->
+                        cachedGlassEffectConfig = config
+                        _glassEffectConfigFlow.value = config
+                    }
+            }
+        }
+        return _glassEffectConfigFlow.asStateFlow()
     }
 
-    fun getGlassEffectConfigFlow(context: Context): Flow<GlassEffectConfig> = context.dataStore.data.map { prefs ->
-        parseGlassEffectConfig(prefs).also { cachedGlassEffectConfig = it }
+    fun getGlassEffectConfigSync(context: Context): GlassEffectConfig {
+        cachedGlassEffectConfig?.let { return it }
+        ensureAsyncWarmUp(context)
+        return _glassEffectConfigFlow.value
     }
+
+    fun getGlassEffectConfigFlow(context: Context): Flow<GlassEffectConfig> = context.dataStore.data
+        .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
+        .map { prefs -> parseGlassEffectConfig(prefs) }
+        .distinctUntilChanged()
+        .map { config ->
+            cachedGlassEffectConfig = config
+            _glassEffectConfigFlow.value = config
+            config
+        }
+        .flowOn(Dispatchers.Default)
 
     suspend fun saveGlassEffectConfig(context: Context, config: GlassEffectConfig) {
         cachedGlassEffectConfig = config
+        _glassEffectConfigFlow.value = config
         context.dataStore.edit { prefs ->
             prefs[GLASS_GLOBAL_ENABLED] = config.globalEnabled
             prefs[GLASS_STYLE] = config.style.name
@@ -1135,11 +1260,15 @@ object ThemeUtils {
             prefs[GLASS_SURFACE_OPACITY] = newOpacity
             updatedConfig = current.copy(style = newStyle, surfaceOpacity = newOpacity)
         }
-        updatedConfig?.let { cachedGlassEffectConfig = it }
+        updatedConfig?.let {
+            cachedGlassEffectConfig = it
+            _glassEffectConfigFlow.value = it
+        }
     }
 
     suspend fun resetGlassEffectConfig(context: Context) {
-        cachedGlassEffectConfig = GlassEffectConfig(blurRadius = 0f, surfaceOpacity = 0.8f)
+        cachedGlassEffectConfig = defaultGlassConfig
+        _glassEffectConfigFlow.value = defaultGlassConfig
         context.dataStore.edit { prefs ->
             prefs.remove(GLASS_GLOBAL_ENABLED)
             prefs.remove(GLASS_STYLE)
@@ -1170,7 +1299,10 @@ object ThemeUtils {
     suspend fun resetAllSettings(context: Context) {
         cachedAppTheme = "system"
         cachedAppLanguage = "es"
-        cachedGlassEffectConfig = null
+        cachedGlassEffectConfig = defaultGlassConfig
+        _glassEffectConfigFlow.value = defaultGlassConfig
+        saveBootstrapValue(context, BOOTSTRAP_KEY_APP_THEME, "system")
+        saveBootstrapValue(context, BOOTSTRAP_KEY_APP_LANG, "es")
         context.dataStore.edit { prefs ->
             prefs.remove(APP_THEME)
             prefs.remove(APP_LANGUAGE)
@@ -1198,6 +1330,7 @@ object ThemeUtils {
             prefs.remove(AUTO_CAPITALIZE)
             prefs.remove(AUTO_CORRECT)
             prefs.remove(GESTURE_TYPING_ENABLED)
+            prefs.remove(N_SWIPE_ENYE_ENABLED)
             prefs.remove(SPACEBAR_CURSOR_CONTROL)
             prefs.remove(DOUBLE_SPACE_PERIOD)
             prefs.remove(UNDO_CORRECTION_ON_BACKSPACE)
@@ -1224,25 +1357,41 @@ object ThemeUtils {
         }
     }
 
+    private val localizedResourcesCache = ConcurrentHashMap<String, Resources>()
+    private val localeCache = ConcurrentHashMap<String, Locale>()
+
+    fun getCachedLocale(langCode: String): Locale {
+        val tag = langCode.ifEmpty { "es" }
+        localeCache[tag]?.let { return it }
+        val created = Locale.forLanguageTag(tag)
+        return localeCache.putIfAbsent(tag, created) ?: created
+    }
+
+    fun clearLocalizedResourcesCache() {
+        localizedResourcesCache.clear()
+    }
+
     fun Context.getKeyboardString(@StringRes id: Int, langCode: String): String {
-        val config = Configuration(resources.configuration)
-        config.setLocale(Locale.forLanguageTag(langCode.ifEmpty { "es" }))
-        val localizedContext = createConfigurationContext(config)
-        return localizedContext.getString(id)
+        val tag = langCode.ifEmpty { "es" }
+        localizedResourcesCache[tag]?.let { return it.getString(id) }
+        val appCtx = applicationContext ?: this
+        val config = Configuration(appCtx.resources.configuration)
+        config.setLocale(getCachedLocale(tag))
+        val created = appCtx.createConfigurationContext(config).resources
+        val res = localizedResourcesCache.putIfAbsent(tag, created) ?: created
+        return res.getString(id)
     }
 
     fun getAppLanguageContext(context: Context): Context {
-        val lang = cachedAppLanguage ?: try {
-            runBlocking(Dispatchers.IO) {
-                getDataStore(context).data.first()[APP_LANGUAGE] ?: "es"
-            }.also { cachedAppLanguage = it }
-        } catch (_: Exception) {
-            "es"
-        }
+        val lang = cachedAppLanguage
+            ?: readBootstrapValue(context, BOOTSTRAP_KEY_APP_LANG)?.also { cachedAppLanguage = it }
+            ?: run {
+                ensureAsyncWarmUp(context)
+                "es"
+            }
         if (lang.isEmpty()) return context
         val config = Configuration(context.resources.configuration)
-        val locale = Locale.forLanguageTag(lang)
-        config.setLocale(locale)
+        config.setLocale(getCachedLocale(lang))
         return context.createConfigurationContext(config)
     }
 }

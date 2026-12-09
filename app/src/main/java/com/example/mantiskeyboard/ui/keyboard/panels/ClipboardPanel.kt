@@ -20,7 +20,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -88,8 +87,8 @@ import com.example.mantiskeyboard.logic.managers.FeedbackManager
 import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
 import com.example.mantiskeyboard.ui.component.LocalGlassEffectConfig
 import com.example.mantiskeyboard.ui.keyboard.components.PanelHeader
+import com.example.mantiskeyboard.ui.keyboard.components.bounceClick
 import com.example.mantiskeyboard.ui.keyboard.components.rememberKeyBorderStroke
-import com.example.mantiskeyboard.ui.keyboard.components.rememberMorphingShape
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -291,12 +290,7 @@ fun ClipboardPanel(
                                 verticalItemSpacing = 8.dp
                             ) {
                                 items(sortedHistory, key = { "${it.timestamp}_${it.imageUri.orEmpty()}_${it.text.hashCode()}_${it.text.length}" }) { item ->
-                                    val cardInteractionSource = remember { MutableInteractionSource() }
-                                    val cardShape = rememberMorphingShape(
-                                        interactionSource = cardInteractionSource,
-                                        restCorner = 16.dp,
-                                        pressedCorner = 10.dp
-                                    )
+                                    val cardShape = remember { RoundedCornerShape(16.dp) }
                                     Surface(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -307,7 +301,7 @@ fun ClipboardPanel(
                                                     stiffness = 500f
                                                 )
                                             )
-                                            .combinedClickable(
+                                            .bounceClick(
                                                 onClick = {
                                                     FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
                                                     onItemSelected(item)
@@ -315,9 +309,7 @@ fun ClipboardPanel(
                                                 onLongClick = {
                                                     FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.LONG_PRESS)
                                                     onLongPress(item)
-                                                },
-                                                interactionSource = cardInteractionSource,
-                                                indication = null
+                                                }
                                             ),
                                     color = cardColor,
                                     shape = cardShape,

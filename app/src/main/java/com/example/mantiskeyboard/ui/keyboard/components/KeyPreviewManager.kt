@@ -76,6 +76,9 @@ class KeyPreviewManager(private val context: Context) {
     private var themeVersion: Int = 0
 
     var isEnabled: Boolean = true
+    var animatePopups: Boolean = true
+
+    private fun shouldAnimate(): Boolean = animatePopups && ValueAnimator.areAnimatorsEnabled()
 
     // Parámetros de tema/diseño
     private var popupBgColor: Int = Color.WHITE
@@ -146,10 +149,6 @@ class KeyPreviewManager(private val context: Context) {
             }
         }
 
-        if (holder.activeKey != null && holder.activeKey !== key && holder.popupWindow?.isShowing == true) {
-            holder.dismissInternal()
-        }
-
         holder.activeKey = key
         holder.activePointerId = pointerId
         holder.cancelExitAnimation()
@@ -184,6 +183,7 @@ class KeyPreviewManager(private val context: Context) {
                 h
             ).apply {
                 elevation = 16f
+                isFocusable = false
                 isTouchable = false
                 isOutsideTouchable = false
                 setBackgroundDrawable(Color.TRANSPARENT.toDrawable())
@@ -200,7 +200,7 @@ class KeyPreviewManager(private val context: Context) {
                 holder.appliedThemeVersion = themeVersion
             }
             setPreviewData(label, isRect, prx, pry)
-            if (wasShowing) {
+            if (wasShowing || !shouldAnimate()) {
                 alpha = 1.0f
                 scaleX = 1.0f
                 scaleY = 1.0f
@@ -227,7 +227,7 @@ class KeyPreviewManager(private val context: Context) {
             try {
                 val anchor = parentView.rootView ?: parentView
                 holder.popupWindow?.showAtLocation(anchor, Gravity.NO_GRAVITY, x, y)
-                if (previewView != null) {
+                if (previewView != null && shouldAnimate()) {
                     val entryAnim = ValueAnimator.ofFloat(0f, 1f).apply {
                         duration = 55L
                         interpolator = DecelerateInterpolator()
@@ -248,6 +248,40 @@ class KeyPreviewManager(private val context: Context) {
         }
     }
 
+    private fun startExitOrDismiss(holder: PreviewHolder, immediate: Boolean) {
+        holder.cancelEntryAnimation()
+        holder.cancelExitAnimation()
+
+        if (immediate || !shouldAnimate()) {
+            holder.dismissInternal()
+            return
+        }
+
+        val v = holder.previewView ?: run {
+            holder.dismissInternal()
+            return
+        }
+
+        val anim = ValueAnimator.ofFloat(1.0f, 0.0f).apply {
+            duration = 60L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { animator ->
+                val progress = animator.animatedValue as Float
+                v.alpha = progress
+                val scale = 0.88f + 0.12f * progress
+                v.scaleX = scale
+                v.scaleY = scale
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    holder.dismissInternal()
+                }
+            })
+        }
+        holder.exitAnimator = anim
+        anim.start()
+    }
+
     /**
      * Oculta el preview asignado a un puntero táctil con animación suave de desvanecimiento (~60ms).
      */
@@ -255,33 +289,7 @@ class KeyPreviewManager(private val context: Context) {
         for (i in pool.indices) {
             val holder = pool[i]
             if (holder.activePointerId != pointerId || holder.popupWindow?.isShowing != true) continue
-            holder.cancelEntryAnimation()
-            holder.cancelExitAnimation()
-
-            if (immediate) {
-                holder.dismissInternal()
-            } else {
-                val v = holder.previewView ?: run { holder.dismissInternal(); continue }
-
-                val anim = ValueAnimator.ofFloat(1.0f, 0.0f).apply {
-                    duration = 60L
-                    interpolator = DecelerateInterpolator()
-                    addUpdateListener { animator ->
-                        val progress = animator.animatedValue as Float
-                        v.alpha = progress
-                        val scale = 0.88f + 0.12f * progress
-                        v.scaleX = scale
-                        v.scaleY = scale
-                    }
-                    addListener(object : AnimatorListenerAdapter() {
-                        override fun onAnimationEnd(animation: Animator) {
-                            holder.dismissInternal()
-                        }
-                    })
-                }
-                holder.exitAnimator = anim
-                anim.start()
-            }
+            startExitOrDismiss(holder, immediate)
         }
     }
 
@@ -290,31 +298,7 @@ class KeyPreviewManager(private val context: Context) {
         for (i in pool.indices) {
             val holder = pool[i]
             if (holder.activeKey !== key || holder.popupWindow?.isShowing != true) continue
-            holder.cancelEntryAnimation()
-            holder.cancelExitAnimation()
-            if (immediate) {
-                holder.dismissInternal()
-            } else {
-                val v = holder.previewView ?: run { holder.dismissInternal(); continue }
-                val anim = ValueAnimator.ofFloat(1.0f, 0.0f).apply {
-                    duration = 60L
-                    interpolator = DecelerateInterpolator()
-                    addUpdateListener { animator ->
-                        val progress = animator.animatedValue as Float
-                        v.alpha = progress
-                        val scale = 0.88f + 0.12f * progress
-                        v.scaleX = scale
-                        v.scaleY = scale
-                    }
-                    addListener(object : AnimatorListenerAdapter() {
-                        override fun onAnimationEnd(animation: Animator) {
-                            holder.dismissInternal()
-                        }
-                    })
-                }
-                holder.exitAnimator = anim
-                anim.start()
-            }
+            startExitOrDismiss(holder, immediate)
         }
     }
 
@@ -323,33 +307,10 @@ class KeyPreviewManager(private val context: Context) {
     }
 
     fun dismissAllPreviews(immediate: Boolean = false) {
-        pool.forEach { holder ->
+        for (i in pool.indices) {
+            val holder = pool[i]
             if (holder.popupWindow?.isShowing == true) {
-                holder.cancelEntryAnimation()
-                holder.cancelExitAnimation()
-                if (immediate) {
-                    holder.dismissInternal()
-                } else {
-                    val v = holder.previewView ?: run { holder.dismissInternal(); return@forEach }
-                    val anim = ValueAnimator.ofFloat(1.0f, 0.0f).apply {
-                        duration = 60L
-                        interpolator = DecelerateInterpolator()
-                        addUpdateListener { animator ->
-                            val progress = animator.animatedValue as Float
-                            v.alpha = progress
-                            val scale = 0.88f + 0.12f * progress
-                            v.scaleX = scale
-                            v.scaleY = scale
-                        }
-                        addListener(object : AnimatorListenerAdapter() {
-                            override fun onAnimationEnd(animation: Animator) {
-                                holder.dismissInternal()
-                            }
-                        })
-                    }
-                    holder.exitAnimator = anim
-                    anim.start()
-                }
+                startExitOrDismiss(holder, immediate)
             }
         }
     }

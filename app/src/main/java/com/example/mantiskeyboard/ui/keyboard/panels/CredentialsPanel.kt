@@ -343,8 +343,8 @@ fun CredentialsPanel(
                                     surfaceOpacity = btnOpacity
                                 )
                             }
-                            val behindColor = remember(cardBgColor, theme) {
-                                if (cardBgColor.alpha > 0.2f) cardBgColor else keyboardGlassBehindColor(theme)
+                            val behindColor = remember(theme) {
+                                keyboardGlassBehindColor(theme)
                             }
                             val resolvedBtnContentColor = rememberAdaptiveGlassContentColor(
                                 preferredContentColor = Color(theme.keyTextColor),
@@ -523,7 +523,7 @@ fun CredentialKeyboardCard(
                 surfaceOpacity = btnOpacity
             )
         }
-        val behindColor = if (effectiveCardBgColor.alpha > 0.2f) effectiveCardBgColor else keyboardGlassBehindColor(theme)
+        val behindColor = keyboardGlassBehindColor(theme)
         effectiveBtnContentColor = rememberAdaptiveGlassContentColor(
             preferredContentColor = Color(theme.keyTextColor),
             tintColor = btnTint,
@@ -534,30 +534,14 @@ fun CredentialKeyboardCard(
     }
 
     val cardShape = remember { RoundedCornerShape(16.dp) }
-    val cardBgBackdrop = rememberLayerBackdrop()
-    val buttonBackdrop = if (effectiveBtnGlassConfig.globalEnabled) {
-        rememberCombinedBackdrop(backdrop, cardBgBackdrop)
-    } else {
-        backdrop
-    }
 
-    Box(modifier = modifier.fillMaxWidth()) {
-        Surface(
-            modifier = Modifier
-                .matchParentSize()
-                .then(
-                    if (effectiveBtnGlassConfig.globalEnabled) {
-                        Modifier.layerBackdrop(cardBgBackdrop)
-                    } else {
-                        Modifier
-                    }
-                ),
-            color = effectiveCardBgColor,
-            shape = cardShape,
-            border = effectiveBorderStroke,
-            tonalElevation = if (isGlassTheme) 0.dp else 2.dp
-        ) {}
-
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = effectiveCardBgColor,
+        shape = cardShape,
+        border = effectiveBorderStroke,
+        tonalElevation = if (isGlassTheme) 0.dp else 2.dp
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -580,7 +564,7 @@ fun CredentialKeyboardCard(
                         FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
                         onInsert(item.username)
                     },
-                    backdrop = buttonBackdrop,
+                    backdrop = backdrop,
                     config = effectiveBtnGlassConfig,
                     shape = effectiveBtnShape,
                     highlightAlpha = 0.28f,
@@ -626,7 +610,7 @@ fun CredentialKeyboardCard(
                         FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
                         onInsert(item.password)
                     },
-                    backdrop = buttonBackdrop,
+                    backdrop = backdrop,
                     config = effectiveBtnGlassConfig,
                     shape = effectiveBtnShape,
                     highlightAlpha = 0.28f,

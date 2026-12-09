@@ -55,6 +55,76 @@ object BackupManager {
     private const val LEARNED_NGRAMS_ENTRY = "learned_ngrams.json"
     private const val MAX_ENTRY_BYTES = 32L * 1024L * 1024L
     private const val MAX_TOTAL_BYTES = 128L * 1024L * 1024L
+    private const val MAX_BACKUP_ENTRIES = 2048
+
+    private val ALLOWED_PREFERENCE_KEYS = setOf(
+        ThemeUtils.APP_THEME.name,
+        ThemeUtils.APP_LANGUAGE.name,
+        ThemeUtils.KEYBOARD_THEME.name,
+        ThemeUtils.CUSTOM_THEMES.name,
+        ThemeUtils.KEYBOARD_LANGUAGE.name,
+        ThemeUtils.SECONDARY_LANGUAGE.name,
+        ThemeUtils.MULTILINGUAL_ENABLED.name,
+        ThemeUtils.KEYBOARD_LAYOUT_TYPE.name,
+        ThemeUtils.SHOW_NUMBER_ROW.name,
+        ThemeUtils.NUMBER_ROW_MODE.name,
+        ThemeUtils.CLIPBOARD_HISTORY.name,
+        ThemeUtils.RECENT_EMOJIS.name,
+        ThemeUtils.KEYBOARD_VIBRATION.name,
+        ThemeUtils.KEYBOARD_VIBRATION_INTENSITY.name,
+        ThemeUtils.KEYBOARD_SOUND.name,
+        ThemeUtils.KEYBOARD_SOUND_VOLUME.name,
+        ThemeUtils.KEYBOARD_HEIGHT.name,
+        ThemeUtils.KEYBOARD_KEY_SIZE.name,
+        ThemeUtils.HEX_KEY_SIZE.name,
+        ThemeUtils.QWERTY_KEY_SIZE.name,
+        ThemeUtils.HEX_KEY_CORNER_RADIUS.name,
+        ThemeUtils.QWERTY_KEY_CORNER_RADIUS.name,
+        ThemeUtils.HEX_POPUP_SCALE.name,
+        ThemeUtils.QWERTY_POPUP_SCALE.name,
+        ThemeUtils.KEYBOARD_BOTTOM_OFFSET.name,
+        ThemeUtils.RESET_ON_CLOSE.name,
+        ThemeUtils.CLIPBOARD_AUTO_DELETE.name,
+        ThemeUtils.CLIPBOARD_EXPIRY_HOURS.name,
+        ThemeUtils.AUTO_COPY_SCREENSHOTS.name,
+        ThemeUtils.AUTO_CAPITALIZE.name,
+        ThemeUtils.AUTO_CORRECT.name,
+        ThemeUtils.GESTURE_TYPING_ENABLED.name,
+        ThemeUtils.N_SWIPE_ENYE_ENABLED.name,
+        ThemeUtils.SPACEBAR_CURSOR_CONTROL.name,
+        ThemeUtils.DOUBLE_SPACE_PERIOD.name,
+        ThemeUtils.UNDO_CORRECTION_ON_BACKSPACE.name,
+        ThemeUtils.SHOW_KEY_POPUP.name,
+        ThemeUtils.KEY_BOUNCE_ANIMATION.name,
+        ThemeUtils.SHOW_LONG_PRESS_INDICATORS.name,
+        ThemeUtils.POPUP_SCALE.name,
+        ThemeUtils.LONG_PRESS_DURATION.name,
+        ThemeUtils.GLASS_GLOBAL_ENABLED.name,
+        ThemeUtils.GLASS_STYLE.name,
+        ThemeUtils.GLASS_BLUR_RADIUS.name,
+        ThemeUtils.GLASS_VIBRANCY.name,
+        ThemeUtils.GLASS_LENS_HEIGHT.name,
+        ThemeUtils.GLASS_LENS_AMOUNT.name,
+        ThemeUtils.GLASS_SURFACE_OPACITY.name,
+        ThemeUtils.GLASS_PREVIOUS_LIQUID_OPACITY.name,
+        ThemeUtils.GLASS_DEPTH_EFFECT.name,
+        ThemeUtils.GLASS_CHROMATIC_ABERRATION.name,
+        ThemeUtils.CUSTOM_FONT_PATH.name,
+        ThemeUtils.FLOATING_KEYBOARD_ENABLED.name,
+        ThemeUtils.FLOATING_KEYBOARD_X.name,
+        ThemeUtils.FLOATING_KEYBOARD_Y.name,
+        ThemeUtils.FLOATING_KEYBOARD_SCALE.name,
+        ThemeUtils.AUTO_FLOATING_IN_MULTIWINDOW.name,
+        ThemeUtils.AUTO_FLOATING_IN_LANDSCAPE.name,
+        ThemeUtils.SPLIT_KEYBOARD_ENABLED.name,
+        ThemeUtils.FUNCTIONS_PANEL_ORDER.name,
+        ThemeUtils.SUGGESTIONS_BAR_SHORTCUTS.name,
+        "require_biometric_keyboard"
+    )
+
+    private fun isAllowedPreferenceKey(keyName: String): Boolean {
+        return keyName in ALLOWED_PREFERENCE_KEYS || keyName.startsWith("sticky_emoji_")
+    }
 
     private fun readBoundedEntryBytes(input: InputStream, remainingTotalBytes: Long): ByteArray {
         val maxAllowed = minOf(MAX_ENTRY_BYTES, remainingTotalBytes)
@@ -71,6 +141,32 @@ object BackupManager {
             baos.write(buffer, 0, read)
         }
         return baos.toByteArray()
+    }
+
+    private fun copyBoundedToFile(input: InputStream, destFile: File, remainingTotalBytes: Long): Long {
+        val maxAllowed = minOf(MAX_ENTRY_BYTES, remainingTotalBytes)
+        val buffer = ByteArray(8192)
+        var entryTotal = 0L
+        var completed = false
+        try {
+            FileOutputStream(destFile).use { out ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read == -1) break
+                    entryTotal += read
+                    if (entryTotal > maxAllowed) {
+                        throw IOException("El archivo de respaldo excede el tamaño máximo permitido")
+                    }
+                    out.write(buffer, 0, read)
+                }
+            }
+            completed = true
+            return entryTotal
+        } finally {
+            if (!completed) {
+                destFile.delete()
+            }
+        }
     }
 
     suspend fun exportBackup(context: Context, destinationUri: Uri): Result<BackupExportSummary> = withContext(Dispatchers.IO) {
@@ -90,7 +186,7 @@ object BackupManager {
                 try {
                     val credentials = CredentialsManager.getAllCredentials(context)
                     credentialsCount = credentials.size
-                    val credsJson = Json.encodeToString(credentials)
+                    val credsJson = ThemeUtils.json.encodeToString(credentials)
                     zipOut.putNextEntry(ZipEntry(CREDENTIALS_ENTRY))
                     zipOut.write(credsJson.toByteArray(Charsets.UTF_8))
                     zipOut.closeEntry()
@@ -182,7 +278,7 @@ object BackupManager {
                         }
                     }
 
-                    val prefsJson = Json.encodeToString(prefsJsonObject)
+                    val prefsJson = ThemeUtils.json.encodeToString(prefsJsonObject)
                     zipOut.putNextEntry(ZipEntry(PREFERENCES_ENTRY))
                     zipOut.write(prefsJson.toByteArray(Charsets.UTF_8))
                     zipOut.closeEntry()
@@ -253,8 +349,23 @@ object BackupManager {
     }
 
     fun isMantisDataFile(context: Context, uri: Uri): Boolean {
-        val fileName = getFileName(context, uri) ?: return true
-        return fileName.endsWith(".mantisdata", ignoreCase = true)
+        val fileName = getFileName(context, uri)
+        if (fileName != null) {
+            return fileName.endsWith(".mantisdata", ignoreCase = true)
+        }
+        return try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                val header = ByteArray(4)
+                val read = input.read(header)
+                read == 4 &&
+                    header[0] == 0x50.toByte() &&
+                    header[1] == 0x4B.toByte() &&
+                    header[2] == 0x03.toByte() &&
+                    header[3] == 0x04.toByte()
+            } ?: false
+        } catch (_: Exception) {
+            false
+        }
     }
 
     suspend fun importBackup(context: Context, sourceUri: Uri): Result<BackupImportSummary> = withContext(Dispatchers.IO) {
@@ -277,18 +388,21 @@ object BackupManager {
             val inputStream = context.contentResolver.openInputStream(sourceUri)
                 ?: return@withContext Result.failure(IOException("No se pudo abrir el stream de lectura de la copia de seguridad"))
 
-            // 1. Primera pasada para descomprimir archivos locales (fuentes, imágenes, diccionarios) y buffers de JSON
+            // 1. Primera pasada: streaming directo a disco para binarios/diccionarios y buffering acotado para JSON
             val byteEntries = mutableMapOf<String, ByteArray>()
             var totalUncompressedBytes = 0L
+            var entryCount = 0
 
             ZipInputStream(BufferedInputStream(inputStream)).use { zipIn ->
                 var entry = zipIn.nextEntry
                 while (entry != null) {
+                    entryCount++
+                    if (entryCount > MAX_BACKUP_ENTRIES) {
+                        throw IOException("El archivo de respaldo excede el número máximo de entradas")
+                    }
                     val entryName = entry.name
                     if (!entry.isDirectory) {
-                        val remaining = MAX_TOTAL_BYTES - totalUncompressedBytes
-                        val bytes = readBoundedEntryBytes(zipIn, remaining)
-                        totalUncompressedBytes += bytes.size
+                        val remaining = (MAX_TOTAL_BYTES - totalUncompressedBytes).coerceAtLeast(0L)
 
                         if (entryName.startsWith(FONTS_DIR_ENTRY)) {
                             val fontName = entryName.substringAfterLast("/").substringAfterLast("\\")
@@ -297,7 +411,7 @@ object BackupManager {
                                 fontsDir.mkdirs()
                                 val destFile = File(fontsDir, fontName)
                                 if (destFile.canonicalPath.startsWith(fontsDir.canonicalPath + File.separator)) {
-                                    FileOutputStream(destFile).use { out -> out.write(bytes) }
+                                    totalUncompressedBytes += copyBoundedToFile(zipIn, destFile, remaining)
                                     fontsCount++
                                 }
                             }
@@ -307,18 +421,20 @@ object BackupManager {
                                 val targetDir = context.filesDir
                                 val destFile = File(targetDir, imageName)
                                 if (destFile.canonicalPath.startsWith(targetDir.canonicalPath + File.separator)) {
-                                    FileOutputStream(destFile).use { out -> out.write(bytes) }
+                                    totalUncompressedBytes += copyBoundedToFile(zipIn, destFile, remaining)
                                 }
                             }
                         } else if (entryName == USER_DICT_ENTRY) {
                             val destFile = File(context.filesDir, USER_DICT_ENTRY)
-                            FileOutputStream(destFile).use { out -> out.write(bytes) }
+                            totalUncompressedBytes += copyBoundedToFile(zipIn, destFile, remaining)
                             userDictRestored = true
                         } else if (entryName == LEARNED_NGRAMS_ENTRY) {
                             val destFile = File(context.filesDir, LEARNED_NGRAMS_ENTRY)
-                            FileOutputStream(destFile).use { out -> out.write(bytes) }
+                            totalUncompressedBytes += copyBoundedToFile(zipIn, destFile, remaining)
                             ngramsRestored = true
-                        } else {
+                        } else if (entryName == CREDENTIALS_ENTRY || entryName == CUSTOM_THEMES_ENTRY || entryName == PREFERENCES_ENTRY) {
+                            val bytes = readBoundedEntryBytes(zipIn, remaining)
+                            totalUncompressedBytes += bytes.size
                             byteEntries[entryName] = bytes
                         }
                     }
@@ -331,7 +447,7 @@ object BackupManager {
             byteEntries[CREDENTIALS_ENTRY]?.let { bytes ->
                 try {
                     val credsJson = String(bytes, Charsets.UTF_8)
-                    val credentials = Json.decodeFromString<List<CredentialItem>>(credsJson)
+                    val credentials = ThemeUtils.json.decodeFromString<List<CredentialItem>>(credsJson)
                     credentials.forEach { item ->
                         CredentialsManager.saveCredential(context, item)
                         credentialsCount++
@@ -371,13 +487,12 @@ object BackupManager {
             byteEntries[PREFERENCES_ENTRY]?.let { bytes ->
                 try {
                     val prefsJson = String(bytes, Charsets.UTF_8)
-                    val jsonElement = Json.parseToJsonElement(prefsJson)
+                    val jsonElement = ThemeUtils.json.parseToJsonElement(prefsJson)
                     if (jsonElement is JsonObject) {
                         val transientEntries = mutableListOf<Pair<String, JsonPrimitive>>()
                         ThemeUtils.getDataStore(context).edit { editPrefs ->
                             jsonElement.forEach { (keyName, element) ->
-                                if (keyName == ThemeUtils.CUSTOM_THEMES.name) {
-                                    // Ignorar para no sobreescribir la fusión de temas previa
+                                if (!isAllowedPreferenceKey(keyName) || keyName == ThemeUtils.CUSTOM_THEMES.name) {
                                     return@forEach
                                 }
 

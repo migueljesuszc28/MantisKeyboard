@@ -22,7 +22,7 @@ class TouchCalibrationManager(private val context: Context? = null) {
         private const val SAVE_INTERVAL_SAMPLES = 5
     }
 
-    private data class CalibrationOffset(var x: Float = 0.0f, var y: Float = 0.0f)
+    private data class CalibrationOffset(var x: Float = 0.0f, var y: Float = 0.0f, var samples: Int = 0)
 
     private val profiles = ConcurrentHashMap<String, CalibrationOffset>()
     private val sampleCounter = AtomicInteger(0)
@@ -36,11 +36,29 @@ class TouchCalibrationManager(private val context: Context? = null) {
         private set
 
     @Volatile
+    var isLandscapeMode: Boolean = false
+        private set
+
+    @Volatile
     private var currentAvgKeyPitch: Float = DEFAULT_PITCH_PX
 
-    private fun activeProfileKey(layoutType: String = currentLayoutType, floating: Boolean = isFloatingMode): String {
+    @Volatile
+    private var keyboardCenterX: Float? = null
+
+    private fun activeProfileKey(
+        layoutType: String = currentLayoutType,
+        floating: Boolean = isFloatingMode,
+        landscape: Boolean = isLandscapeMode
+    ): String {
         val base = layoutType.ifBlank { ThemeUtils.DEFAULT_LAYOUT_TYPE }
-        return if (floating) "${base}_floating" else base
+        val orientSuffix = if (landscape) "_land" else ""
+        val floatSuffix = if (floating) "_floating" else ""
+        return "${base}${orientSuffix}${floatSuffix}"
+    }
+
+    private fun zoneKey(baseKey: String, x: Float): String? {
+        val center = keyboardCenterX ?: return null
+        return if (x < center) "${baseKey}_L" else "${baseKey}_R"
     }
 
     init {
@@ -65,21 +83,52 @@ class TouchCalibrationManager(private val context: Context? = null) {
         isFloatingMode = floating
     }
 
+    fun setLandscapeMode(landscape: Boolean) {
+        isLandscapeMode = landscape
+    }
+
     fun updateAvgKeyPitch(avgKeyPitch: Float) {
         if (avgKeyPitch > 10.0f) {
             currentAvgKeyPitch = avgKeyPitch
         }
     }
 
+    fun updateKeyboardCenterX(centerX: Float?) {
+        keyboardCenterX = centerX
+    }
+
     /**
-     * Ajusta las coordenadas brutas del toque del usuario aplicando el sesgo calibrado.
+     * Ajusta las coordenadas brutas del toque del usuario aplicando el sesgo calibrado
+     * (combinando el perfil general con el perfil de zona izquierda/derecha cuando está disponible).
      */
     fun calibrate(x: Float, y: Float, layoutType: String = currentLayoutType): PointF {
-        val key = activeProfileKey(layoutType, isFloatingMode)
-        val profile = profiles[key]
-        val ox = profile?.x ?: 0.0f
-        val oy = profile?.y ?: 0.0f
+        val baseKey = activeProfileKey(layoutType, isFloatingMode, isLandscapeMode)
+        val baseProfile = profiles[baseKey]
+        val zKey = zoneKey(baseKey, x)
+        val zoneProfile = if (zKey != null) profiles[zKey] else null
+
+        val ox: Float
+        val oy: Float
+        if (zoneProfile != null && zoneProfile.samples >= 2) {
+            ox = zoneProfile.x
+            oy = zoneProfile.y
+        } else {
+            ox = baseProfile?.x ?: 0.0f
+            oy = baseProfile?.y ?: 0.0f
+        }
         return PointF(x - ox, y - oy)
+    }
+
+    private fun updateProfileOffset(key: String, dx: Float, dy: Float, maxOffset: Float): Pair<Float, Float> {
+        val profile = profiles.getOrPut(key) { CalibrationOffset() }
+        synchronized(profile) {
+            val newOffsetX = (1f - ALPHA) * profile.x + ALPHA * dx
+            val newOffsetY = (1f - ALPHA) * profile.y + ALPHA * dy
+            profile.x = newOffsetX.coerceIn(-maxOffset, maxOffset)
+            profile.y = newOffsetY.coerceIn(-maxOffset, maxOffset)
+            profile.samples++
+            return profile.x to profile.y
+        }
     }
 
     /**
@@ -100,23 +149,31 @@ class TouchCalibrationManager(private val context: Context? = null) {
         // Ignorar muestras extremadamente alejadas (posibles toques accidentales)
         if (abs(dx) > maxOffset * 2.5f || abs(dy) > maxOffset * 2.5f) return
 
-        val key = activeProfileKey(layoutType, isFloatingMode)
-        val profile = profiles.getOrPut(key) { CalibrationOffset() }
-        val updatedX: Float
-        val updatedY: Float
-        synchronized(profile) {
-            val newOffsetX = (1f - ALPHA) * profile.x + ALPHA * dx
-            val newOffsetY = (1f - ALPHA) * profile.y + ALPHA * dy
+        val baseKey = activeProfileKey(layoutType, isFloatingMode, isLandscapeMode)
+        val (updatedX, updatedY) = updateProfileOffset(baseKey, dx, dy, maxOffset)
 
-            profile.x = newOffsetX.coerceIn(-maxOffset, maxOffset)
-            profile.y = newOffsetY.coerceIn(-maxOffset, maxOffset)
-            updatedX = profile.x
-            updatedY = profile.y
-        }
+        val zKey = zoneKey(baseKey, keyCenterX)
+        val zoneUpdated = if (zKey != null) updateProfileOffset(zKey, dx, dy, maxOffset) else null
 
         if (sampleCounter.incrementAndGet() % SAVE_INTERVAL_SAMPLES == 0) {
-            saveProfileToPrefs(key, updatedX, updatedY)
+            saveProfileToPrefs(baseKey, updatedX, updatedY)
+            if (zKey != null && zoneUpdated != null) {
+                saveProfileToPrefs(zKey, zoneUpdated.first, zoneUpdated.second)
+            }
         }
+    }
+
+    private fun matchesFilter(profileKey: String, layoutType: String?, floating: Boolean?): Boolean {
+        val strippedZone = profileKey.removeSuffix("_L").removeSuffix("_R")
+        val isFloatKey = strippedZone.endsWith("_floating")
+        if (floating != null && isFloatKey != floating) return false
+        if (layoutType != null) {
+            val base = layoutType.ifBlank { ThemeUtils.DEFAULT_LAYOUT_TYPE }
+            val strippedFloat = strippedZone.removeSuffix("_floating")
+            val strippedOrient = strippedFloat.removeSuffix("_land")
+            if (strippedOrient != base) return false
+        }
+        return true
     }
 
     /**
@@ -128,42 +185,29 @@ class TouchCalibrationManager(private val context: Context? = null) {
             try {
                 context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)?.edit { clear() }
             } catch (_: Exception) {}
-        } else if (layoutType == null && floating != null) {
-            val keysToRemove = profiles.keys.filter { key ->
-                if (floating) key.endsWith("_floating") else !key.endsWith("_floating")
-            }
-            keysToRemove.forEach { profiles.remove(it) }
-            try {
-                val prefs = context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                prefs?.let { sp ->
-                    val prefKeysToRemove = sp.all.keys.filter { prefKey ->
-                        val baseProfile = when {
-                            prefKey.endsWith("_x") -> prefKey.removeSuffix("_x")
-                            prefKey.endsWith("_y") -> prefKey.removeSuffix("_y")
-                            else -> null
-                        }
-                        baseProfile != null && (if (floating) baseProfile.endsWith("_floating") else !baseProfile.endsWith("_floating"))
+            return
+        }
+
+        val keysToRemove = profiles.keys.filter { matchesFilter(it, layoutType, floating) }
+        keysToRemove.forEach { profiles.remove(it) }
+        try {
+            val prefs = context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs?.let { sp ->
+                val prefKeysToRemove = sp.all.keys.filter { prefKey ->
+                    val baseProfile = when {
+                        prefKey.endsWith("_x") -> prefKey.removeSuffix("_x")
+                        prefKey.endsWith("_y") -> prefKey.removeSuffix("_y")
+                        else -> null
                     }
+                    baseProfile != null && matchesFilter(baseProfile, layoutType, floating)
+                }
+                if (prefKeysToRemove.isNotEmpty()) {
                     sp.edit {
                         prefKeysToRemove.forEach { remove(it) }
                     }
                 }
-            } catch (_: Exception) {}
-        } else if (layoutType != null) {
-            val targets = when (floating) {
-                null -> listOf(activeProfileKey(layoutType, false), activeProfileKey(layoutType, true))
-                else -> listOf(activeProfileKey(layoutType, floating))
             }
-            targets.forEach { profiles.remove(it) }
-            try {
-                context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)?.edit {
-                    targets.forEach { key ->
-                        remove("${key}_x")
-                        remove("${key}_y")
-                    }
-                }
-            } catch (_: Exception) {}
-        }
+        } catch (_: Exception) {}
     }
 
     private fun loadFromPrefs() {
@@ -182,7 +226,8 @@ class TouchCalibrationManager(private val context: Context? = null) {
                 val x = prefs.getFloat("${profileKey}_x", 0f)
                 val y = prefs.getFloat("${profileKey}_y", 0f)
                 if (x != 0f || y != 0f) {
-                    profiles[profileKey] = CalibrationOffset(x, y)
+                    val loadedSamples = if (profileKey.endsWith("_L") || profileKey.endsWith("_R")) 2 else 0
+                    profiles[profileKey] = CalibrationOffset(x, y, samples = loadedSamples)
                 }
             }
         } catch (_: Exception) {}

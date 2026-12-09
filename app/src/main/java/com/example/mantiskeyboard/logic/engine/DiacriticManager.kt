@@ -1,5 +1,7 @@
 package com.example.mantiskeyboard.logic.engine
 
+import java.util.Locale
+
 /**
  * Gestor de desambiguación sintáctica y gramatical de tildes/acentos diacríticos y homógrafos.
  * Distingue entre:
@@ -154,7 +156,7 @@ class DiacriticManager {
      * Determina si una palabra pertenece a un par diacrítico conocido.
      */
     fun isDiacriticWord(word: String): Boolean {
-        val low = word.lowercase()
+        val low = word.lowercase(Locale.ROOT)
         return DIACRITIC_PAIRS.containsKey(low) || REVERSE_DIACRITIC_PAIRS.containsKey(low)
     }
 
@@ -162,7 +164,7 @@ class DiacriticManager {
      * Devuelve la contraparte diacrítica de una palabra si existe (ej. "esta" -> "está", "está" -> "esta").
      */
     fun getDiacriticCounterpart(word: String): String? {
-        val low = word.lowercase()
+        val low = word.lowercase(Locale.ROOT)
         return DIACRITIC_PAIRS[low] ?: REVERSE_DIACRITIC_PAIRS[low]
     }
 
@@ -178,8 +180,8 @@ class DiacriticManager {
         accentedDominatesFrequency: Boolean = true,
         hasLeadingInterrogative: Boolean = false
     ): ContextPreference {
-        val prev1 = previousWord?.trim()?.lowercase() ?: ""
-        val p2 = prev2?.trim()?.lowercase() ?: ""
+        val prev1 = previousWord?.trim()?.lowercase(Locale.ROOT) ?: ""
+        val p2 = prev2?.trim()?.lowercase(Locale.ROOT) ?: ""
 
         if (isDiacriticPair) {
             return when (normWord) {
@@ -356,18 +358,18 @@ class DiacriticManager {
         val effectiveLeadingInterrogative = hasLeadingInterrogative ||
             sanitized.leadingPunctuation.any { it == '¿' || it == '¡' }
 
-        val lowTyped = cleanTyped.lowercase()
+        val lowTyped = cleanTyped.lowercase(Locale.ROOT)
         val normTyped = PredictionEngine.stripAccentsStatic(lowTyped)
 
         // Si el usuario ya ingresó una tilde explícitamente, no degradarla jamás
         if (lowTyped != normTyped) {
-            return candidates.find { it.text.lowercase() == lowTyped }
+            return candidates.find { it.text.lowercase(Locale.ROOT) == lowTyped }
         }
 
         val isDiacritic = isDiacriticWord(normTyped)
-        val unaccentedCandidate = candidates.find { it.text.lowercase() == normTyped }
+        val unaccentedCandidate = candidates.find { it.text.lowercase(Locale.ROOT) == normTyped }
         val accentedFromList = candidates.find { candidate ->
-            val lowCand = candidate.text.lowercase()
+            val lowCand = candidate.text.lowercase(Locale.ROOT)
             PredictionEngine.stripAccentsStatic(lowCand) == normTyped && lowCand != normTyped
         }
         val accentedCandidate = accentedFromList ?: if (isDiacritic) {
@@ -391,9 +393,10 @@ class DiacriticManager {
         // CASO 2: Ambas formas son válidas (Par Diacrítico como "el/él", "esta/está" o Homógrafo como "paso/pasó", "página/pagina")
         if (accentedCandidate != null) {
             val accentedDominatesFreq = unaccentedCandidate == null || accentedCandidate.score >= unaccentedCandidate.score
+            val accentedLower = accentedCandidate.text.lowercase(Locale.ROOT)
             val grammarPref = evaluateGrammaticalContext(
                 normWord = normTyped,
-                accentedWord = accentedCandidate.text.lowercase(),
+                accentedWord = accentedLower,
                 previousWord = previousWord,
                 prev2 = prev2,
                 isDiacriticPair = isDiacritic,
@@ -402,7 +405,7 @@ class DiacriticManager {
             )
 
             val scoreUnaccented = patternLearningManager?.calculateContextScore(normTyped, previousWord, prev2) ?: 1.0
-            val scoreAccented = patternLearningManager?.calculateContextScore(accentedCandidate.text.lowercase(), previousWord, prev2) ?: 1.0
+            val scoreAccented = patternLearningManager?.calculateContextScore(accentedLower, previousWord, prev2) ?: 1.0
 
             return when (grammarPref) {
                 ContextPreference.PREFER_ACCENTED -> {

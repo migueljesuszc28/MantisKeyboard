@@ -1,6 +1,7 @@
 package com.example.mantiskeyboard.ui.settings
 
 import android.os.Bundle
+import android.widget.Toast
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
@@ -16,12 +17,18 @@ class BiometricAuthActivity : FragmentActivity() {
         val biometricManager = BiometricManager.from(this)
         val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
 
-        if (biometricManager.canAuthenticate(authenticators) == BiometricManager.BIOMETRIC_SUCCESS) {
-            showBiometricPrompt()
-        } else {
-            // Si el dispositivo no tiene biométricos o PIN configurados, desbloquear directamente
-            CredentialsManager.setKeyboardUnlocked(true)
-            finish()
+        when (biometricManager.canAuthenticate(authenticators)) {
+            BiometricManager.BIOMETRIC_SUCCESS -> showBiometricPrompt()
+            BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> {
+                // Solo desbloquear directamente si no hay ningún método de bloqueo configurado en el dispositivo
+                CredentialsManager.setKeyboardUnlocked(true)
+                finish()
+            }
+            else -> {
+                CredentialsManager.setKeyboardUnlocked(false)
+                Toast.makeText(this, getString(R.string.biometric_auth_unavailable), Toast.LENGTH_SHORT).show()
+                finish()
+            }
         }
     }
 

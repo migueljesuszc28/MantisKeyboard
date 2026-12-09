@@ -3,17 +3,32 @@ package com.example.mantiskeyboard.logic.engine
 import android.graphics.PointF
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Locale
 import java.util.PriorityQueue
+import kotlin.math.exp
 import kotlin.math.ln
+import kotlin.math.sqrt
 
 /**
- * Decodificador de gestos de deslizamiento (Glide Typing) optimizado para teclado hexagonal y QWERTY.
- * Incluye soporte para 'ñ' sobre 'n', recolección Top-K sin sesgo alfabético,
- * detección de esquinas y pausas (dwell) para letras dobles.
+ * Decodificador de gestos de deslizamiento (Glide Typing) basado en SHARK² (canales de ubicación y forma)
+ * con tablas espaciales O(1) y recorrido de trie binario sin asignaciones por nodo.
+ * Optimizado para QWERTY (con o sin 'ñ' dedicada) y teclado hexagonal.
  */
 class GestureDecoder(
     private val stripAccentsFn: (String) -> String
 ) {
+
+    companion object {
+        private const val NUM_KEYS = 27 // 0..25 = a..z, 26 = ñ
+        private const val ENYE_IDX = 26
+        private const val N_IDX = 13
+        private const val IGNORABLE_CHAR = -2
+        private const val INVALID_CHAR = -1
+        private const val MAX_WORD_LEN = 32
+        private const val MAX_TRIE_DEPTH = 32
+        private const val ENYE_ON_N_PENALTY = 0.24f
+        private const val MIN_SPATIAL_PROB = 0.008
+    }
 
     private class TopKCollector(
         private val maxSize: Int,
@@ -31,6 +46,10 @@ class GestureDecoder(
         fun markVisited(): Boolean {
             visited++
             return visited <= maxVisitedNodes
+        }
+
+        fun minThresholdScore(): Double {
+            return if (heap.size < maxSize) 0.0 else (heap.peek()?.score ?: 0.0)
         }
 
         fun add(suggestion: PredictionEngine.Suggestion) {
@@ -51,6 +70,58 @@ class GestureDecoder(
         fun toList(): List<PredictionEngine.Suggestion> = heap.toList()
     }
 
+    private class KeyGeometry(
+        val keyX: FloatArray,
+        val keyY: FloatArray,
+        val hasKey: BooleanArray,
+        val hasDedicatedEnye: Boolean,
+        val keyPitch: Float
+    )
+
+    private class PreparedGesture(
+        val n: Int,
+        val userX: FloatArray,
+        val userY: FloatArray,
+        val normUserX: FloatArray,
+        val normUserY: FloatArray,
+        val userPathLen: Float,
+        val distTable: FloatArray,      // [27 * n] en unidades de keyPitch
+        val startDist: FloatArray,      // [27] en unidades de keyPitch
+        val endDist: FloatArray,        // [27] en unidades de keyPitch
+        val isStartChar: BooleanArray,  // [27]
+        val isEndChar: BooleanArray,    // [27]
+        val nextReachable: IntArray,    // [27 * n] índice mínimo >= t dentro de passRadius, o -1
+        val hasDwellOnKey: BooleanArray,// [27]
+        val useNPosForEnye: Boolean,    // true si en QWERTY con 'ñ', el trazo pasa por 'n' y no por 'ñ'
+        val band: Int
+    )
+
+    /**
+     * Buffers reutilizables por invocación (thread-safe al crearse una vez por llamada)
+     * para evitar asignaciones dentro del recorrido del trie y del scorer SHARK².
+     */
+    private class ScoreScratch(n: Int) {
+        val wordKeys = IntArray(MAX_WORD_LEN)
+        val polyKeys = IntArray(MAX_WORD_LEN)
+        val polyX = FloatArray(MAX_WORD_LEN)
+        val polyY = FloatArray(MAX_WORD_LEN)
+        val idealX = FloatArray(n)
+        val idealY = FloatArray(n)
+        val normIdealX = FloatArray(n)
+        val normIdealY = FloatArray(n)
+        val sb = StringBuilder(MAX_WORD_LEN + 8)
+        val cursors = Array(MAX_TRIE_DEPTH + 1) { BinaryDictionary.NodeCursor() }
+    }
+
+    private class RootBinaryBranch(
+        val word: String,
+        val currIndex: Int,
+        val startDist: Float,
+        val isTerminal: Boolean,
+        val frequency: Int,
+        val childrenPos: Int
+    )
+
     fun getGestureSuggestions(
         points: List<PointF>,
         keyMap: List<PredictionEngine.CharPoint>,
@@ -61,386 +132,672 @@ class GestureDecoder(
         patternLearningManager: PatternLearningManager? = null,
         previousWord: String? = null,
         prev2: String? = null,
-        timestamps: List<Long> = emptyList()
+        timestamps: List<Long> = emptyList(),
+        livePreview: Boolean = false
     ): List<PredictionEngine.Suggestion> {
         if (points.size < 2 || keyMap.isEmpty()) return emptyList()
 
-        val charPointMap = keyMap.associateBy { normalizeCharKey(it.char) }
-        val hexRadius = computeHexRadius(keyMap)
-        val resampledPoints = resampleGesturePoints(points, 35)
-        if (resampledPoints.size < 2) return emptyList()
+        val geom = buildKeyGeometry(keyMap)
+        val sampleCount = if (livePreview) 24 else 32
+        val passRadius = if (livePreview) 1.02f else 1.12f
+        val prepared = prepareGesture(points, timestamps, geom, sampleCount, passRadius) ?: return emptyList()
 
-        var totalPathLength = 0f
-        for (i in 0 until resampledPoints.size - 1) {
-            totalPathLength += kotlin.math.sqrt(
-                distSq(resampledPoints[i + 1].x, resampledPoints[i + 1].y, resampledPoints[i].x, resampledPoints[i].y)
-            )
+        val scratch = ScoreScratch(prepared.n)
+        var results = collectCandidates(
+            prepared = prepared,
+            geom = geom,
+            scratch = scratch,
+            activeBuffers = activeBuffers,
+            userDict = userDict,
+            binaryDict = binaryDict,
+            livePreview = livePreview
+        )
+
+        // Fallback tolerante si el trazo fue muy impreciso y no produjo candidatos en el corredor normal
+        if (results.isEmpty() && !livePreview) {
+            val widePrepared = prepareGesture(points, timestamps, geom, sampleCount, passRadius = 1.45f)
+            if (widePrepared != null) {
+                results = collectCandidates(
+                    prepared = widePrepared,
+                    geom = geom,
+                    scratch = scratch,
+                    activeBuffers = activeBuffers,
+                    userDict = userDict,
+                    binaryDict = binaryDict,
+                    livePreview = false
+                )
+            }
         }
 
-        val cornerPoints = findCornerPoints(resampledPoints)
-        val dwellPoints = findDwellPoints(points, timestamps, hexRadius)
-        val startPoint = resampledPoints.first()
-        val endPoint = resampledPoints.last()
+        if (results.isEmpty()) return emptyList()
 
-        val maxEdgeDistSq = (hexRadius * 2.5f) * (hexRadius * 2.5f)
-        val startChars = keyMap.filter { distSq(it.x, it.y, startPoint.x, startPoint.y) <= maxEdgeDistSq }
-            .map { foldBaseChar(it.char) }.toSet()
-        val endChars = keyMap.filter { distSq(it.x, it.y, endPoint.x, endPoint.y) <= maxEdgeDistSq }
-            .map { foldBaseChar(it.char) }.toSet()
+        // Bigramas del diccionario binario para contexto (O(1) con bigramCache tras la primera consulta)
+        val binaryBigramMap: Map<String, Double> = if (!previousWord.isNullOrBlank()) {
+            val preds = binaryDict.getBinaryBigramPredictions(previousWord, limit = 16, stripAccentsFn = stripAccentsFn)
+            if (preds.isNotEmpty()) {
+                val map = HashMap<String, Double>(preds.size * 2)
+                for ((w, sc) in preds) {
+                    map[w.lowercase(Locale.ROOT)] = sc
+                }
+                map
+            } else emptyMap()
+        } else emptyMap()
 
-        if (startChars.isEmpty() || endChars.isEmpty()) return emptyList()
+        val hasContext = !previousWord.isNullOrBlank() || !prev2.isNullOrBlank()
 
-        val results = mutableListOf<PredictionEngine.Suggestion>()
-
-        // 1. Buscar en diccionario de usuario con Top-K
-        val userCollector = TopKCollector(maxSize = 60, maxVisitedNodes = 3500)
-        userDict.readLock { root ->
-            searchGestureInMemory(
-                root, "", resampledPoints, cornerPoints, dwellPoints, charPointMap,
-                userCollector, hexRadius, totalPathLength, 0, startChars, endChars
-            )
-        }
-        results.addAll(userCollector.toList())
-
-        // 2. Buscar en diccionarios binarios con Top-K (evita corte alfabético)
-        for (langBuf in activeBuffers) {
-            val dup = langBuf.buffer.duplicate().order(ByteOrder.BIG_ENDIAN)
-            dup.position(langBuf.headerSize)
-            val langWeight = if (langBuf.isPrimary) 1.0 else 0.85
-            val binCollector = TopKCollector(maxSize = 80, maxVisitedNodes = 9000)
-            searchGestureInBinary(
-                dup, "", resampledPoints, cornerPoints, dwellPoints, charPointMap,
-                binCollector, hexRadius, totalPathLength, 0, startChars, endChars,
-                binaryDict, userDict, langWeight
-            )
-            results.addAll(binCollector.toList())
+        // Deduplicar y aplicar re-ranking contextual y de usuario SOLO sobre la lista corta Top-K (≤ 80 palabras)
+        val bestByLower = LinkedHashMap<String, PredictionEngine.Suggestion>(results.size * 2)
+        for (s in results) {
+            val key = s.text.lowercase(Locale.ROOT)
+            val existing = bestByLower[key]
+            if (existing == null || s.score > existing.score) {
+                bestByLower[key] = s
+            }
         }
 
-        val deduped = results
-            .groupBy { it.text.lowercase() }
-            .mapValues { entry -> entry.value.maxByOrNull { it.score }!! }
-            .values
-            .map { suggestion ->
-                if (patternLearningManager != null) {
-                    val hasContext = !previousWord.isNullOrEmpty() || !prev2.isNullOrEmpty()
-                    val boost = if (hasContext) {
-                        val ctxScore = patternLearningManager.calculateContextScore(suggestion.text.lowercase(), previousWord, prev2)
-                        if (ctxScore > 1.0) 1.0 + ln(ctxScore) * 0.45 else 1.0
-                    } else {
-                        patternLearningManager.getUnigramBoost(suggestion.text)
+        val reranked = ArrayList<PredictionEngine.Suggestion>(bestByLower.size)
+        for ((lower, suggestion) in bestByLower) {
+            var mult = 1.0
+
+            // Impulso moderado a palabras personales aprendidas (sin secuestrar trazos ajenos)
+            if (userDict.contains(lower)) {
+                mult *= 1.22
+            }
+
+            // Contexto del usuario (PatternLearningManager)
+            if (patternLearningManager != null) {
+                if (hasContext) {
+                    val ctxScore = patternLearningManager.calculateContextScore(lower, previousWord, prev2)
+                    if (ctxScore > 1.0) {
+                        mult *= 1.0 + (ln(ctxScore) * 0.26).coerceIn(0.0, 0.45)
                     }
-                    suggestion.copy(score = suggestion.score * boost)
                 } else {
-                    suggestion
+                    val uniBoost = patternLearningManager.getUnigramBoost(suggestion.text)
+                    mult *= uniBoost.coerceIn(1.0, 1.24)
                 }
             }
 
-        return deduped
-            .sortedByDescending { it.score }
-            .take(limit)
+            // Contexto de bigramas del diccionario binario (ej. "buenos" -> "días")
+            if (binaryBigramMap.isNotEmpty()) {
+                val biScore = binaryBigramMap[lower]
+                if (biScore != null && biScore > 0.0) {
+                    mult *= 1.0 + (ln(biScore + 1.0) * 0.075).coerceIn(0.0, 0.32)
+                }
+            }
+
+            reranked.add(
+                if (mult != 1.0) suggestion.copy(score = suggestion.score * mult) else suggestion
+            )
+        }
+
+        reranked.sortByDescending { it.score }
+        return if (reranked.size <= limit) reranked else reranked.subList(0, limit)
     }
 
-    private fun normalizeCharKey(c: Char): Char {
-        val stripped = stripAccentsFn(c.toString())
-        return stripped.firstOrNull()?.lowercaseChar() ?: c.lowercaseChar()
+    private fun collectCandidates(
+        prepared: PreparedGesture,
+        geom: KeyGeometry,
+        scratch: ScoreScratch,
+        activeBuffers: List<BinaryDictionary.LanguageBuffer>,
+        userDict: UserDictionary,
+        binaryDict: BinaryDictionary,
+        livePreview: Boolean
+    ): MutableList<PredictionEngine.Suggestion> {
+        val results = ArrayList<PredictionEngine.Suggestion>(96)
+        val userMaxSize = if (livePreview) 32 else 56
+        val userBudget = if (livePreview) 4_000 else 10_000
+        val binMaxSize = if (livePreview) 40 else 72
+        val binBudget = if (livePreview) 45_000 else 95_000
+
+        // 1. Diccionario de usuario en memoria
+        val userCollector = TopKCollector(maxSize = userMaxSize, maxVisitedNodes = userBudget)
+        userDict.readLock { root ->
+            scratch.sb.setLength(0)
+            searchGestureInMemoryRoot(root, prepared, geom, scratch, userCollector)
+        }
+        results.addAll(userCollector.toList())
+
+        // 2. Diccionarios binarios activos (zero-allocation DFS con parseNextNodeInto)
+        for (langBuf in activeBuffers) {
+            val dup = langBuf.buffer.duplicate().order(ByteOrder.BIG_ENDIAN)
+            dup.position(langBuf.headerSize)
+            val langWeight = if (langBuf.isPrimary) 1.0 else 0.88
+            val binCollector = TopKCollector(maxSize = binMaxSize, maxVisitedNodes = binBudget)
+            searchGestureInBinaryRoot(dup, prepared, geom, scratch, binCollector, binaryDict, langWeight)
+            results.addAll(binCollector.toList())
+        }
+
+        return results
     }
 
-    private fun foldBaseChar(c: Char): Char {
-        return when (val low = normalizeCharKey(c)) {
-            'á', 'à', 'ä', 'â', 'ã', 'å' -> 'a'
-            'é', 'è', 'ë', 'ê' -> 'e'
-            'í', 'ì', 'ï', 'î' -> 'i'
-            'ó', 'ò', 'ö', 'ô', 'õ' -> 'o'
-            'ú', 'ù', 'ü', 'û' -> 'u'
-            'ç' -> 'c'
-            'ñ' -> 'n'
-            else -> low
+    internal fun allocateBranchBudget(remainingBudget: Int, branchesLeft: Int): Int {
+        if (remainingBudget <= 0) return 0
+        if (branchesLeft <= 1) return remainingBudget
+        val fairShare = maxOf(1, remainingBudget / branchesLeft)
+        val minPerRemaining = minOf(25, fairShare)
+        val maxAllowed = (remainingBudget - (branchesLeft - 1) * minPerRemaining).coerceAtLeast(fairShare)
+        val weighted = (remainingBudget * 0.55).toInt()
+        return weighted.coerceIn(fairShare, maxAllowed)
+    }
+
+    private fun charToKeyIdx(c: Char, hasDedicatedEnye: Boolean): Int {
+        return when (c) {
+            in 'a'..'z' -> c.code - 'a'.code
+            in 'A'..'Z' -> c.code - 'A'.code
+            'ñ', 'Ñ' -> if (hasDedicatedEnye) ENYE_IDX else N_IDX
+            'á', 'à', 'ä', 'â', 'ã', 'å', 'Á', 'À', 'Ä', 'Â', 'Ã', 'Å' -> 0
+            'é', 'è', 'ë', 'ê', 'É', 'È', 'Ë', 'Ê' -> 4
+            'í', 'ì', 'ï', 'î', 'Í', 'Ì', 'Ï', 'Î' -> 8
+            'ó', 'ò', 'ö', 'ô', 'õ', 'Ó', 'Ò', 'Ö', 'Ô', 'Õ' -> 14
+            'ú', 'ù', 'ü', 'û', 'Ú', 'Ù', 'Ü', 'Û' -> 20
+            'ç', 'Ç' -> 2
+            '\'', '-' -> IGNORABLE_CHAR
+            else -> INVALID_CHAR
         }
     }
 
-    private fun lookupKeyPoint(c: Char, charPointMap: Map<Char, PredictionEngine.CharPoint>): PredictionEngine.CharPoint? {
-        return charPointMap[normalizeCharKey(c)] ?: charPointMap[foldBaseChar(c)]
+    private fun buildKeyGeometry(keyMap: List<PredictionEngine.CharPoint>): KeyGeometry {
+        val keyX = FloatArray(NUM_KEYS)
+        val keyY = FloatArray(NUM_KEYS)
+        val hasKey = BooleanArray(NUM_KEYS)
+
+        // Detectar primero si existe tecla 'ñ' dedicada en el layout
+        var hasDedicatedEnye = false
+        for (i in keyMap.indices) {
+            val ch = keyMap[i].char
+            if (ch == 'ñ' || ch == 'Ñ') {
+                hasDedicatedEnye = true
+                break
+            }
+        }
+
+        for (i in keyMap.indices) {
+            val cp = keyMap[i]
+            val idx = charToKeyIdx(cp.char, hasDedicatedEnye)
+            if (idx in 0 until NUM_KEYS) {
+                keyX[idx] = cp.x
+                keyY[idx] = cp.y
+                hasKey[idx] = true
+            }
+        }
+
+        val pitch = computeKeyPitch(keyMap)
+        return KeyGeometry(keyX, keyY, hasKey, hasDedicatedEnye && hasKey[ENYE_IDX], pitch)
     }
 
-    private fun distSq(x1: Float, y1: Float, x2: Float, y2: Float): Float {
-        val dx = x1 - x2
-        val dy = y1 - y2
-        return dx * dx + dy * dy
-    }
-
-    private fun computeHexRadius(keyMap: List<PredictionEngine.CharPoint>): Float {
+    private fun computeKeyPitch(keyMap: List<PredictionEngine.CharPoint>): Float {
         if (keyMap.size < 2) return 100f
         var minDistSum = 0f
         var count = 0
         for (i in keyMap.indices) {
+            val xi = keyMap[i].x
+            val yi = keyMap[i].y
             var minDSq = Float.MAX_VALUE
             for (j in keyMap.indices) {
                 if (i == j) continue
-                val dSq = distSq(keyMap[i].x, keyMap[i].y, keyMap[j].x, keyMap[j].y)
+                val dx = xi - keyMap[j].x
+                val dy = yi - keyMap[j].y
+                val dSq = dx * dx + dy * dy
                 if (dSq > 1f && dSq < minDSq) {
                     minDSq = dSq
                 }
             }
             if (minDSq < Float.MAX_VALUE) {
-                minDistSum += kotlin.math.sqrt(minDSq)
+                minDistSum += sqrt(minDSq)
                 count++
             }
         }
-        return if (count > 0) (minDistSum / count) / 2f else 100f
+        return if (count > 0) (minDistSum / count).coerceAtLeast(32f) else 100f
     }
 
-    private fun resampleGesturePoints(points: List<PointF>, targetCount: Int): List<PointF> {
-        val cleanPoints = mutableListOf<PointF>()
-        for (p in points) {
-            if (cleanPoints.isEmpty() || distSq(p.x, p.y, cleanPoints.last().x, cleanPoints.last().y) > 9f) {
-                cleanPoints.add(p)
-            }
-        }
-        if (cleanPoints.size <= 2) return cleanPoints
+    private fun prepareGesture(
+        points: List<PointF>,
+        timestamps: List<Long>,
+        geom: KeyGeometry,
+        sampleCount: Int,
+        passRadius: Float
+    ): PreparedGesture? {
+        val pitch = geom.keyPitch
+        val minStepSq = maxOf(9f, (pitch * 0.04f) * (pitch * 0.04f))
 
-        var totalLength = 0f
-        for (i in 0 until cleanPoints.size - 1) {
-            totalLength += kotlin.math.sqrt(distSq(cleanPoints[i + 1].x, cleanPoints[i + 1].y, cleanPoints[i].x, cleanPoints[i].y))
-        }
-        if (totalLength <= 0f) return cleanPoints
-
-        val interval = totalLength / (targetCount - 1)
-        val resampled = mutableListOf<PointF>()
-        resampled.add(cleanPoints.first())
-
-        var accumulated = 0f
-        var currIdx = 0
-        var currPt = cleanPoints[0]
-
-        while (currIdx < cleanPoints.size - 1 && resampled.size < targetCount) {
-            val nextPt = cleanPoints[currIdx + 1]
-            val segLen = kotlin.math.sqrt(distSq(nextPt.x, nextPt.y, currPt.x, currPt.y))
-
-            if (accumulated + segLen >= interval) {
-                val ratio = (interval - accumulated) / segLen
-                val nx = currPt.x + ratio * (nextPt.x - currPt.x)
-                val ny = currPt.y + ratio * (nextPt.y - currPt.y)
-                val newPt = PointF(nx, ny)
-                resampled.add(newPt)
-                currPt = newPt
-                accumulated = 0f
+        // 1. Limpiar micro-jitter preservando exactamente el primer y el último punto
+        val rawSize = points.size
+        val cleanX = FloatArray(rawSize)
+        val cleanY = FloatArray(rawSize)
+        var cleanCount = 0
+        for (i in 0 until rawSize) {
+            val p = points[i]
+            if (cleanCount == 0 || i == rawSize - 1) {
+                cleanX[cleanCount] = p.x
+                cleanY[cleanCount] = p.y
+                cleanCount++
             } else {
-                accumulated += segLen
-                currPt = nextPt
-                currIdx++
+                val dx = p.x - cleanX[cleanCount - 1]
+                val dy = p.y - cleanY[cleanCount - 1]
+                if (dx * dx + dy * dy >= minStepSq) {
+                    cleanX[cleanCount] = p.x
+                    cleanY[cleanCount] = p.y
+                    cleanCount++
+                }
             }
         }
-        if (resampled.size < targetCount) {
-            resampled.add(cleanPoints.last())
+        // Evitar último punto duplicado exacto
+        if (cleanCount > 2) {
+            val dx = cleanX[cleanCount - 1] - cleanX[cleanCount - 2]
+            val dy = cleanY[cleanCount - 1] - cleanY[cleanCount - 2]
+            if (dx * dx + dy * dy < 0.25f) {
+                cleanCount--
+            }
         }
-        return resampled
-    }
+        if (cleanCount < 2) return null
 
-    private fun findCornerPoints(points: List<PointF>): List<PointF> {
-        if (points.size < 3) return emptyList()
-        val corners = mutableListOf<PointF>()
-        for (i in 1 until points.size - 1) {
-            val pPrev = points[i - 1]
-            val pCurr = points[i]
-            val pNext = points[i + 1]
-
-            val v1x = pCurr.x - pPrev.x
-            val v1y = pCurr.y - pPrev.y
-            val v2x = pNext.x - pCurr.x
-            val v2y = pNext.y - pCurr.y
-
+        // 2. Suavizado selectivo que preserva esquinas y vértices de trazos dispersos
+        val smoothX = FloatArray(cleanCount)
+        val smoothY = FloatArray(cleanCount)
+        smoothX[0] = cleanX[0]
+        smoothY[0] = cleanY[0]
+        smoothX[cleanCount - 1] = cleanX[cleanCount - 1]
+        smoothY[cleanCount - 1] = cleanY[cleanCount - 1]
+        val maxSmoothSegSq = (pitch * 0.45f) * (pitch * 0.45f)
+        for (i in 1 until cleanCount - 1) {
+            val v1x = cleanX[i] - cleanX[i - 1]
+            val v1y = cleanY[i] - cleanY[i - 1]
+            val v2x = cleanX[i + 1] - cleanX[i]
+            val v2y = cleanY[i + 1] - cleanY[i]
             val len1Sq = v1x * v1x + v1y * v1y
             val len2Sq = v2x * v2x + v2y * v2y
+            var applySmooth = false
+            if (len1Sq > 0f && len2Sq > 0f && len1Sq <= maxSmoothSegSq && len2Sq <= maxSmoothSegSq) {
+                val cosAngle = (v1x * v2x + v1y * v2y) / sqrt(len1Sq * len2Sq)
+                if (cosAngle > 0.72f) {
+                    applySmooth = true
+                }
+            }
+            if (applySmooth) {
+                smoothX[i] = 0.15f * cleanX[i - 1] + 0.70f * cleanX[i] + 0.15f * cleanX[i + 1]
+                smoothY[i] = 0.15f * cleanY[i - 1] + 0.70f * cleanY[i] + 0.15f * cleanY[i + 1]
+            } else {
+                smoothX[i] = cleanX[i]
+                smoothY[i] = cleanY[i]
+            }
+        }
 
-            if (len1Sq > 0f && len2Sq > 0f) {
-                val len1 = kotlin.math.sqrt(len1Sq)
-                val len2 = kotlin.math.sqrt(len2Sq)
-                val dot = (v1x * v2x + v1y * v2y) / (len1 * len2)
-                if (dot < 0.75f) {
-                    corners.add(pCurr)
+        // 3. Longitud acumulada y remuestreo uniforme por longitud de arco a N puntos
+        var totalLen = 0f
+        for (i in 0 until cleanCount - 1) {
+            val dx = smoothX[i + 1] - smoothX[i]
+            val dy = smoothY[i + 1] - smoothY[i]
+            totalLen += sqrt(dx * dx + dy * dy)
+        }
+        if (totalLen < pitch * 0.15f) return null
+
+        val n = sampleCount
+        val userX = FloatArray(n)
+        val userY = FloatArray(n)
+        resamplePolyline(smoothX, smoothY, cleanCount, totalLen, userX, userY, n)
+
+        // 4. Forma normalizada (SHARK² Shape Channel: centroide en origen y escala RMS)
+        val normUserX = FloatArray(n)
+        val normUserY = FloatArray(n)
+        normalizeShape(userX, userY, n, pitch, normUserX, normUserY)
+
+        // 5. Detección O(1) de pausas (dwell) sobre teclas para letras dobles
+        val hasDwellOnKey = BooleanArray(NUM_KEYS)
+        if (timestamps.size == points.size && points.size >= 3) {
+            val maxMoveSq = (pitch * 0.28f) * (pitch * 0.28f)
+            val dwellKeyRadiusSq = (pitch * 0.60f) * (pitch * 0.60f)
+            for (i in 1 until points.size) {
+                val dt = timestamps[i] - timestamps[i - 1]
+                if (dt >= 65L) {
+                    val pPrev = points[i - 1]
+                    val pCurr = points[i]
+                    val dx = pCurr.x - pPrev.x
+                    val dy = pCurr.y - pPrev.y
+                    if (dx * dx + dy * dy <= maxMoveSq) {
+                        for (k in 0 until NUM_KEYS) {
+                            if (!geom.hasKey[k]) continue
+                            val kx = geom.keyX[k] - pPrev.x
+                            val ky = geom.keyY[k] - pPrev.y
+                            if (kx * kx + ky * ky <= dwellKeyRadiusSq) {
+                                hasDwellOnKey[k] = true
+                            }
+                        }
+                    }
                 }
             }
         }
-        return corners
-    }
 
-    private fun findDwellPoints(points: List<PointF>, timestamps: List<Long>, hexRadius: Float): List<PointF> {
-        if (timestamps.size != points.size || points.size < 3) return emptyList()
-        val dwells = mutableListOf<PointF>()
-        val maxStepDistSq = (hexRadius * 0.45f) * (hexRadius * 0.45f)
-        for (i in 1 until points.size) {
-            val dt = timestamps[i] - timestamps[i - 1]
-            if (dt >= 65L) {
-                val dSq = distSq(points[i].x, points[i].y, points[i - 1].x, points[i - 1].y)
-                if (dSq <= maxStepDistSq) {
-                    dwells.add(points[i - 1])
+        // 6. Tabla O(1) de distancias normalizadas en unidades de keyPitch
+        val invPitch = 1f / pitch
+        val distTable = FloatArray(NUM_KEYS * n)
+        for (k in 0 until NUM_KEYS) {
+            val base = k * n
+            if (!geom.hasKey[k]) {
+                for (t in 0 until n) distTable[base + t] = 99f
+                continue
+            }
+            val kx = geom.keyX[k]
+            val ky = geom.keyY[k]
+            for (t in 0 until n) {
+                val dx = kx - userX[t]
+                val dy = ky - userY[t]
+                distTable[base + t] = sqrt(dx * dx + dy * dy) * invPitch
+            }
+        }
+
+        // Soporte inteligente de 'ñ' sobre 'n' incluso en QWERTY español con 'ñ' dedicada
+        var useNPosForEnye = false
+        if (geom.hasDedicatedEnye && geom.hasKey[N_IDX]) {
+            val enyeBase = ENYE_IDX * n
+            val nBase = N_IDX * n
+            var minRawEnye = Float.MAX_VALUE
+            var minN = Float.MAX_VALUE
+            for (t in 0 until n) {
+                val dEnye = distTable[enyeBase + t]
+                val dN = distTable[nBase + t]
+                if (dEnye < minRawEnye) minRawEnye = dEnye
+                if (dN < minN) minN = dN
+                val fallback = dN + ENYE_ON_N_PENALTY
+                if (fallback < dEnye) {
+                    distTable[enyeBase + t] = fallback
+                }
+            }
+            useNPosForEnye = (minN + ENYE_ON_N_PENALTY) < minRawEnye
+        }
+
+        // 7. Distancias de anclaje exactas al punto inicial (t=0) y final (t=n-1)
+        val startDist = FloatArray(NUM_KEYS)
+        val endDist = FloatArray(NUM_KEYS)
+        val isStartChar = BooleanArray(NUM_KEYS)
+        val isEndChar = BooleanArray(NUM_KEYS)
+        var startCount = 0
+        var endCount = 0
+        val edgeThreshold = 1.22f
+
+        for (k in 0 until NUM_KEYS) {
+            if (!geom.hasKey[k]) {
+                startDist[k] = 99f
+                endDist[k] = 99f
+                continue
+            }
+            val base = k * n
+            val sd = distTable[base]
+            startDist[k] = sd
+            if (sd <= edgeThreshold) {
+                isStartChar[k] = true
+                startCount++
+            }
+
+            val ed = distTable[base + n - 1]
+            endDist[k] = ed
+            if (ed <= edgeThreshold) {
+                isEndChar[k] = true
+                endCount++
+            }
+        }
+
+        // Fallback si el dedo aterrizó o despegó algo lejos de los centros
+        if (startCount == 0) {
+            val wideEdge = 1.85f
+            for (k in 0 until NUM_KEYS) {
+                if (geom.hasKey[k] && startDist[k] <= wideEdge) {
+                    isStartChar[k] = true
+                    startCount++
                 }
             }
         }
-        return dwells
+        if (endCount == 0) {
+            val wideEdge = 1.85f
+            for (k in 0 until NUM_KEYS) {
+                if (geom.hasKey[k] && endDist[k] <= wideEdge) {
+                    isEndChar[k] = true
+                    endCount++
+                }
+            }
+        }
+        if (startCount == 0 || endCount == 0) return null
+
+        // 8. Tabla O(1) de alcanzabilidad monotónica hacia adelante
+        val nextReachable = IntArray(NUM_KEYS * n)
+        for (k in 0 until NUM_KEYS) {
+            val base = k * n
+            if (!geom.hasKey[k]) {
+                for (t in 0 until n) nextReachable[base + t] = -1
+                continue
+            }
+            var nextIdx = -1
+            for (t in n - 1 downTo 0) {
+                if (distTable[base + t] <= passRadius) {
+                    nextIdx = t
+                }
+                nextReachable[base + t] = nextIdx
+            }
+        }
+
+        return PreparedGesture(
+            n = n,
+            userX = userX,
+            userY = userY,
+            normUserX = normUserX,
+            normUserY = normUserY,
+            userPathLen = totalLen,
+            distTable = distTable,
+            startDist = startDist,
+            endDist = endDist,
+            isStartChar = isStartChar,
+            isEndChar = isEndChar,
+            nextReachable = nextReachable,
+            hasDwellOnKey = hasDwellOnKey,
+            useNPosForEnye = useNPosForEnye,
+            band = 2
+        )
     }
 
-    private fun searchGestureInMemory(
+    private fun resamplePolyline(
+        srcX: FloatArray,
+        srcY: FloatArray,
+        srcCount: Int,
+        totalLen: Float,
+        dstX: FloatArray,
+        dstY: FloatArray,
+        dstCount: Int
+    ) {
+        dstX[0] = srcX[0]
+        dstY[0] = srcY[0]
+        if (dstCount <= 1) return
+        if (totalLen <= 0.0001f || srcCount < 2) {
+            for (i in 1 until dstCount) {
+                dstX[i] = srcX[srcCount - 1]
+                dstY[i] = srcY[srcCount - 1]
+            }
+            return
+        }
+
+        val step = totalLen / (dstCount - 1)
+        var segIdx = 0
+        var segStartDist = 0f
+        var segDx = srcX[1] - srcX[0]
+        var segDy = srcY[1] - srcY[0]
+        var segLen = sqrt(segDx * segDx + segDy * segDy)
+
+        for (i in 1 until dstCount - 1) {
+            val targetDist = i * step
+            while (segIdx < srcCount - 2 && segStartDist + segLen < targetDist) {
+                segStartDist += segLen
+                segIdx++
+                segDx = srcX[segIdx + 1] - srcX[segIdx]
+                segDy = srcY[segIdx + 1] - srcY[segIdx]
+                segLen = sqrt(segDx * segDx + segDy * segDy)
+            }
+            val ratio = if (segLen > 0.0001f) ((targetDist - segStartDist) / segLen).coerceIn(0f, 1f) else 0f
+            dstX[i] = srcX[segIdx] + ratio * segDx
+            dstY[i] = srcY[segIdx] + ratio * segDy
+        }
+
+        dstX[dstCount - 1] = srcX[srcCount - 1]
+        dstY[dstCount - 1] = srcY[srcCount - 1]
+    }
+
+    private fun normalizeShape(
+        srcX: FloatArray,
+        srcY: FloatArray,
+        n: Int,
+        pitch: Float,
+        outX: FloatArray,
+        outY: FloatArray
+    ) {
+        var sumX = 0f
+        var sumY = 0f
+        for (i in 0 until n) {
+            sumX += srcX[i]
+            sumY += srcY[i]
+        }
+        val invN = 1f / n
+        val mx = sumX * invN
+        val my = sumY * invN
+
+        var varSum = 0f
+        for (i in 0 until n) {
+            val dx = srcX[i] - mx
+            val dy = srcY[i] - my
+            varSum += dx * dx + dy * dy
+        }
+        val rms = sqrt(varSum * invN)
+        val scale = maxOf(rms, pitch * 0.35f)
+        val invScale = 1f / scale
+        for (i in 0 until n) {
+            outX[i] = (srcX[i] - mx) * invScale
+            outY[i] = (srcY[i] - my) * invScale
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Recorrido del Trie en memoria (UserDictionary)
+    // ------------------------------------------------------------------
+
+    private fun searchGestureInMemoryRoot(
+        root: UserDictionary.TrieNode,
+        prepared: PreparedGesture,
+        geom: KeyGeometry,
+        scratch: ScoreScratch,
+        collector: TopKCollector
+    ) {
+        if (!collector.canVisitMore()) return
+        val hasDedicatedEnye = geom.hasDedicatedEnye
+
+        val matchingChildren = ArrayList<Triple<Char, UserDictionary.TrieNode, Float>>(12)
+        for ((char, child) in root.children) {
+            val idx = charToKeyIdx(char, hasDedicatedEnye)
+            if (idx in 0 until NUM_KEYS && prepared.isStartChar[idx]) {
+                matchingChildren.add(Triple(char, child, prepared.startDist[idx]))
+            }
+        }
+        matchingChildren.sortBy { it.third }
+
+        var remainingBudget = collector.remainingBudget()
+        for (i in matchingChildren.indices) {
+            if (remainingBudget <= 0) break
+            val (char, child, _) = matchingChildren[i]
+            val branchesLeft = matchingChildren.size - i
+            val branchBudget = allocateBranchBudget(remainingBudget, branchesLeft)
+            val branchCollector = TopKCollector(maxSize = 56, maxVisitedNodes = branchBudget)
+            branchCollector.markVisited()
+            scratch.sb.setLength(0)
+            scratch.sb.append(char)
+            searchGestureInMemoryDfs(child, prepared, geom, scratch, branchCollector, lastPointIndex = 0)
+            collector.mergeFrom(branchCollector)
+            remainingBudget -= branchCollector.visitedCount()
+        }
+    }
+
+    private fun searchGestureInMemoryDfs(
         node: UserDictionary.TrieNode,
-        word: String,
-        resampledPoints: List<PointF>,
-        cornerPoints: List<PointF>,
-        dwellPoints: List<PointF>,
-        charPointMap: Map<Char, PredictionEngine.CharPoint>,
+        prepared: PreparedGesture,
+        geom: KeyGeometry,
+        scratch: ScoreScratch,
         collector: TopKCollector,
-        hexRadius: Float,
-        totalPathLength: Float,
-        lastPointIndex: Int,
-        startChars: Set<Char>,
-        endChars: Set<Char>
+        lastPointIndex: Int
     ) {
-        if (!collector.canVisitMore()) return
+        val sb = scratch.sb
+        val len = sb.length
 
-        if (node.isWord && word.length >= 2) {
-            val boost = if (node.isUserWord) 2.6 else 1.0
-            val score = calculateGestureScore(
-                word, resampledPoints, cornerPoints, dwellPoints, charPointMap,
-                node.frequency, hexRadius, totalPathLength, endChars
-            ) * boost
-            if (score > 0) {
-                val confidence = (score / 350.0).toFloat().coerceIn(0f, 1f)
-                collector.add(PredictionEngine.Suggestion(node.originalWord ?: word, score, isGesture = true, confidence = confidence))
-            }
+        if (node.isWord && len >= 2) {
+            evaluateCandidateAndCollect(
+                wordSeq = sb,
+                originalWord = node.originalWord,
+                freq = node.frequency,
+                langWeight = 1.0,
+                prepared = prepared,
+                geom = geom,
+                scratch = scratch,
+                collector = collector
+            )
         }
 
-        if (word.isEmpty()) {
-            val matchingChildren = node.children.entries
-                .filter { (char, _) -> foldBaseChar(char) in startChars }
-                .map { (char, child) ->
-                    val cp = lookupKeyPoint(char, charPointMap)
-                    val dSq = if (cp != null) {
-                        distSq(cp.x, cp.y, resampledPoints.first().x, resampledPoints.first().y)
-                    } else Float.MAX_VALUE
-                    Triple(char, child, dSq)
-                }
-                .sortedBy { it.third }
+        if (len >= MAX_WORD_LEN || !collector.canVisitMore()) return
 
-            var remainingBudget = collector.remainingBudget()
-            for (idx in matchingChildren.indices) {
-                if (remainingBudget <= 0) break
-                val (char, child, _) = matchingChildren[idx]
-                val branchesLeft = matchingChildren.size - idx
-                val branchBudget = maxOf(1, remainingBudget / branchesLeft)
-                val branchCollector = TopKCollector(maxSize = 60, maxVisitedNodes = branchBudget)
-                branchCollector.markVisited()
-                searchGestureInMemory(
-                    child, char.toString(), resampledPoints, cornerPoints, dwellPoints, charPointMap,
-                    branchCollector, hexRadius, totalPathLength, 0, startChars, endChars
-                )
-                collector.mergeFrom(branchCollector)
-                remainingBudget -= branchCollector.visitedCount()
+        val n = prepared.n
+        val nextReachable = prepared.nextReachable
+        val hasDedicatedEnye = geom.hasDedicatedEnye
+
+        for ((char, child) in node.children) {
+            if (!collector.canVisitMore()) return
+            val idx = charToKeyIdx(char, hasDedicatedEnye)
+            val nextIdx = when {
+                idx == IGNORABLE_CHAR -> lastPointIndex
+                idx < 0 -> -1
+                else -> nextReachable[idx * n + lastPointIndex]
             }
-            return
-        }
-
-        node.children.forEach { (char, child) ->
-            if (!collector.markVisited()) return@forEach
-            val nextIndex = isCharPossibleInGesture(false, char, resampledPoints, charPointMap, hexRadius, lastPointIndex, startChars)
-            if (nextIndex >= 0) {
-                searchGestureInMemory(
-                    child, word + char, resampledPoints, cornerPoints, dwellPoints, charPointMap,
-                    collector, hexRadius, totalPathLength, nextIndex, startChars, endChars
-                )
+            if (nextIdx >= 0) {
+                if (!collector.markVisited()) return
+                sb.append(char)
+                searchGestureInMemoryDfs(child, prepared, geom, scratch, collector, nextIdx)
+                sb.setLength(len)
             }
         }
     }
 
-    private fun searchGestureInBinary(
+    // ------------------------------------------------------------------
+    // Recorrido del Trie Binario (Zero-Allocation con parseNextNodeInto)
+    // ------------------------------------------------------------------
+
+    private fun searchGestureInBinaryRoot(
         buffer: ByteBuffer,
-        prefix: String,
-        resampledPoints: List<PointF>,
-        cornerPoints: List<PointF>,
-        dwellPoints: List<PointF>,
-        charPointMap: Map<Char, PredictionEngine.CharPoint>,
+        prepared: PreparedGesture,
+        geom: KeyGeometry,
+        scratch: ScoreScratch,
         collector: TopKCollector,
-        hexRadius: Float,
-        totalPathLength: Float,
-        lastPointIndex: Int,
-        startChars: Set<Char>,
-        endChars: Set<Char>,
         binaryDict: BinaryDictionary,
-        userDict: UserDictionary,
-        langWeight: Double = 1.0
+        langWeight: Double
     ) {
         if (!collector.canVisitMore()) return
-
         val count = try { binaryDict.readPtNodeCount(buffer) } catch (_: Exception) { 0 }
+        val sb = scratch.sb
+        val cursor = scratch.cursors[0]
+        val n = prepared.n
+        val nextReachable = prepared.nextReachable
+        val hasDedicatedEnye = geom.hasDedicatedEnye
 
-        if (prefix.isEmpty()) {
-            val matchingBranches = mutableListOf<Triple<BinaryDictionary.ParsedNode, Int, Float>>()
-            repeat(count) {
-                if (!buffer.hasRemaining()) return@repeat
-                val node = binaryDict.parseNextNode(buffer, prefix)
-                val segment = node.word
-                var possible = true
-                var currIndex = 0
+        val matchingBranches = ArrayList<RootBinaryBranch>(16)
+        var remainingNodes = count
+        while (remainingNodes-- > 0) {
+            if (!buffer.hasRemaining()) break
+            binaryDict.parseNextNodeInto(buffer, sb, prefixLen = 0, out = cursor)
+            if (sb.isEmpty() || sb.length > MAX_WORD_LEN) continue
 
-                for (i in segment.indices) {
-                    val nextIdx = isCharPossibleInGesture(i == 0, segment[i], resampledPoints, charPointMap, hexRadius, currIndex, startChars)
-                    if (nextIdx < 0) {
-                        possible = false
-                        break
-                    }
-                    currIndex = nextIdx
-                }
-
-                if (possible && node.word.isNotEmpty()) {
-                    val cp = lookupKeyPoint(node.word.first(), charPointMap)
-                    val dSq = if (cp != null) {
-                        distSq(cp.x, cp.y, resampledPoints.first().x, resampledPoints.first().y)
-                    } else Float.MAX_VALUE
-                    matchingBranches.add(Triple(node, currIndex, dSq))
-                }
-            }
-
-            matchingBranches.sortBy { it.third }
-            var remainingBudget = collector.remainingBudget()
-            for (idx in matchingBranches.indices) {
-                if (remainingBudget <= 0) break
-                val (node, currIndex, _) = matchingBranches[idx]
-                if (node.isTerminal && node.word.length >= 2) {
-                    val userBoost = if (userDict.contains(node.word)) 2.6 else 1.0
-                    val score = calculateGestureScore(
-                        node.word, resampledPoints, cornerPoints, dwellPoints, charPointMap,
-                        node.frequency, hexRadius, totalPathLength, endChars
-                    ) * langWeight * userBoost
-                    if (score > 0) {
-                        val confidence = ((score / 350.0) * langWeight).toFloat().coerceIn(0f, 1f)
-                        collector.add(PredictionEngine.Suggestion(node.word, score, isGesture = true, confidence = confidence))
-                    }
-                }
-                if (node.childrenAddr != null) {
-                    val branchesLeft = matchingBranches.size - idx
-                    val branchBudget = maxOf(1, remainingBudget / branchesLeft)
-                    val branchCollector = TopKCollector(maxSize = 80, maxVisitedNodes = branchBudget)
-                    buffer.position(node.addressBase + node.childrenAddr)
-                    searchGestureInBinary(
-                        buffer, node.word, resampledPoints, cornerPoints, dwellPoints, charPointMap,
-                        branchCollector, hexRadius, totalPathLength, currIndex, startChars, endChars,
-                        binaryDict, userDict, langWeight
-                    )
-                    collector.mergeFrom(branchCollector)
-                    remainingBudget -= branchCollector.visitedCount()
-                }
-            }
-            return
-        }
-
-        repeat(count) {
-            if (!buffer.hasRemaining() || !collector.markVisited()) return@repeat
-            val node = binaryDict.parseNextNode(buffer, prefix)
-            val fullWord = node.word
+            val firstIdx = charToKeyIdx(sb[0], hasDedicatedEnye)
+            if (firstIdx < 0 || !prepared.isStartChar[firstIdx]) continue
 
             var possible = true
-            var currIndex = lastPointIndex
-
-            for (i in prefix.length until fullWord.length) {
-                val nextIdx = isCharPossibleInGesture(false, fullWord[i], resampledPoints, charPointMap, hexRadius, currIndex, startChars)
+            var currIndex = 0
+            for (cPos in 1 until sb.length) {
+                val idx = charToKeyIdx(sb[cPos], hasDedicatedEnye)
+                if (idx == IGNORABLE_CHAR) continue
+                if (idx < 0) {
+                    possible = false
+                    break
+                }
+                val nextIdx = nextReachable[idx * n + currIndex]
                 if (nextIdx < 0) {
                     possible = false
                     break
@@ -449,152 +806,372 @@ class GestureDecoder(
             }
 
             if (possible) {
-                if (node.isTerminal && node.word.length >= 2) {
-                    val userBoost = if (userDict.contains(node.word)) 2.6 else 1.0
-                    val score = calculateGestureScore(
-                        node.word, resampledPoints, cornerPoints, dwellPoints, charPointMap,
-                        node.frequency, hexRadius, totalPathLength, endChars
-                    ) * langWeight * userBoost
-                    if (score > 0) {
-                        val confidence = ((score / 350.0) * langWeight).toFloat().coerceIn(0f, 1f)
-                        collector.add(PredictionEngine.Suggestion(node.word, score, isGesture = true, confidence = confidence))
-                    }
-                }
-                if (node.childrenAddr != null && collector.canVisitMore()) {
-                    val savedPos = buffer.position()
-                    buffer.position(node.addressBase + node.childrenAddr)
-                    searchGestureInBinary(
-                        buffer, node.word, resampledPoints, cornerPoints, dwellPoints, charPointMap,
-                        collector, hexRadius, totalPathLength, currIndex, startChars, endChars,
-                        binaryDict, userDict, langWeight
+                val childrenPos = cursor.childrenAddr?.let { cursor.addressBase + it } ?: -1
+                matchingBranches.add(
+                    RootBinaryBranch(
+                        word = sb.toString(),
+                        currIndex = currIndex,
+                        startDist = prepared.startDist[firstIdx],
+                        isTerminal = cursor.isTerminal,
+                        frequency = cursor.frequency,
+                        childrenPos = childrenPos
                     )
+                )
+            }
+        }
+
+        matchingBranches.sortBy { it.startDist }
+
+        var remainingBudget = collector.remainingBudget()
+        for (idx in matchingBranches.indices) {
+            if (remainingBudget <= 0) break
+            val branch = matchingBranches[idx]
+
+            if (branch.isTerminal && branch.word.length >= 2) {
+                evaluateCandidateAndCollect(
+                    wordSeq = branch.word,
+                    originalWord = branch.word,
+                    freq = branch.frequency,
+                    langWeight = langWeight,
+                    prepared = prepared,
+                    geom = geom,
+                    scratch = scratch,
+                    collector = collector
+                )
+            }
+
+            if (branch.childrenPos >= 0) {
+                val branchesLeft = matchingBranches.size - idx
+                val branchBudget = allocateBranchBudget(remainingBudget, branchesLeft)
+                val branchCollector = TopKCollector(maxSize = 72, maxVisitedNodes = branchBudget)
+                sb.setLength(0)
+                sb.append(branch.word)
+                buffer.position(branch.childrenPos)
+                searchGestureInBinaryDfs(
+                    buffer = buffer,
+                    depth = 1,
+                    prefixLen = branch.word.length,
+                    lastPointIndex = branch.currIndex,
+                    prepared = prepared,
+                    geom = geom,
+                    scratch = scratch,
+                    collector = branchCollector,
+                    binaryDict = binaryDict,
+                    langWeight = langWeight
+                )
+                collector.mergeFrom(branchCollector)
+                remainingBudget -= branchCollector.visitedCount()
+            }
+        }
+    }
+
+    private fun searchGestureInBinaryDfs(
+        buffer: ByteBuffer,
+        depth: Int,
+        prefixLen: Int,
+        lastPointIndex: Int,
+        prepared: PreparedGesture,
+        geom: KeyGeometry,
+        scratch: ScoreScratch,
+        collector: TopKCollector,
+        binaryDict: BinaryDictionary,
+        langWeight: Double
+    ) {
+        if (!collector.canVisitMore() || depth > MAX_TRIE_DEPTH) return
+        val count = try { binaryDict.readPtNodeCount(buffer) } catch (_: Exception) { 0 }
+        val sb = scratch.sb
+        val cursor = scratch.cursors[depth]
+        val n = prepared.n
+        val nextReachable = prepared.nextReachable
+        val hasDedicatedEnye = geom.hasDedicatedEnye
+
+        var remainingNodes = count
+        while (remainingNodes-- > 0) {
+            if (!buffer.hasRemaining() || !collector.canVisitMore()) break
+            binaryDict.parseNextNodeInto(buffer, sb, prefixLen, cursor)
+            val newLen = sb.length
+            if (newLen > MAX_WORD_LEN) continue
+
+            var possible = true
+            var currIndex = lastPointIndex
+            for (cPos in prefixLen until newLen) {
+                val idx = charToKeyIdx(sb[cPos], hasDedicatedEnye)
+                if (idx == IGNORABLE_CHAR) continue
+                if (idx < 0) {
+                    possible = false
+                    break
+                }
+                val nextIdx = nextReachable[idx * n + currIndex]
+                if (nextIdx < 0) {
+                    possible = false
+                    break
+                }
+                currIndex = nextIdx
+            }
+
+            if (possible) {
+                if (!collector.markVisited()) break
+                if (cursor.isTerminal && newLen >= 2) {
+                    evaluateCandidateAndCollect(
+                        wordSeq = sb,
+                        originalWord = null,
+                        freq = cursor.frequency,
+                        langWeight = langWeight,
+                        prepared = prepared,
+                        geom = geom,
+                        scratch = scratch,
+                        collector = collector
+                    )
+                }
+                val childrenAddr = cursor.childrenAddr
+                if (childrenAddr != null && depth < MAX_TRIE_DEPTH && collector.canVisitMore()) {
+                    val savedPos = buffer.position()
+                    val targetPos = cursor.addressBase + childrenAddr
+                    if (targetPos in 0 until buffer.limit()) {
+                        buffer.position(targetPos)
+                        searchGestureInBinaryDfs(
+                            buffer = buffer,
+                            depth = depth + 1,
+                            prefixLen = newLen,
+                            lastPointIndex = currIndex,
+                            prepared = prepared,
+                            geom = geom,
+                            scratch = scratch,
+                            collector = collector,
+                            binaryDict = binaryDict,
+                            langWeight = langWeight
+                        )
+                    }
                     buffer.position(savedPos)
                 }
             }
         }
+        sb.setLength(prefixLen)
     }
 
-    private fun isCharPossibleInGesture(
-        isFirstChar: Boolean,
-        nextChar: Char,
-        resampledPoints: List<PointF>,
-        charPointMap: Map<Char, PredictionEngine.CharPoint>,
-        hexRadius: Float,
-        lastPointIndex: Int,
-        startChars: Set<Char>
-    ): Int {
-        val foldedChar = foldBaseChar(nextChar)
-        if (isFirstChar) {
-            if (foldedChar !in startChars) return -1
-            return 0
-        }
-        val cp = lookupKeyPoint(nextChar, charPointMap) ?: return -1
-        val thresholdSq = (hexRadius * 2.2f) * (hexRadius * 2.2f)
-        for (i in lastPointIndex until resampledPoints.size) {
-            if (distSq(cp.x, cp.y, resampledPoints[i].x, resampledPoints[i].y) < thresholdSq) {
-                return i
-            }
-        }
-        return -1
-    }
+    // ------------------------------------------------------------------
+    // Evaluador SHARK² (Ubicación Bidireccional + Forma + Anclaje)
+    // ------------------------------------------------------------------
 
-    private fun calculateGestureScore(
-        word: String,
-        resampledPoints: List<PointF>,
-        cornerPoints: List<PointF>,
-        dwellPoints: List<PointF>,
-        charPointMap: Map<Char, PredictionEngine.CharPoint>,
+    private fun evaluateCandidateAndCollect(
+        wordSeq: CharSequence,
+        originalWord: String?,
         freq: Int,
-        hexRadius: Float,
-        totalPathLength: Float,
-        endChars: Set<Char>
-    ): Double {
-        if (word.length < 2) return 0.0
-        val lastFoldedChar = foldBaseChar(word.last())
-        if (lastFoldedChar !in endChars) return 0.0
+        langWeight: Double,
+        prepared: PreparedGesture,
+        geom: KeyGeometry,
+        scratch: ScoreScratch,
+        collector: TopKCollector
+    ) {
+        val len = wordSeq.length
+        if (len < 2 || len > MAX_WORD_LEN) return
 
-        var totalNormalizedDist = 0.0
-        var lastPointIdx = 0
-        var cornerMatchBonus = 0.0
-        var dwellDoubleLetterBonus = 1.0
-        val matchedCorners = if (cornerPoints.isNotEmpty()) BooleanArray(cornerPoints.size) else null
-        var idealWordPathLength = 0f
-        var prevCp: PredictionEngine.CharPoint? = null
-        var prevFoldedChar: Char? = null
+        val hasDedicatedEnye = geom.hasDedicatedEnye
+        val wordKeys = scratch.wordKeys
+        var m = 0
+        for (i in 0 until len) {
+            val idx = charToKeyIdx(wordSeq[i], hasDedicatedEnye)
+            if (idx == IGNORABLE_CHAR) continue
+            if (idx < 0 || !geom.hasKey[idx]) return
+            wordKeys[m++] = idx
+        }
+        if (m < 2) return
 
-        val dwellRadiusSq = (hexRadius * 1.15f) * (hexRadius * 1.15f)
+        val firstKey = wordKeys[0]
+        val lastKey = wordKeys[m - 1]
+        if (!prepared.isStartChar[firstKey] || !prepared.isEndChar[lastKey]) return
 
-        for (char in word) {
-            val folded = foldBaseChar(char)
-            val cp = lookupKeyPoint(char, charPointMap) ?: return 0.0
-            if (prevCp != null) {
-                idealWordPathLength += kotlin.math.sqrt(distSq(prevCp.x, prevCp.y, cp.x, cp.y))
+        // Colapsar letras consecutivas repetidas (ej. "perro" -> p-e-r-o, "bass" -> b-a-s)
+        val polyKeys = scratch.polyKeys
+        val polyX = scratch.polyX
+        val polyY = scratch.polyY
+        var u = 0
+        var dupCount = 0
+        var dwellMatchedDups = 0
+        var enyeFallbackCount = 0
+
+        for (i in 0 until m) {
+            val k = wordKeys[i]
+            if (u > 0 && polyKeys[u - 1] == k) {
+                dupCount++
+                if (prepared.hasDwellOnKey[k]) {
+                    dwellMatchedDups++
+                }
+                continue
             }
+            polyKeys[u] = k
+            if (k == ENYE_IDX && prepared.useNPosForEnye && geom.hasKey[N_IDX]) {
+                polyX[u] = geom.keyX[N_IDX]
+                polyY[u] = geom.keyY[N_IDX]
+                enyeFallbackCount++
+            } else {
+                polyX[u] = geom.keyX[k]
+                polyY[u] = geom.keyY[k]
+            }
+            u++
+        }
+        if (u < 2) return
 
-            if (prevFoldedChar == folded && dwellPoints.isNotEmpty()) {
-                val hasDwellNearKey = dwellPoints.any { distSq(cp.x, cp.y, it.x, it.y) <= dwellRadiusSq }
-                if (hasDwellNearKey) {
-                    dwellDoubleLetterBonus *= 1.18
+        // Longitud del trazo ideal de la palabra candidata
+        var idealPathLen = 0f
+        for (i in 0 until u - 1) {
+            val dx = polyX[i + 1] - polyX[i]
+            val dy = polyY[i + 1] - polyY[i]
+            idealPathLen += sqrt(dx * dx + dy * dy)
+        }
+        if (idealPathLen < 1f) return
+
+        val pitch = geom.keyPitch
+        val n = prepared.n
+        val distTable = prepared.distTable
+
+        // Canal 1: Anclaje de inicio/fin + alineación monotónica con parada en valle local (soporta "banana")
+        val startErr = prepared.startDist[firstKey]
+        val endErr = prepared.endDist[lastKey]
+        var sumLetterErr = startErr + endErr
+        var prevT = 0
+
+        for (j in 1 until u - 1) {
+            val k = polyKeys[j]
+            val rowBase = k * n
+            var minD = Float.MAX_VALUE
+            var bestT = prevT
+            for (t in prevT until n) {
+                val d = distTable[rowBase + t]
+                if (d < minD) {
+                    minD = d
+                    bestT = t
+                } else if (minD <= 0.65f && d > minD + 0.24f) {
+                    break
                 }
             }
-            prevFoldedChar = folded
-            prevCp = cp
+            if (minD > 1.38f) return
+            sumLetterErr += minD
+            prevT = bestT
+        }
+        val meanLetterErr = sumLetterErr / u
 
-            var minDistSq = Double.MAX_VALUE
-            var bestIdx = lastPointIdx
+        // Canal 2: Remuestrear plantilla ideal a N puntos y comparar Ubicación Bidireccional + Forma SHARK²
+        val idealX = scratch.idealX
+        val idealY = scratch.idealY
+        resamplePolyline(polyX, polyY, u, idealPathLen, idealX, idealY, n)
 
-            for (i in lastPointIdx until resampledPoints.size) {
-                val dSq = distSq(cp.x, cp.y, resampledPoints[i].x, resampledPoints[i].y).toDouble()
-                if (dSq < minDistSq) {
-                    minDistSq = dSq
-                    bestIdx = i
-                }
+        val userX = prepared.userX
+        val userY = prepared.userY
+        val invPitch = 1f / pitch
+        val band = prepared.band
+
+        // 2a. Path -> Ideal (penaliza atajos como "por" para "perro" o "ha" para "hola")
+        var sumPathToIdeal = 0f
+        for (t in 0 until n) {
+            val ux = userX[t]
+            val uy = userY[t]
+            val sMin = if (t - band > 0) t - band else 0
+            val sMax = if (t + band < n - 1) t + band else n - 1
+            var bestSq = Float.MAX_VALUE
+            for (s in sMin..sMax) {
+                val dx = ux - idealX[s]
+                val dy = uy - idealY[s]
+                val dSq = dx * dx + dy * dy
+                if (dSq < bestSq) bestSq = dSq
             }
-            val minDist = kotlin.math.sqrt(minDistSq)
-            if (minDist > hexRadius * 2.5) return 0.0
-            totalNormalizedDist += minDist / hexRadius
-            lastPointIdx = bestIdx
+            sumPathToIdeal += sqrt(bestSq)
+        }
+        val pathToIdealErr = (sumPathToIdeal / n) * invPitch
+        if (pathToIdealErr > 1.45f) return
 
-            val cornerThresholdSq = (hexRadius * 1.2f) * (hexRadius * 1.2f)
-            if (matchedCorners != null) {
-                var matchedForChar = false
-                for (cIdx in cornerPoints.indices) {
-                    val corner = cornerPoints[cIdx]
-                    if (distSq(cp.x, cp.y, corner.x, corner.y) < cornerThresholdSq) {
-                        matchedCorners[cIdx] = true
-                        matchedForChar = true
-                    }
-                }
-                if (matchedForChar) {
-                    cornerMatchBonus += 0.25
-                }
+        // 2b. Ideal -> Path (penaliza palabras más largas con desvíos que el usuario nunca trazó)
+        var sumIdealToPath = 0f
+        for (s in 0 until n) {
+            val ix = idealX[s]
+            val iy = idealY[s]
+            val tMin = if (s - band > 0) s - band else 0
+            val tMax = if (s + band < n - 1) s + band else n - 1
+            var bestSq = Float.MAX_VALUE
+            for (t in tMin..tMax) {
+                val dx = ix - userX[t]
+                val dy = iy - userY[t]
+                val dSq = dx * dx + dy * dy
+                if (dSq < bestSq) bestSq = dSq
             }
+            sumIdealToPath += sqrt(bestSq)
+        }
+        val idealToPathErr = (sumIdealToPath / n) * invPitch
+        val locErr = 0.56f * pathToIdealErr + 0.44f * idealToPathErr
+        if (locErr > 1.38f) return
+
+        // 2c. Canal de Forma SHARK² (invariante a desplazamiento global del pulgar y ligera escala)
+        val normIdealX = scratch.normIdealX
+        val normIdealY = scratch.normIdealY
+        normalizeShape(idealX, idealY, n, pitch, normIdealX, normIdealY)
+
+        val normUserX = prepared.normUserX
+        val normUserY = prepared.normUserY
+        val shapeBand = if (band > 2) band - 1 else band
+        var sumShape = 0f
+        for (t in 0 until n) {
+            val ux = normUserX[t]
+            val uy = normUserY[t]
+            val sMin = if (t - shapeBand > 0) t - shapeBand else 0
+            val sMax = if (t + shapeBand < n - 1) t + shapeBand else n - 1
+            var bestSq = Float.MAX_VALUE
+            for (s in sMin..sMax) {
+                val dx = ux - normIdealX[s]
+                val dy = uy - normIdealY[s]
+                val dSq = dx * dx + dy * dy
+                if (dSq < bestSq) bestSq = dSq
+            }
+            sumShape += sqrt(bestSq)
+        }
+        val shapeErr = sumShape / n
+
+        // Canal 3: Proporción de longitud de trayectoria
+        val pathRatio = prepared.userPathLen / maxOf(idealPathLen, pitch * 0.45f)
+        val lenErr = when {
+            pathRatio > 1.35f -> (pathRatio - 1.35f) * 0.85f
+            pathRatio < 0.78f -> (0.78f - pathRatio) * 1.35f
+            else -> 0f
         }
 
-        val lastCharPos = lookupKeyPoint(word.last(), charPointMap) ?: return 0.0
-        val distToEnd = kotlin.math.sqrt(distSq(lastCharPos.x, lastCharPos.y, resampledPoints.last().x, resampledPoints.last().y))
-        if (distToEnd > hexRadius * 2.2f) return 0.0
+        // Probabilidad espacial Gaussiana combinada
+        val startEndErr = 0.5f * (startErr + endErr)
+        val weightedSqErr =
+            1.65 * startEndErr * startEndErr +
+            1.45 * meanLetterErr * meanLetterErr +
+            2.45 * locErr * locErr +
+            1.35 * shapeErr * shapeErr +
+            0.95 * lenErr * lenErr
 
-        val avgDist = totalNormalizedDist / word.length
-        if (avgDist > 2.2) return 0.0
+        val spatialProb = exp(-weightedSqErr)
+        if (spatialProb < MIN_SPATIAL_PROB) return
 
-        val unmatchedCorners = matchedCorners?.count { !it } ?: 0
-        val unmatchedCornerPenalty = if (unmatchedCorners > 1) {
-            1.0 / (1.0 + 0.28 * (unmatchedCorners - 1))
-        } else 1.0
-
-        val excessPathPenalty = when {
-            idealWordPathLength > 0f && totalPathLength > idealWordPathLength * 1.75f -> {
-                val ratio = totalPathLength / idealWordPathLength
-                1.0 / (1.0 + 0.45 * (ratio - 1.75f))
-            }
-            word.length <= 2 && totalPathLength > hexRadius * 5.0f -> 0.55
-            else -> 1.0
+        // Factor de pausas (dwell) para letras dobles y ligera penalización por fallback 'ñ' sobre 'n'
+        var structuralMult = 1.0
+        if (dwellMatchedDups > 0) {
+            var b = 1.0
+            repeat(dwellMatchedDups) { b *= 1.24 }
+            structuralMult *= b
+        }
+        val unmatchedDups = dupCount - dwellMatchedDups
+        if (unmatchedDups > 0) {
+            var p = 1.0
+            repeat(unmatchedDups) { p *= 0.96 }
+            structuralMult *= p
+        }
+        if (enyeFallbackCount > 0) {
+            structuralMult *= 0.92
         }
 
-        val proximityFactor = 1.0 / (1.0 + 0.6 * avgDist)
-        val freqScore = ln(freq.toDouble() + 2.0)
-        return freqScore * proximityFactor * (1.0 + cornerMatchBonus) * dwellDoubleLetterBonus *
-            unmatchedCornerPenalty * excessPathPenalty * 100.0
+        // Frecuencia suavizada (geometría manda; la frecuencia desempata candidatos cercanos)
+        val clampedFreq = freq.coerceIn(1, 255)
+        val freqNorm = ln(clampedFreq.toDouble() + 2.0) / ln(257.0)
+        val freqWeight = 0.35 + 0.65 * freqNorm
+
+        val score = spatialProb * freqWeight * structuralMult * langWeight * 1000.0
+        if (score <= collector.minThresholdScore()) return
+
+        val confidence = (spatialProb * (0.65 + 0.35 * freqNorm) * langWeight).toFloat().coerceIn(0f, 1f)
+        val text = originalWord ?: wordSeq.toString()
+        collector.add(PredictionEngine.Suggestion(text, score, isGesture = true, confidence = confidence))
     }
 }

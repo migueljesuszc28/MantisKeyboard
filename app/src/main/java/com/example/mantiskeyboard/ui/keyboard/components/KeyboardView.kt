@@ -4,7 +4,7 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.*
 import android.view.animation.DecelerateInterpolator
-import java.util.IdentityHashMap
+import android.os.SystemClock
 import java.util.Locale
 import android.os.Handler
 import android.os.Looper
@@ -21,8 +21,8 @@ import androidx.datastore.preferences.core.Preferences
 import com.example.mantiskeyboard.data.repository.KeyboardTheme
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.logic.managers.FeedbackManager
-import com.example.mantiskeyboard.service.KeyboardService
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
 import kotlin.math.*
 
 class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context, attrs) {
@@ -52,6 +52,11 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         fun onLiveGesture(points: List<PointF>) {}
         fun onLiveGestureWithTimestamps(points: List<PointF>, timestamps: List<Long>) { onLiveGesture(points) }
         fun onLayoutUpdated(keyCenters: Map<Char, PointF>) {}
+        fun isPasswordField(): Boolean = false
+        fun onMoveCursor(direction: Int) {}
+        fun onSwitchLanguage() {}
+        fun onShowLanguagePicker() {}
+        fun onUpdateShiftState() {}
     }
 
     var listener: Listener? = null
@@ -233,9 +238,14 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
     private var currentBackgroundUri: String? = null
     private var currentBackgroundBlur: Float = -1f
 
-    private val gestureTrailPath = Path()
+    private val gestureTrailRenderer = GestureTrailRenderer()
     private val gesturePoints = mutableListOf<PointF>()
     private val gestureTimestamps = mutableListOf<Long>()
+    private val dissolvingTrailPoints = mutableListOf<PointF>()
+    private val dissolvingTrailTimestamps = mutableListOf<Long>()
+    private var gesturePathLength = 0f
+    private var lastGestureSampleUptimeMs = 0L
+    private var dissolveSnapshotEventTimeMs = 0L
     private var isGestureActive = false
     private var isSwipeDeletingWord = false
     private var lastDeleteSwipeX = 0f
@@ -245,7 +255,9 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
     private var gestureStartX = 0f
     private var gestureStartY = 0f
     private var lastLiveGestureTime = 0L
-    private val gestureThreshold get() = if (keys.isNotEmpty()) (keys.first().rx * 1.8f).coerceAtLeast(80f) else 80f
+
+    val isGestureInProgress: Boolean
+        get() = isGestureActive
 
     var livePredictedWord: String = ""
         set(value) {
@@ -254,13 +266,6 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
                 if (isGestureActive) invalidate()
             }
         }
-
-    private val pGesture = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-        strokeWidth = 12f
-    }
 
     private val pFloatingText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = 34f
@@ -279,7 +284,6 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         renderer.applyTheme(theme, this)
         keyPreviewManager.updateTheme(renderer, theme)
         longPressPopupManager.updateTheme(renderer, theme)
-        pGesture.color = renderer.colorShiftActive
         setBackgroundColor(Color.TRANSPARENT)
         if (drawBackground) {
             if (theme.backgroundImageUri != currentBackgroundUri || theme.backgroundBlur != currentBackgroundBlur) {
@@ -313,16 +317,21 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         bgLoadJob = viewScope.launch(Dispatchers.IO) {
             try {
                 val original = ThemeUtils.loadBitmapFromUri(context, uriString)
-                val blurred = if (blurRadius > 0 && original != null) ThemeUtils.blurBitmap(original, blurRadius) else null
+                val finalBmp = if (blurRadius > 0 && original != null) {
+                    val blurred = ThemeUtils.blurBitmap(original, blurRadius)
+                    if (blurred !== original) original.recycle()
+                    blurred
+                } else {
+                    original
+                }
                 withContext(Dispatchers.Main) {
                     if (!isAttachedToWindow || !drawBackground) {
-                        original?.recycle()
-                        if (blurred !== original) blurred?.recycle()
+                        finalBmp?.recycle()
                         return@withContext
                     }
                     backgroundImage?.recycle(); backgroundBlurImage?.recycle()
-                    backgroundImage = original
-                    backgroundBlurImage = blurred
+                    backgroundImage = finalBmp
+                    backgroundBlurImage = null
                     invalidate()
                 }
             } catch (e: Exception) {
@@ -345,18 +354,24 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         }
     }
 
-    private var keyBounceEnabled = true
+    private fun isKeyBounceEffectivelyEnabled(): Boolean =
+        keyBounceEnabled && ValueAnimator.areAnimatorsEnabled()
+
+    internal var keyBounceEnabled = true
         set(value) {
             if (field != value) {
                 field = value
-                renderer.keyBounceEnabled = value
-                if (!value) {
+                val effective = isKeyBounceEffectivelyEnabled()
+                renderer.keyBounceEnabled = effective
+                keyPreviewManager.animatePopups = effective
+                if (!effective) {
                     stopSpringAnimationLoop()
                     invalidateKeysCache()
                 }
             }
         }
     private var gestureTypingEnabled = true
+    internal var nSwipeEnyeEnabled = true
     internal var spacebarCursorControlEnabled = true
 
     internal fun applyPrefs(prefs: Preferences): Boolean {
@@ -364,16 +379,19 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         keyPreviewManager.isEnabled = showKeyPopup
         showLongPressIndicators = prefs[ThemeUtils.SHOW_LONG_PRESS_INDICATORS] ?: true
         keyBounceEnabled = prefs[ThemeUtils.KEY_BOUNCE_ANIMATION] ?: true
+        val effectiveBounce = isKeyBounceEffectivelyEnabled()
+        renderer.keyBounceEnabled = effectiveBounce
+        keyPreviewManager.animatePopups = effectiveBounce
         gestureTypingEnabled = prefs[ThemeUtils.GESTURE_TYPING_ENABLED] ?: true
+        nSwipeEnyeEnabled = prefs[ThemeUtils.N_SWIPE_ENYE_ENABLED] ?: true
         val newSpacebarCursorControl = prefs[ThemeUtils.SPACEBAR_CURSOR_CONTROL] ?: true
         if (spacebarCursorControlEnabled && !newSpacebarCursorControl) {
             isScrollingCursor = false
             animateSpaceSwipeIndicator(false)
         }
         spacebarCursorControlEnabled = newSpacebarCursorControl
-        val service = context as? KeyboardService
         val numberRowMode = ThemeUtils.getNumberRowMode(prefs)
-        val newShowNumberRow = ThemeUtils.isNumberRowEffective(numberRowMode, service?.isCurrentFieldPassword ?: false)
+        val newShowNumberRow = ThemeUtils.isNumberRowEffective(numberRowMode, listener?.isPasswordField() ?: false)
         hexPopupScale = ThemeUtils.getHexPopupScale(prefs) / 100f
         qwertyPopupScale = ThemeUtils.getQwertyPopupScale(prefs) / 100f
         cachedLongPressTimeout = (prefs[ThemeUtils.LONG_PRESS_DURATION] ?: 259).toLong()
@@ -405,6 +423,7 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         val showLongPressIndicators: Boolean,
         val keyBounceEnabled: Boolean,
         val gestureTypingEnabled: Boolean,
+        val nSwipeEnyeEnabled: Boolean,
         val spacebarCursorControl: Boolean,
         val numberRowMode: String,
         val isPassword: Boolean,
@@ -421,15 +440,15 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
     private var lastViewPrefsSnapshot: ViewPrefsSnapshot? = null
 
     private fun buildPrefsSnapshot(prefs: Preferences): ViewPrefsSnapshot {
-        val service = context as? KeyboardService
         return ViewPrefsSnapshot(
             showKeyPopup = prefs[ThemeUtils.SHOW_KEY_POPUP] ?: true,
             showLongPressIndicators = prefs[ThemeUtils.SHOW_LONG_PRESS_INDICATORS] ?: true,
             keyBounceEnabled = prefs[ThemeUtils.KEY_BOUNCE_ANIMATION] ?: true,
             gestureTypingEnabled = prefs[ThemeUtils.GESTURE_TYPING_ENABLED] ?: true,
+            nSwipeEnyeEnabled = prefs[ThemeUtils.N_SWIPE_ENYE_ENABLED] ?: true,
             spacebarCursorControl = prefs[ThemeUtils.SPACEBAR_CURSOR_CONTROL] ?: true,
             numberRowMode = ThemeUtils.getNumberRowMode(prefs),
-            isPassword = service?.isCurrentFieldPassword ?: false,
+            isPassword = listener?.isPasswordField() ?: false,
             hexPopupScale = ThemeUtils.getHexPopupScale(prefs),
             qwertyPopupScale = ThemeUtils.getQwertyPopupScale(prefs),
             longPressDuration = prefs[ThemeUtils.LONG_PRESS_DURATION] ?: 259,
@@ -447,17 +466,18 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         isHapticFeedbackEnabled = true
         prefsJob?.cancel()
         prefsJob = viewScope.launch {
-            ThemeUtils.getDataStore(context).data.collect { prefs ->
-                ThemeUtils.updateCachedPrefs(prefs)
-                val snapshot = buildPrefsSnapshot(prefs)
-                if (snapshot != lastViewPrefsSnapshot) {
+            ThemeUtils.getDataStore(context).data
+                .map { prefs -> buildPrefsSnapshot(prefs) to prefs }
+                .distinctUntilChanged { a, b -> a.first == b.first }
+                .flowOn(Dispatchers.Default)
+                .collect { (snapshot, prefs) ->
+                    ThemeUtils.updateCachedPrefs(prefs)
                     lastViewPrefsSnapshot = snapshot
                     val geometryChanged = applyPrefs(prefs)
                     if (geometryChanged) {
                         buildLayoutExternally()
                     }
                 }
-            }
         }
     }
 
@@ -478,7 +498,11 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         layoutTransitionProgress = 1f
         recycleOutgoingLayoutBitmap()
         renderer.spaceSwipeProgress = 0f
-        releaseRunnables.clear()
+        isFlatReleaseTickScheduled = false
+        scheduledFlatReleaseAtMs = Long.MAX_VALUE
+        for (i in recentlyReleasedKeys.indices) {
+            recentlyReleasedKeys[i].flatReleaseUntilUptimeMs = 0L
+        }
         recentlyReleasedKeys.clear()
         hidePopup(immediate = true)
         keyPreviewManager.release()
@@ -486,6 +510,8 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         keysBitmap?.recycle()
         keysBitmap = null
         cachedActiveKeys.clear()
+        activeOverlayDirty = true
+        pendingDirtyRect.setEmpty()
         needsRedraw = true
         backgroundImage?.recycle()
         backgroundImage = null
@@ -507,6 +533,16 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         super.onWindowFocusChanged(hasWindowFocus)
         if (!hasWindowFocus) {
             hidePopup(immediate = true)
+        } else {
+            val effective = isKeyBounceEffectivelyEnabled()
+            if (renderer.keyBounceEnabled != effective || keyPreviewManager.animatePopups != effective) {
+                renderer.keyBounceEnabled = effective
+                keyPreviewManager.animatePopups = effective
+                if (!effective) {
+                    stopSpringAnimationLoop()
+                    invalidateKeysCache()
+                }
+            }
         }
     }
 
@@ -561,12 +597,14 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
 
             for (i in animatingKeys.size - 1 downTo 0) {
                 val key = animatingKeys[i]
+                accumulateKeyDirtyRect(key, inflateForScale = true)
                 if (KeyBouncePhysics.step(key, dtSeconds)) {
                     animatingKeys.removeAt(i)
+                    activeOverlayDirty = true
                 }
             }
 
-            invalidate()
+            invalidateDirtyRegion()
 
             if (animatingKeys.isNotEmpty() && isAttachedToWindow) {
                 scheduleSpringFrame()
@@ -590,7 +628,12 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         }
         lastSpringFrameNanos = 0L
         for (i in animatingKeys.indices) {
-            KeyBouncePhysics.resetImmediate(animatingKeys[i])
+            val k = animatingKeys[i]
+            accumulateKeyDirtyRect(k, inflateForScale = true)
+            KeyBouncePhysics.resetImmediate(k)
+        }
+        if (animatingKeys.isNotEmpty()) {
+            activeOverlayDirty = true
         }
         animatingKeys.clear()
     }
@@ -628,12 +671,40 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
     private var unifiedEnterCenterX = 0f
 
     private var spacePressed = false
+    private var spaceLeftPressed = false
+    private var spaceRightPressed = false
     private var shiftPressed = false
     private var deletePressed = false
     private var enterPressed = false
     private val recentlyReleasedKeys = ArrayList<KeyboardLayoutEngine.Key>(8)
-    private val releaseRunnables = IdentityHashMap<KeyboardLayoutEngine.Key, Runnable>()
+    private var isFlatReleaseTickScheduled = false
+    private var scheduledFlatReleaseAtMs = Long.MAX_VALUE
     private val flatPressReleaseDelayMs = 50L
+    private val flatReleaseTickRunnable = Runnable {
+        isFlatReleaseTickScheduled = false
+        scheduledFlatReleaseAtMs = Long.MAX_VALUE
+        val now = SystemClock.uptimeMillis()
+        var nextExpiry = Long.MAX_VALUE
+        var removedAny = false
+        for (i in recentlyReleasedKeys.size - 1 downTo 0) {
+            val k = recentlyReleasedKeys[i]
+            if (k.flatReleaseUntilUptimeMs <= now) {
+                k.flatReleaseUntilUptimeMs = 0L
+                accumulateKeyDirtyRect(k, inflateForScale = false)
+                recentlyReleasedKeys.removeAt(i)
+                removedAny = true
+            } else if (k.flatReleaseUntilUptimeMs < nextExpiry) {
+                nextExpiry = k.flatReleaseUntilUptimeMs
+            }
+        }
+        if (removedAny) {
+            activeOverlayDirty = true
+            invalidateDirtyRegion()
+        }
+        if (recentlyReleasedKeys.isNotEmpty() && nextExpiry != Long.MAX_VALUE) {
+            scheduleFlatReleaseTickAt(nextExpiry)
+        }
+    }
     private val keyPreviewManager = KeyPreviewManager(context)
     private val longPressPopupManager = LongPressPopupManager(context)
 
@@ -706,6 +777,10 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
             interpolator = DecelerateInterpolator()
             addUpdateListener { anim ->
                 renderer.spaceSwipeProgress = anim.animatedValue as Float
+                activeOverlayDirty = true
+                for (i in spaceKeys.indices) {
+                    accumulateKeyDirtyRect(spaceKeys[i], inflateForScale = true)
+                }
                 postInvalidateOnAnimation()
             }
             start()
@@ -730,21 +805,40 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         }
     }
 
-    fun clearTransientTouchState(dismissPopups: Boolean = true) {
-        releaseRunnables.values.forEach { handler.removeCallbacks(it) }
-        releaseRunnables.clear()
-        recentlyReleasedKeys.clear()
+    fun clearTransientTouchState(dismissPopups: Boolean = true, clearFlatReleases: Boolean = true) {
+        if (clearFlatReleases) {
+            handler.removeCallbacks(flatReleaseTickRunnable)
+            isFlatReleaseTickScheduled = false
+            scheduledFlatReleaseAtMs = Long.MAX_VALUE
+            for (i in recentlyReleasedKeys.indices) {
+                val k = recentlyReleasedKeys[i]
+                k.flatReleaseUntilUptimeMs = 0L
+                accumulateKeyDirtyRect(k, inflateForScale = false)
+            }
+            if (recentlyReleasedKeys.isNotEmpty()) {
+                activeOverlayDirty = true
+            }
+            recentlyReleasedKeys.clear()
+        }
+        if (activePointers.isNotEmpty()) {
+            activeOverlayDirty = true
+        }
         activePointers.clear()
         initialPointerKeys.clear()
         pointerDownCoords.clear()
         pointerStartTime.clear()
         primaryPointerId = MotionEvent.INVALID_POINTER_ID
         spacePressed = false
+        spaceLeftPressed = false
+        spaceRightPressed = false
         shiftPressed = false
         deletePressed = false
         enterPressed = false
         isGestureActive = false
         livePredictedWord = ""
+        lastLiveGestureTime = 0L
+        lastGestureSampleUptimeMs = 0L
+        gesturePathLength = 0f
         gesturePoints.clear()
         gestureTimestamps.clear()
         cancelKeyLongPress()
@@ -752,6 +846,9 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         if (dismissPopups) {
             hidePopup(immediate = true)
             keyPreviewManager.dismissAllPreviews(immediate = true)
+            isDissolvingTrail = false
+            dissolvingTrailPoints.clear()
+            dissolvingTrailTimestamps.clear()
         }
         pressedKey = null
         longPressTriggered = false
@@ -768,6 +865,8 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         renderer.spaceSwipeProgress = 0f
         clearTransientTouchState(dismissPopups = false)
         cachedActiveKeys.clear()
+        activeOverlayDirty = true
+        pendingDirtyRect.setEmpty()
         needsRedraw = true
         keys.clear(); spaceKeys.clear(); shiftKeys.clear(); deleteKeys.clear(); enterKeys.clear()
         val newKeys = engine.buildLayout(vw, layoutMode, symbolPage, fontPage, shifted, capsLock)
@@ -900,9 +999,65 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
     }
 
+    private val pendingDirtyRect = Rect()
+    private var activeOverlayDirty = true
+
     private fun invalidateKeysCache() {
         needsRedraw = true
+        activeOverlayDirty = true
+        pendingDirtyRect.setEmpty()
         invalidate()
+    }
+
+    private fun accumulateKeyDirtyRect(key: KeyboardLayoutEngine.Key, inflateForScale: Boolean) {
+        if (width <= 0 || height <= 0) return
+        val b = key.bounds
+        if (b.isEmpty) return
+        val theme = keyboardTheme
+        val blurPad = if (theme != null && theme.keysBlur > 0.1f) theme.keysBlur * 2.5f else 0f
+        val strokePad = renderer.strokeWidth * 0.5f + 2f
+        val scalePadX: Float
+        val scalePadY: Float
+        if (inflateForScale) {
+            val scaleCx = getGroupCenter(key) ?: key.cx
+            val maxDistX = max(abs(b.left - scaleCx), abs(b.right - scaleCx))
+            val maxDistY = max(abs(b.top - key.cy), abs(b.bottom - key.cy))
+            scalePadX = maxDistX * 0.14f
+            scalePadY = maxDistY * 0.14f
+        } else {
+            scalePadX = 0f
+            scalePadY = 0f
+        }
+        val l = floor((b.left - scalePadX - strokePad - blurPad).toDouble()).toInt().coerceIn(0, width)
+        val t = floor((b.top - scalePadY - strokePad - blurPad).toDouble()).toInt().coerceIn(0, height)
+        val r = ceil((b.right + scalePadX + strokePad + blurPad).toDouble()).toInt().coerceIn(0, width)
+        val bt = ceil((b.bottom + scalePadY + strokePad + blurPad).toDouble()).toInt().coerceIn(0, height)
+        if (r > l && bt > t) {
+            if (pendingDirtyRect.isEmpty) {
+                pendingDirtyRect.set(l, t, r, bt)
+            } else {
+                pendingDirtyRect.union(l, t, r, bt)
+            }
+        }
+    }
+
+    private fun accumulateGroupDirtyRect(key: KeyboardLayoutEngine.Key, inflateForScale: Boolean) {
+        forEachKeyInGroup(key) { k ->
+            accumulateKeyDirtyRect(k, inflateForScale)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun invalidateDirtyRegion() {
+        if (needsRedraw || isGestureActive || isDissolvingTrail || layoutTransitionProgress < 1f) {
+            pendingDirtyRect.setEmpty()
+            invalidate()
+            return
+        }
+        if (!pendingDirtyRect.isEmpty) {
+            invalidate(pendingDirtyRect.left, pendingDirtyRect.top, pendingDirtyRect.right, pendingDirtyRect.bottom)
+            pendingDirtyRect.setEmpty()
+        }
     }
 
     private fun isKeyActiveForOverlay(key: KeyboardLayoutEngine.Key): Boolean {
@@ -912,11 +1067,20 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
     }
 
     private fun syncActiveKeysWithCache(theme: KeyboardTheme) {
+        if (!activeOverlayDirty) return
+        activeOverlayDirty = false
         currentActiveKeysScratch.clear()
-        for (i in keys.indices) {
-            val k = keys[i]
-            if (isKeyActiveForOverlay(k)) {
-                currentActiveKeysScratch.add(k)
+        val hasPotentialActive =
+            animatingKeys.isNotEmpty() ||
+                recentlyReleasedKeys.isNotEmpty() ||
+                activePointers.isNotEmpty() ||
+                renderer.spaceSwipeProgress > 0.01f
+        if (hasPotentialActive) {
+            for (i in keys.indices) {
+                val k = keys[i]
+                if (isKeyActiveForOverlay(k)) {
+                    currentActiveKeysScratch.add(k)
+                }
             }
         }
         if (currentActiveKeysScratch.size == cachedActiveKeys.size) {
@@ -935,15 +1099,13 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
             for (i in cachedActiveKeys.indices) {
                 val prevKey = cachedActiveKeys[i]
                 if (!containsIdentity(currentActiveKeysScratch, prevKey)) {
-                    prevKey.path.computeBounds(blurKeyBoundsScratch, true)
-                    blurDirtyRect.union(blurKeyBoundsScratch)
+                    blurDirtyRect.union(prevKey.bounds)
                 }
             }
             for (i in currentActiveKeysScratch.indices) {
                 val nextKey = currentActiveKeysScratch[i]
                 if (!containsIdentity(cachedActiveKeys, nextKey)) {
-                    nextKey.path.computeBounds(blurKeyBoundsScratch, true)
-                    blurDirtyRect.union(blurKeyBoundsScratch)
+                    blurDirtyRect.union(nextKey.bounds)
                 }
             }
             if (!blurDirtyRect.isEmpty) {
@@ -957,7 +1119,7 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
                         for (i in keys.indices) {
                             val key = keys[i]
                             if (!isKeyActiveForOverlay(key)) {
-                                key.path.computeBounds(blurKeyBoundsScratch, true)
+                                blurKeyBoundsScratch.set(key.bounds)
                                 blurKeyBoundsScratch.inset(-neighborPad, -neighborPad)
                                 if (RectF.intersects(blurKeyBoundsScratch, blurDirtyRect)) {
                                     renderer.drawSingleKey(
@@ -1033,6 +1195,33 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         }
     }
 
+    private fun isSameSpaceSide(a: KeyboardLayoutEngine.Key, b: KeyboardLayoutEngine.Key): Boolean {
+        if (!isSplitMode) return true
+        val midX = width * 0.5f
+        return (a.cx < midX) == (b.cx < midX)
+    }
+
+    private inline fun forEachKeyInGroup(key: KeyboardLayoutEngine.Key, action: (KeyboardLayoutEngine.Key) -> Unit) {
+        when (key.type) {
+            KeyboardLayoutEngine.KeyType.SPACE -> {
+                if (isSplitMode) {
+                    val midX = width * 0.5f
+                    val isLeft = key.cx < midX
+                    for (i in spaceKeys.indices) {
+                        val k = spaceKeys[i]
+                        if ((k.cx < midX) == isLeft) action(k)
+                    }
+                } else {
+                    for (i in spaceKeys.indices) action(spaceKeys[i])
+                }
+            }
+            KeyboardLayoutEngine.KeyType.SHIFT -> for (i in shiftKeys.indices) action(shiftKeys[i])
+            KeyboardLayoutEngine.KeyType.DELETE -> for (i in deleteKeys.indices) action(deleteKeys[i])
+            KeyboardLayoutEngine.KeyType.ENTER -> for (i in enterKeys.indices) action(enterKeys[i])
+            else -> action(key)
+        }
+    }
+
     private fun hasAnyKeyInGroupReleased(group: List<KeyboardLayoutEngine.Key>): Boolean {
         for (i in group.indices) {
             val k = group[i]
@@ -1041,10 +1230,26 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         return false
     }
 
+    private fun hasAnySpaceSideReleased(isLeft: Boolean): Boolean {
+        val midX = width * 0.5f
+        for (i in spaceKeys.indices) {
+            val k = spaceKeys[i]
+            if ((k.cx < midX) == isLeft && (k.isPressed || containsIdentity(recentlyReleasedKeys, k))) {
+                return true
+            }
+        }
+        return false
+    }
+
     private fun isKeyVisuallyPressed(key: KeyboardLayoutEngine.Key): Boolean {
         return when (key.type) {
-            KeyboardLayoutEngine.KeyType.SPACE ->
+            KeyboardLayoutEngine.KeyType.SPACE -> if (isSplitMode) {
+                val isLeft = key.cx < width * 0.5f
+                val sidePressed = if (isLeft) spaceLeftPressed else spaceRightPressed
+                sidePressed || hasAnySpaceSideReleased(isLeft)
+            } else {
                 spacePressed || hasAnyKeyInGroupReleased(spaceKeys)
+            }
             KeyboardLayoutEngine.KeyType.SHIFT ->
                 shiftPressed || hasAnyKeyInGroupReleased(shiftKeys)
             KeyboardLayoutEngine.KeyType.DELETE ->
@@ -1055,48 +1260,48 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         }
     }
 
+    private fun scheduleFlatReleaseTickAt(uptimeMs: Long) {
+        if (!isFlatReleaseTickScheduled || uptimeMs < scheduledFlatReleaseAtMs) {
+            if (isFlatReleaseTickScheduled) {
+                handler.removeCallbacks(flatReleaseTickRunnable)
+            }
+            isFlatReleaseTickScheduled = true
+            scheduledFlatReleaseAtMs = uptimeMs
+            handler.postAtTime(flatReleaseTickRunnable, uptimeMs)
+        }
+    }
+
     private fun clearPendingFlatReleaseForKey(key: KeyboardLayoutEngine.Key) {
-        releaseRunnables.remove(key)?.let { handler.removeCallbacks(it) }
-        removeIdentity(recentlyReleasedKeys, key)
+        if (key.flatReleaseUntilUptimeMs != 0L || containsIdentity(recentlyReleasedKeys, key)) {
+            key.flatReleaseUntilUptimeMs = 0L
+            removeIdentity(recentlyReleasedKeys, key)
+            activeOverlayDirty = true
+            accumulateKeyDirtyRect(key, inflateForScale = false)
+        }
     }
 
     private fun clearPendingFlatRelease(key: KeyboardLayoutEngine.Key?) {
         if (key == null) return
-        when (key.type) {
-            KeyboardLayoutEngine.KeyType.SPACE -> for (i in spaceKeys.indices) clearPendingFlatReleaseForKey(spaceKeys[i])
-            KeyboardLayoutEngine.KeyType.SHIFT -> for (i in shiftKeys.indices) clearPendingFlatReleaseForKey(shiftKeys[i])
-            KeyboardLayoutEngine.KeyType.DELETE -> for (i in deleteKeys.indices) clearPendingFlatReleaseForKey(deleteKeys[i])
-            KeyboardLayoutEngine.KeyType.ENTER -> for (i in enterKeys.indices) clearPendingFlatReleaseForKey(enterKeys[i])
-            else -> clearPendingFlatReleaseForKey(key)
-        }
+        forEachKeyInGroup(key) { clearPendingFlatReleaseForKey(it) }
     }
 
-    private fun scheduleFlatReleaseForKey(key: KeyboardLayoutEngine.Key) {
-        releaseRunnables.remove(key)?.let { handler.removeCallbacks(it) }
+    private fun scheduleFlatReleaseForKey(key: KeyboardLayoutEngine.Key, expiresAtUptimeMs: Long) {
+        key.flatReleaseUntilUptimeMs = expiresAtUptimeMs
         if (!containsIdentity(recentlyReleasedKeys, key)) {
             recentlyReleasedKeys.add(key)
         }
-        val r = Runnable {
-            removeIdentity(recentlyReleasedKeys, key)
-            releaseRunnables.remove(key)
-            invalidate()
-        }
-        releaseRunnables[key] = r
-        handler.postDelayed(r, flatPressReleaseDelayMs)
+        activeOverlayDirty = true
+        accumulateKeyDirtyRect(key, inflateForScale = false)
+        scheduleFlatReleaseTickAt(expiresAtUptimeMs)
     }
 
     private fun scheduleFlatRelease(key: KeyboardLayoutEngine.Key) {
-        if (keyBounceEnabled) {
+        if (isKeyBounceEffectivelyEnabled()) {
             clearPendingFlatRelease(key)
             return
         }
-        when (key.type) {
-            KeyboardLayoutEngine.KeyType.SPACE -> for (i in spaceKeys.indices) scheduleFlatReleaseForKey(spaceKeys[i])
-            KeyboardLayoutEngine.KeyType.SHIFT -> for (i in shiftKeys.indices) scheduleFlatReleaseForKey(shiftKeys[i])
-            KeyboardLayoutEngine.KeyType.DELETE -> for (i in deleteKeys.indices) scheduleFlatReleaseForKey(deleteKeys[i])
-            KeyboardLayoutEngine.KeyType.ENTER -> for (i in enterKeys.indices) scheduleFlatReleaseForKey(enterKeys[i])
-            else -> scheduleFlatReleaseForKey(key)
-        }
+        val expiresAt = SystemClock.uptimeMillis() + flatPressReleaseDelayMs
+        forEachKeyInGroup(key) { scheduleFlatReleaseForKey(it, expiresAt) }
     }
 
     private fun drawKeysToCache() {
@@ -1109,6 +1314,7 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         }
         keysCanvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
         cachedActiveKeys.clear()
+        activeOverlayDirty = false
         for (i in keys.indices) {
             val key = keys[i]
             if (!isKeyActiveForOverlay(key)) {
@@ -1168,57 +1374,39 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         }
 
         if (isGestureActive && gesturePoints.size >= 2) {
-            drawSmoothGestureTrail(canvas, 1f)
+            val keepAnimating = gestureTrailRenderer.drawActiveTrail(
+                canvas = canvas,
+                points = gesturePoints,
+                timestamps = gestureTimestamps,
+                lastSampleUptimeMs = lastGestureSampleUptimeMs,
+                accentColor = renderer.colorShiftActive,
+                density = resources.displayMetrics.density
+            )
+            if (keepAnimating) {
+                postInvalidateOnAnimation()
+            }
             if (livePredictedWord.isNotEmpty()) {
                 drawFloatingLiveBubble(canvas)
             }
-        } else if (isDissolvingTrail && gesturePoints.size >= 2) {
-            val elapsed = System.currentTimeMillis() - dissolveStartTime
-            val fadeProgress = (1f - elapsed / 140f).coerceIn(0f, 1f)
-            if (fadeProgress > 0f) {
-                drawSmoothGestureTrail(canvas, fadeProgress)
+        } else if (isDissolvingTrail && dissolvingTrailPoints.size >= 2) {
+            val elapsed = SystemClock.uptimeMillis() - dissolveStartTime
+            val progress = (elapsed / 165f).coerceIn(0f, 1f)
+            if (progress < 1f) {
+                gestureTrailRenderer.drawDissolvingTrail(
+                    canvas = canvas,
+                    points = dissolvingTrailPoints,
+                    timestamps = dissolvingTrailTimestamps,
+                    snapshotEventTimeMs = dissolveSnapshotEventTimeMs,
+                    dissolveProgress = progress,
+                    accentColor = renderer.colorShiftActive,
+                    density = resources.displayMetrics.density
+                )
                 postInvalidateOnAnimation()
             } else {
                 isDissolvingTrail = false
-                gesturePoints.clear()
+                dissolvingTrailPoints.clear()
+                dissolvingTrailTimestamps.clear()
             }
-        }
-    }
-
-    private fun drawSmoothGestureTrail(canvas: Canvas, alphaScale: Float = 1f) {
-        val count = gesturePoints.size
-        if (count < 2) return
-        val activeColor = renderer.colorShiftActive
-        val alphaBase = (Color.alpha(activeColor) * alphaScale).toInt().coerceIn(0, 255)
-        val red = Color.red(activeColor)
-        val green = Color.green(activeColor)
-        val blue = Color.blue(activeColor)
-
-        for (i in 0 until count - 1) {
-            val p1 = gesturePoints[i]
-            val p2 = gesturePoints[i + 1]
-
-            val progress = (i + 1).toFloat() / count.toFloat()
-            val segAlpha = (alphaBase * (0.25f + 0.75f * progress * progress)).toInt().coerceIn(0, 255)
-            val segWidth = 4f + 14f * progress
-
-            pGesture.color = Color.argb(segAlpha, red, green, blue)
-            pGesture.strokeWidth = segWidth
-
-            gestureTrailPath.reset()
-            if (i == 0) {
-                gestureTrailPath.moveTo(p1.x, p1.y)
-                gestureTrailPath.lineTo(p2.x, p2.y)
-            } else {
-                val pPrev = gesturePoints[i - 1]
-                val mid1X = (pPrev.x + p1.x) / 2f
-                val mid1Y = (pPrev.y + p1.y) / 2f
-                val mid2X = (p1.x + p2.x) / 2f
-                val mid2Y = (p1.y + p2.y) / 2f
-                gestureTrailPath.moveTo(mid1X, mid1Y)
-                gestureTrailPath.quadTo(p1.x, p1.y, mid2X, mid2Y)
-            }
-            canvas.drawPath(gestureTrailPath, pGesture)
         }
     }
 
@@ -1227,23 +1415,30 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         val rawText = livePredictedWord.trim()
         if (rawText.isEmpty()) return
 
-        val text = if (isShiftGesture || shifted) {
-            rawText.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }
-        } else rawText
+        val text = when {
+            capsLock -> rawText.uppercase(Locale.getDefault())
+            isShiftGesture || shifted -> rawText.replaceFirstChar {
+                if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString()
+            }
+            else -> rawText
+        }
 
+        val density = resources.displayMetrics.density
+        pFloatingText.typeface = renderer.sharedTypeface
+        pFloatingText.textSize = maxOf(34f, 15.5f * density)
         pFloatingText.color = if (renderer.colorPopupText != 0) renderer.colorPopupText else Color.WHITE
-        pFloatingBg.color = renderer.colorPopupBg
-        pFloatingShadow.color = renderer.colorPopupShadow
-        pFloatingStroke.color = renderer.colorShiftActive
+        pFloatingBg.color = if (renderer.colorPopupBg != 0) renderer.colorPopupBg else 0xEE2B2E36.toInt()
+        pFloatingShadow.color = if (renderer.colorPopupShadow != 0) renderer.colorPopupShadow else 0x40000000
+        pFloatingStroke.color = if (renderer.colorShiftActive != 0) renderer.colorShiftActive else Color.GRAY
 
         val textWidth = pFloatingText.measureText(text)
-        val paddingH = 32f
-        val paddingV = 16f
+        val paddingH = maxOf(32f, 14f * density)
+        val paddingV = maxOf(16f, 7f * density)
         val bubbleW = textWidth + paddingH * 2f
         val bubbleH = pFloatingText.textSize + paddingV * 2f
 
         val cx = tip.x.coerceIn(bubbleW / 2f + 16f, (width.toFloat() - bubbleW / 2f - 16f).coerceAtLeast(bubbleW / 2f + 16f))
-        val cy = (tip.y - 110f).coerceAtLeast(bubbleH / 2f + 10f)
+        val cy = (tip.y - maxOf(118f, 52f * density)).coerceAtLeast(bubbleH / 2f + 8f)
 
         floatingRect.set(cx - bubbleW / 2f, cy - bubbleH / 2f, cx + bubbleW / 2f, cy + bubbleH / 2f)
 
@@ -1262,7 +1457,23 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
     private fun drawKey(canvas: Canvas, key: KeyboardLayoutEngine.Key) {
         val pressed = isKeyVisuallyPressed(key)
         val appliedScale = when (key.type) {
-            KeyboardLayoutEngine.KeyType.SPACE -> if (spaceKeys.size >= 2) spaceKeys[0].currentScale else key.currentScale
+            KeyboardLayoutEngine.KeyType.SPACE -> if (isSplitMode) {
+                val midX = width * 0.5f
+                val isLeft = key.cx < midX
+                var sideScale = key.currentScale
+                for (i in spaceKeys.indices) {
+                    val sk = spaceKeys[i]
+                    if ((sk.cx < midX) == isLeft) {
+                        sideScale = sk.currentScale
+                        break
+                    }
+                }
+                sideScale
+            } else if (spaceKeys.size >= 2) {
+                spaceKeys[0].currentScale
+            } else {
+                key.currentScale
+            }
             KeyboardLayoutEngine.KeyType.SHIFT -> if (shiftKeys.size >= 2) shiftKeys[0].currentScale else key.currentScale
             KeyboardLayoutEngine.KeyType.DELETE -> if (deleteKeys.size >= 2) deleteKeys[0].currentScale else key.currentScale
             KeyboardLayoutEngine.KeyType.ENTER -> if (enterKeys.size >= 2) enterKeys[0].currentScale else key.currentScale
@@ -1377,8 +1588,8 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         if (key != null) {
             when (key.type) {
                 KeyboardLayoutEngine.KeyType.LANGUAGE ->
-                    if (selectedChar == "🌐") (context as? KeyboardService)?.showLanguagePicker()
-                    else (context as? KeyboardService)?.switchToNextLanguage()
+                    if (selectedChar == "🌐") listener?.onShowLanguagePicker()
+                    else listener?.onSwitchLanguage()
                 KeyboardLayoutEngine.KeyType.TOGGLE -> switchLayoutByValue(selectedChar)
                 KeyboardLayoutEngine.KeyType.SYMBOL_PAGE -> {
                     if (selectedChar.toIntOrNull() != null) switchSymbolPageByValue(selectedChar)
@@ -1465,6 +1676,28 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         FeedbackManager.triggerSound(context)
     }
 
+    private fun appendGestureSample(px: Float, py: Float, eventTime: Long, minDist: Float = 6f) {
+        val lastP = gesturePoints.lastOrNull()
+        val lastT = gestureTimestamps.lastOrNull() ?: eventTime
+        if (lastP == null) {
+            gesturePoints.add(PointF(px, py))
+            gestureTimestamps.add(eventTime)
+            return
+        }
+        val distMoved = hypot(px - lastP.x, py - lastP.y)
+        if (distMoved >= minDist) {
+            gesturePathLength += distMoved
+            gesturePoints.add(PointF(px, py))
+            gestureTimestamps.add(eventTime)
+            lastGestureSampleUptimeMs = SystemClock.uptimeMillis()
+        } else if (eventTime - lastT >= 65L) {
+            // Registrar pausa (dwell) para letras dobles sin sumar micro-jitter a la longitud
+            gesturePoints.add(PointF(px, py))
+            gestureTimestamps.add(eventTime)
+            lastGestureSampleUptimeMs = SystemClock.uptimeMillis()
+        }
+    }
+
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (!isEnabled) return false
         val action = e.actionMasked; val pointerIndex = e.actionIndex; val pointerId = e.getPointerId(pointerIndex)
@@ -1489,6 +1722,7 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
                 if (e.pointerCount > 1 || activePointers.size >= 1) {
                     isGestureActive = false
                     livePredictedWord = ""
+                    gesturePathLength = 0f
                     gesturePoints.clear()
                     gestureTimestamps.clear()
                 }
@@ -1499,6 +1733,8 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
                     initialPointerKeys[pointerId] = hit
                     pointerDownCoords[pointerId] = PointF(x, y)
                     hit.isPressed = true
+                    activeOverlayDirty = true
+                    accumulateGroupDirtyRect(hit, inflateForScale = isKeyBounceEffectivelyEnabled())
                     updateGroupPressStates()
                     pointerStartTime[pointerId] = System.currentTimeMillis()
                     if (hit.type != KeyboardLayoutEngine.KeyType.DELETE) { triggerVibration(); triggerSound() }
@@ -1516,8 +1752,11 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
                             cancelKeyLongPress(); cancelDeleteRepeat()
                         }
                         pressedKey = hit; animateKeyToScale(hit, 0.85f)
-                        lastScrollX = x; lastScrollY = y; gestureStartX = x; gestureStartY = y; gesturePoints.clear(); gestureTimestamps.clear(); gesturePoints.add(PointF(x, y)); gestureTimestamps.add(e.eventTime)
-                        isGestureActive = false; isScrollingCursor = false; isSwipeDeletingWord = false; longPressTriggered = false; longPressStarted = false
+                        isDissolvingTrail = false; dissolvingTrailPoints.clear(); dissolvingTrailTimestamps.clear()
+                        lastScrollX = x; lastScrollY = y; gestureStartX = x; gestureStartY = y; gesturePathLength = 0f
+                        lastGestureSampleUptimeMs = SystemClock.uptimeMillis()
+                        gesturePoints.clear(); gestureTimestamps.clear(); gesturePoints.add(PointF(x, y)); gestureTimestamps.add(e.eventTime)
+                        isGestureActive = false; isShiftGesture = false; livePredictedWord = ""; lastLiveGestureTime = 0L; isScrollingCursor = false; isSwipeDeletingWord = false; longPressTriggered = false; longPressStarted = false
                         if (showKeyPopup && hit.type == KeyboardLayoutEngine.KeyType.CHAR) { showKeyPreview(hit, pointerId) }
                         if (hit.alternatives.isNotEmpty()) handler.postDelayed(longPressRunnable, longPressTimeout)
                     } else {
@@ -1525,12 +1764,17 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
                         if (showKeyPopup && hit.type == KeyboardLayoutEngine.KeyType.CHAR) { showKeyPreview(hit, pointerId) }
                     }
                     if (hit.type == KeyboardLayoutEngine.KeyType.DELETE || hit.isHalfRight) { listener?.onDelete(); startDeleteRepeat() }
-                    invalidate()
+                    invalidateDirtyRegion()
                 }
             }
             MotionEvent.ACTION_MOVE -> {
                 val isSingleTouch = e.pointerCount == 1 && activePointers.size <= 1
                 val primaryIdx = if (primaryPointerId != MotionEvent.INVALID_POINTER_ID) e.findPointerIndex(primaryPointerId) else -1
+                val canPrimaryStartGesture = gestureTypingEnabled && isSingleTouch &&
+                    layoutMode == KeyboardLayoutEngine.LayoutMode.ALPHA &&
+                    pressedKey?.type == KeyboardLayoutEngine.KeyType.CHAR &&
+                    pressedKey?.value?.firstOrNull()?.isLetter() == true &&
+                    !longPressStarted && !isScrollingCursor && !longPressTriggered
                 if (primaryIdx >= 0) {
                     val primaryX = e.getX(primaryIdx)
                     val primaryY = e.getY(primaryIdx)
@@ -1547,8 +1791,8 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
                                     animateSpaceSwipeIndicator(true)
                                     cancelKeyLongPress()
                                 }
-                                (context as? KeyboardService)?.moveCursor(if (deltaX > 0) 1 else -1)
-                                lastScrollX = primaryX; invalidate()
+                                listener?.onMoveCursor(if (deltaX > 0) 1 else -1)
+                                lastScrollX = primaryX
                             }
                         }
                     } else if (pressedKey?.type == KeyboardLayoutEngine.KeyType.DELETE) {
@@ -1569,36 +1813,70 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
                             }
                         }
                     } else if (pressedKey?.type == KeyboardLayoutEngine.KeyType.CHAR && !longPressStarted && !isScrollingCursor && !longPressTriggered) {
-                        val deltaY = primaryY - lastScrollY; val deltaX = primaryX - gestureStartX; val totalDist = sqrt(deltaX * deltaX + (primaryY - gestureStartY) * (primaryY - gestureStartY))
-                        val gestureMinDist = (pressedKey?.rx ?: 50f) * 2.2f
-                        val canStartGesture = gestureTypingEnabled && isSingleTouch && layoutMode == KeyboardLayoutEngine.LayoutMode.ALPHA && pressedKey?.value?.firstOrNull()?.isLetter() == true
-                        if (pressedKey?.value == "n") {
-                            if (deltaY < -80f && abs(deltaY) > 2.0f * abs(deltaX)) {
-                                val nKey = pressedKey
-                                longPressTriggered = true; isGestureActive = false; gesturePoints.clear(); gestureTimestamps.clear(); cancelKeyLongPress(); hidePopup(immediate = true)
-                                triggerVibration(FeedbackManager.HapticType.LONG_PRESS); triggerSound()
-                                val charOut = if (shifted || capsLock) "Ñ" else "ñ"
-                                if (nKey != null) listener?.onCharWithPoint(charOut, nKey.cx, nKey.cy)
-                                listener?.onChar(charOut); if (shifted && !capsLock) shifted = false
-                                invalidate()
-                            } else if (!isGestureActive && canStartGesture && totalDist > gestureMinDist) {
-                                isGestureActive = true; cancelKeyLongPress(); hidePopup(immediate = true)
+                        val deltaY = primaryY - lastScrollY
+                        val deltaX = primaryX - gestureStartX
+                        val totalDist = hypot(deltaX, primaryY - gestureStartY)
+                        val gestureMinDist = (pressedKey?.rx ?: 50f) * 1.15f
+
+                        if (canPrimaryStartGesture) {
+                            // Capturar puntos históricos y actual desde el primer movimiento para no perder la curva inicial
+                            val historySize = e.historySize
+                            for (h in 0 until historySize) {
+                                appendGestureSample(e.getHistoricalX(primaryIdx, h), e.getHistoricalY(primaryIdx, h), e.getHistoricalEventTime(h))
                             }
-                        } else if (!isGestureActive && canStartGesture && totalDist > gestureMinDist) {
-                            isGestureActive = true; cancelKeyLongPress(); hidePopup(immediate = true)
+                            appendGestureSample(primaryX, primaryY, e.eventTime)
                         }
-                        if (isGestureActive && isSingleTouch) {
-                            val lastP = gesturePoints.lastOrNull()
-                            val lastT = gestureTimestamps.lastOrNull() ?: e.eventTime
-                            val distMoved = if (lastP == null) Float.MAX_VALUE else hypot(primaryX - lastP.x, primaryY - lastP.y)
-                            if (distMoved > 8f || (e.eventTime - lastT >= 65L && distMoved <= 8f)) {
-                                gesturePoints.add(PointF(primaryX, primaryY))
-                                gestureTimestamps.add(e.eventTime)
+
+                        val isVerticalUpOnN = pressedKey?.value == "n" && nSwipeEnyeEnabled &&
+                            deltaY < 0f && abs(deltaY) > 2.0f * abs(deltaX)
+
+                        if (pressedKey?.value == "n" && nSwipeEnyeEnabled && !isGestureActive && deltaY < -80f && abs(deltaY) > 2.0f * abs(deltaX)) {
+                            val nKey = pressedKey
+                            longPressTriggered = true
+                            isGestureActive = false
+                            gesturePathLength = 0f
+                            gesturePoints.clear()
+                            gestureTimestamps.clear()
+                            cancelKeyLongPress()
+                            hidePopup(immediate = true)
+                            keyPreviewManager.dismissPreviewForPointer(primaryPointerId, immediate = true)
+                            if (nKey != null && nKey.isPressed) {
+                                nKey.isPressed = false
+                                activeOverlayDirty = true
+                                accumulateGroupDirtyRect(nKey, inflateForScale = isKeyBounceEffectivelyEnabled())
+                                updateGroupPressStates()
+                                animateKeyToScale(nKey, 1.0f)
                             }
-                            val now = System.currentTimeMillis()
-                            if (now - lastLiveGestureTime > 60) {
-                                lastLiveGestureTime = now
-                                if (gesturePoints.size >= 3) {
+                            triggerVibration(FeedbackManager.HapticType.LONG_PRESS)
+                            triggerSound()
+                            val charOut = if (shifted || capsLock) "Ñ" else "ñ"
+                            if (nKey != null) listener?.onCharWithPoint(charOut, nKey.cx, nKey.cy)
+                            listener?.onChar(charOut)
+                            if (shifted && !capsLock) shifted = false
+                            invalidateDirtyRegion()
+                        } else if (!isGestureActive && !isVerticalUpOnN && canPrimaryStartGesture && (totalDist > gestureMinDist || gesturePathLength > gestureMinDist * 1.15f)) {
+                            isGestureActive = true
+                            isShiftGesture = shifted
+                            cancelKeyLongPress()
+                            hidePopup(immediate = true)
+                            keyPreviewManager.dismissPreviewForPointer(primaryPointerId, immediate = true)
+                            pressedKey?.let { initialKey ->
+                                if (initialKey.isPressed) {
+                                    initialKey.isPressed = false
+                                    activeOverlayDirty = true
+                                    accumulateGroupDirtyRect(initialKey, inflateForScale = isKeyBounceEffectivelyEnabled())
+                                    updateGroupPressStates()
+                                    animateKeyToScale(initialKey, 1.0f)
+                                    clearPendingFlatRelease(initialKey)
+                                }
+                            }
+                        }
+
+                        if (isGestureActive && isSingleTouch) {
+                            if (gesturePoints.size >= 3) {
+                                val now = e.eventTime
+                                if (lastLiveGestureTime == 0L || now - lastLiveGestureTime >= 45L) {
+                                    lastLiveGestureTime = now
                                     listener?.onLiveGestureWithTimestamps(ArrayList(gesturePoints), ArrayList(gestureTimestamps))
                                 }
                             }
@@ -1608,7 +1886,7 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
                 }
                 for (i in 0 until e.pointerCount) {
                     val pid = e.getPointerId(i)
-                    if (pid == primaryPointerId && (longPressStarted || isScrollingCursor || isSwipeDeletingWord || longPressTriggered || isGestureActive || pressedKey?.value == "n")) continue
+                    if (pid == primaryPointerId && (longPressStarted || isScrollingCursor || isSwipeDeletingWord || longPressTriggered || isGestureActive || canPrimaryStartGesture || (pressedKey?.value == "n" && nSwipeEnyeEnabled))) continue
                     val px = e.getX(i); val py = e.getY(i)
                     val oldHit = activePointers[pid]
                     val initialHit = initialPointerKeys[pid]
@@ -1617,17 +1895,20 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
                     val minMoveThreshold = (initialHit?.rx ?: 40f) * 0.85f
                     val newHit = if (distFromStart > minMoveThreshold) hitTest(px, py) else (oldHit ?: initialHit)
                     if (newHit !== oldHit && newHit != null) {
-                        clearPendingFlatRelease(oldHit)
                         clearPendingFlatRelease(newHit)
                         activePointers[pid] = newHit; newHit.isPressed = true
+                        activeOverlayDirty = true
+                        accumulateGroupDirtyRect(newHit, inflateForScale = isKeyBounceEffectivelyEnabled())
                         pointerDownCoords[pid] = PointF(px, py)
                         if (oldHit != null && !isKeyHeldByAnyPointer(oldHit)) {
                             oldHit.isPressed = false
+                            accumulateGroupDirtyRect(oldHit, inflateForScale = isKeyBounceEffectivelyEnabled())
                         }
                         updateGroupPressStates()
                         if (!isSameKeyGroup(oldHit, newHit)) {
                             if (oldHit != null && !isKeyOrGroupHeldByAnyPointer(oldHit)) {
                                 animateKeyToScale(oldHit, 1.0f)
+                                scheduleFlatRelease(oldHit)
                             }
                             animateKeyToScale(newHit, 0.85f)
                         }
@@ -1648,7 +1929,7 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
                                 showKeyPreview(newHit, pid)
                             }
                         }
-                        invalidate()
+                        invalidateDirtyRegion()
                     }
                 }
             }
@@ -1660,15 +1941,20 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
                 val touchX = if (hit != null && hit !== initialHit) x else (downCoord?.x ?: x)
                 val touchY = if (hit != null && hit !== initialHit) y else (downCoord?.y ?: y)
                 val isPrimary = pointerId == primaryPointerId
+                val wasGestureActive = isGestureActive
 
                 if (hit != null) {
                     if (!isKeyHeldByAnyPointer(hit)) {
                         hit.isPressed = false
                     }
+                    activeOverlayDirty = true
+                    accumulateGroupDirtyRect(hit, inflateForScale = isKeyBounceEffectivelyEnabled())
                     updateGroupPressStates()
                     if (!isKeyOrGroupHeldByAnyPointer(hit)) {
                         animateKeyToScale(hit, 1.0f)
-                        scheduleFlatRelease(hit)
+                        if (!(isPrimary && wasGestureActive)) {
+                            scheduleFlatRelease(hit)
+                        }
                     }
                     if (isPrimary) {
                         cancelKeyLongPress()
@@ -1677,15 +1963,26 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
                         }
                         if (isGestureActive) {
                             clearPendingFlatRelease(hit)
-                            val firstP = gesturePoints.firstOrNull()
-                            val lastP = gesturePoints.lastOrNull()
-                            val netDist = if (firstP != null && lastP != null) hypot(lastP.x - firstP.x, lastP.y - firstP.y) else 0f
-                            if (gesturePoints.size >= 5 && netDist >= gestureThreshold * 1.2f) {
+                            appendGestureSample(x, y, e.eventTime, minDist = 2f)
+                            val minCommitPath = (hit.rx * 1.35f).coerceAtLeast(65f)
+                            if (gesturePoints.size >= 2 && gesturePathLength >= minCommitPath) {
                                 listener?.onGestureWithTimestamps(ArrayList(gesturePoints), ArrayList(gestureTimestamps))
+                                dissolvingTrailPoints.clear()
+                                dissolvingTrailTimestamps.clear()
+                                val tailStart = (gesturePoints.size - 64).coerceAtLeast(0)
+                                for (idx in tailStart until gesturePoints.size) {
+                                    dissolvingTrailPoints.add(gesturePoints[idx])
+                                    if (idx < gestureTimestamps.size) {
+                                        dissolvingTrailTimestamps.add(gestureTimestamps[idx])
+                                    }
+                                }
+                                isDissolvingTrail = dissolvingTrailPoints.size >= 2
+                                dissolveStartTime = SystemClock.uptimeMillis()
+                                dissolveSnapshotEventTimeMs = gestureTimestamps.lastOrNull() ?: e.eventTime
                             } else {
                                 fireKey(hit, touchX, touchY)
                             }
-                            isGestureActive = false; livePredictedWord = ""; gesturePoints.clear(); gestureTimestamps.clear()
+                            isGestureActive = false; isShiftGesture = false; livePredictedWord = ""; gesturePathLength = 0f; gesturePoints.clear(); gestureTimestamps.clear()
                         } else if (longPressPopupManager.isShowing) {
                             onLongPressRelease()
                         } else if (isScrollingCursor) {
@@ -1719,33 +2016,45 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
                     animateSpaceSwipeIndicator(false)
                     isSwipeDeletingWord = false
                     isGestureActive = false
+                    isShiftGesture = false
                     livePredictedWord = ""
+                    gesturePathLength = 0f
                     gesturePoints.clear()
                     gestureTimestamps.clear()
                 }
                 if (action == MotionEvent.ACTION_UP || activePointers.isEmpty()) {
                     val leftover = activePointers.values.toList()
-                    clearTransientTouchState(dismissPopups = false)
+                    clearTransientTouchState(dismissPopups = false, clearFlatReleases = false)
                     for (remaining in leftover) {
                         remaining.isPressed = false
                         animateKeyToScale(remaining, 1.0f)
                         scheduleFlatRelease(remaining)
                     }
                 }
-                invalidate()
+                if (wasGestureActive) {
+                    invalidate()
+                } else {
+                    invalidateDirtyRegion()
+                }
             }
             MotionEvent.ACTION_CANCEL -> {
+                val hadGesture = isGestureActive || isDissolvingTrail
                 for (i in keys.indices) {
                     val k = keys[i]
-                    val wasActive = k.isPressed || k.currentScale != 1.0f
+                    val wasActive = k.isPressed || k.currentScale != 1.0f || k.flatReleaseUntilUptimeMs != 0L
                     k.isPressed = false
                     if (wasActive) {
+                        accumulateKeyDirtyRect(k, inflateForScale = true)
                         animateSingleKeyBounce(k, pressed = false)
                     }
                 }
                 if (animatingKeys.isNotEmpty()) scheduleSpringFrame()
                 clearTransientTouchState(dismissPopups = true)
-                invalidate()
+                if (hadGesture) {
+                    invalidate()
+                } else {
+                    invalidateDirtyRegion()
+                }
             }
         }
         return true
@@ -1754,8 +2063,9 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
     private fun isSameKeyGroup(a: KeyboardLayoutEngine.Key?, b: KeyboardLayoutEngine.Key?): Boolean {
         if (a == null || b == null) return false
         if (a === b) return true
-        return a.type == b.type && when (a.type) {
-            KeyboardLayoutEngine.KeyType.SPACE,
+        if (a.type != b.type) return false
+        return when (a.type) {
+            KeyboardLayoutEngine.KeyType.SPACE -> isSameSpaceSide(a, b)
             KeyboardLayoutEngine.KeyType.SHIFT,
             KeyboardLayoutEngine.KeyType.DELETE,
             KeyboardLayoutEngine.KeyType.ENTER -> true
@@ -1778,9 +2088,10 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
     }
 
     private fun animateSingleKeyBounce(key: KeyboardLayoutEngine.Key, pressed: Boolean) {
-        if (!keyBounceEnabled) {
+        if (!isKeyBounceEffectivelyEnabled()) {
             KeyBouncePhysics.resetImmediate(key)
             removeIdentity(animatingKeys, key)
+            activeOverlayDirty = true
             return
         }
         if (pressed) {
@@ -1791,32 +2102,33 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         if (!containsIdentity(animatingKeys, key)) {
             animatingKeys.add(key)
         }
+        activeOverlayDirty = true
+        accumulateKeyDirtyRect(key, inflateForScale = true)
     }
 
     private fun animateKeyToScale(key: KeyboardLayoutEngine.Key?, target: Float) {
         if (key == null) return
         val pressed = target < 0.99f
-        when (key.type) {
-            KeyboardLayoutEngine.KeyType.SPACE -> for (i in spaceKeys.indices) animateSingleKeyBounce(spaceKeys[i], pressed)
-            KeyboardLayoutEngine.KeyType.SHIFT -> for (i in shiftKeys.indices) animateSingleKeyBounce(shiftKeys[i], pressed)
-            KeyboardLayoutEngine.KeyType.DELETE -> for (i in deleteKeys.indices) animateSingleKeyBounce(deleteKeys[i], pressed)
-            KeyboardLayoutEngine.KeyType.ENTER -> for (i in enterKeys.indices) animateSingleKeyBounce(enterKeys[i], pressed)
-            else -> animateSingleKeyBounce(key, pressed)
-        }
+        forEachKeyInGroup(key) { animateSingleKeyBounce(it, pressed) }
         if (animatingKeys.isNotEmpty()) {
             scheduleSpringFrame()
         }
-        invalidate()
     }
 
     private fun updateGroupPressStates() {
+        val midX = width * 0.5f
         var sp = false
+        var spLeft = false
+        var spRight = false
         var sh = false
         var del = false
         var ent = false
         for (k in activePointers.values) {
             when (k.type) {
-                KeyboardLayoutEngine.KeyType.SPACE -> sp = true
+                KeyboardLayoutEngine.KeyType.SPACE -> {
+                    sp = true
+                    if (k.cx < midX) spLeft = true else spRight = true
+                }
                 KeyboardLayoutEngine.KeyType.SHIFT -> sh = true
                 KeyboardLayoutEngine.KeyType.DELETE -> del = true
                 KeyboardLayoutEngine.KeyType.ENTER -> ent = true
@@ -1824,6 +2136,8 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
             }
         }
         spacePressed = sp
+        spaceLeftPressed = spLeft
+        spaceRightPressed = spRight
         shiftPressed = sh
         deletePressed = del
         enterPressed = ent
@@ -1860,7 +2174,7 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
     private fun fireKey(key: KeyboardLayoutEngine.Key, touchX: Float = key.cx, touchY: Float = key.cy) {
         listener?.onKeyClick(key)
         when (key.type) {
-            KeyboardLayoutEngine.KeyType.LANGUAGE -> (context as? KeyboardService)?.switchToNextLanguage()
+            KeyboardLayoutEngine.KeyType.LANGUAGE -> listener?.onSwitchLanguage()
             KeyboardLayoutEngine.KeyType.SHIFT -> {
                 val n = System.currentTimeMillis()
                 if (n - lastShiftClickTime <= doubleClickThreshold) { capsLock = true; shifted = true }
@@ -1877,7 +2191,7 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
                     KeyboardLayoutEngine.LayoutMode.PURE_NUMERIC -> KeyboardLayoutEngine.LayoutMode.ALPHA
                     KeyboardLayoutEngine.LayoutMode.FONTS -> KeyboardLayoutEngine.LayoutMode.ALPHA
                 }
-                if (layoutMode == KeyboardLayoutEngine.LayoutMode.ALPHA) (context as? KeyboardService)?.updateShiftState()
+                if (layoutMode == KeyboardLayoutEngine.LayoutMode.ALPHA) listener?.onUpdateShiftState()
             }
             KeyboardLayoutEngine.KeyType.SYMBOL_PAGE -> {
                 val pages = symbolPages.keys.toList()
@@ -1888,7 +2202,8 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
             }
             KeyboardLayoutEngine.KeyType.FONT_PAGE -> { fontPage = (fontPage + 1) % 10; buildLayout(width.toFloat()); invalidateKeysCache() }
             KeyboardLayoutEngine.KeyType.CHAR -> {
-                val o = if (shifted && key.value.length == 1 && key.value[0].isLetter()) key.value.uppercase() else key.value
+                val displayLocale = Locale.forLanguageTag(language.ifEmpty { "es" })
+                val o = if (shifted && key.value.length == 1 && key.value[0].isLetter()) key.value.uppercase(displayLocale) else key.value
                 listener?.onCharWithPoint(o, touchX, touchY)
                 listener?.onChar(o)
                 if (shifted && !capsLock) { shifted = false; invalidateKeysCache() }

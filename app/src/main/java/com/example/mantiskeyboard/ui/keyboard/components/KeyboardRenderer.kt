@@ -2,38 +2,37 @@ package com.example.mantiskeyboard.ui.keyboard.components
 
 import android.content.Context
 import android.graphics.*
-import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
-import android.os.Build
 import android.text.StaticLayout
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.automirrored.outlined.Backspace
-import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathNode
 import androidx.compose.ui.graphics.vector.VectorGroup
 import androidx.compose.ui.graphics.vector.VectorNode
 import androidx.compose.ui.graphics.vector.VectorPath
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.withSave
 import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.repository.KeyboardTheme
+import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.data.repository.ThemeUtils.getKeyboardString
 import java.util.Locale
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 
 class KeyboardRenderer(private val context: Context) {
 
     companion object {
-        /** Opacidad atenuada (~53%) para el carácter/icono al presionar una tecla sin animación de rebote (estilo Gboard). */
-        const val PRESSED_FLAT_CONTENT_ALPHA = 135
+        /** Opacidad atenuada (~69%) para el carácter/icono al presionar una tecla sin animación de rebote. */
+        const val PRESSED_FLAT_CONTENT_ALPHA = 175
     }
 
     // Paints
@@ -49,15 +48,16 @@ class KeyboardRenderer(private val context: Context) {
     val pText = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     val pPopupBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     val pBackground = Paint(Paint.ANTI_ALIAS_FLAG).apply { isFilterBitmap = true }
-    private val ownedBitmaps = mutableListOf<Bitmap>()
+    private val pVectorIcon = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
-    private fun imageVectorToDrawable(imageVector: ImageVector): Drawable {
-        val density = Density(context)
-        val width = with(density) { 24.dp.toPx().toInt() }
-        val height = with(density) { 24.dp.toPx().toInt() }
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
+    private class VectorPathIcon(
+        val path: Path,
+        val viewportWidth: Float,
+        val viewportHeight: Float,
+        val autoMirror: Boolean
+    )
 
+    private fun imageVectorToPath(imageVector: ImageVector): VectorPathIcon {
         val path = Path()
         var curX = 0f
         var curY = 0f
@@ -127,34 +127,25 @@ class KeyboardRenderer(private val context: Context) {
                             }
                         }
                     }
-                    is VectorGroup -> {
-                        addNodes(node)
-                    }
+                    is VectorGroup -> addNodes(node)
                 }
             }
         }
         addNodes(imageVector.root)
-
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            style = Paint.Style.FILL
-        }
-
-        val scale = density.density
-        val matrix = Matrix().apply { setScale(scale, scale) }
-        path.transform(matrix)
-
-        canvas.drawPath(path, paint)
-        ownedBitmaps.add(bitmap)
-        return BitmapDrawable(context.resources, bitmap)
+        return VectorPathIcon(
+            path = path,
+            viewportWidth = imageVector.viewportWidth,
+            viewportHeight = imageVector.viewportHeight,
+            autoMirror = imageVector.autoMirror
+        )
     }
 
     // Icons
     val iconShift: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_shift)?.mutate() }
     val iconShiftActive: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_shift_active)?.mutate() }
     val iconShiftFilled: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_shift_filled)?.mutate() }
-    val iconDelete: Drawable? by lazy { imageVectorToDrawable(Icons.AutoMirrored.Outlined.Backspace) }
-    val iconDeleteFilled: Drawable? by lazy { imageVectorToDrawable(Icons.AutoMirrored.Filled.Backspace) }
+    private val vectorDelete: VectorPathIcon by lazy { imageVectorToPath(Icons.AutoMirrored.Outlined.Backspace) }
+    private val vectorDeleteFilled: VectorPathIcon by lazy { imageVectorToPath(Icons.AutoMirrored.Filled.Backspace) }
     val iconEnter: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_enter)?.mutate() }
     val iconSend: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_send)?.mutate() }
     val iconSearch: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_search)?.mutate() }
@@ -162,7 +153,6 @@ class KeyboardRenderer(private val context: Context) {
     val iconGo: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_go)?.mutate() }
     val iconEmoji: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_emoji)?.mutate() }
     val iconEmojiFilled: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_emoji_filled)?.mutate() }
-    val iconPuzzle: Drawable? by lazy { imageVectorToDrawable(Icons.Outlined.Extension) }
     val iconLanguage: Drawable? by lazy { ContextCompat.getDrawable(context, android.R.drawable.ic_menu_mapmode)?.mutate() }
     val iconSpace: Drawable? by lazy { ContextCompat.getDrawable(context, R.drawable.ic_space)?.mutate() }
 
@@ -198,10 +188,16 @@ class KeyboardRenderer(private val context: Context) {
     private var isLightPressBgCached = false
     private var isLightShiftActiveBgCached = false
     private var isLightShiftInactiveBgCached = false
-    private var isLightThemeBgCached = false
 
     private val rectF = RectF()
     private val fontMetrics = Paint.FontMetrics()
+    private val hexPx = FloatArray(6)
+    private val hexPy = FloatArray(6)
+    private var blurScratchBitmap: Bitmap? = null
+    private val blurScratchCanvas = Canvas()
+    private val blurSrcRect = Rect()
+    private val blurDstRect = RectF()
+    private val pBlurBitmap = Paint(Paint.FILTER_BITMAP_FLAG)
 
     private var boldTypeface: Typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
 
@@ -233,10 +229,9 @@ class KeyboardRenderer(private val context: Context) {
         pSpec.maskFilter = null
         pPress.maskFilter = null
         pStroke.maskFilter = null
-        ownedBitmaps.forEach { bmp ->
-            if (!bmp.isRecycled) bmp.recycle()
-        }
-        ownedBitmaps.clear()
+        blurScratchCanvas.setBitmap(null)
+        blurScratchBitmap?.recycle()
+        blurScratchBitmap = null
     }
 
     fun applyThemeColors(theme: KeyboardTheme) {
@@ -272,7 +267,6 @@ class KeyboardRenderer(private val context: Context) {
         isLightPressBgCached = isColorLight(colorPress)
         isLightShiftActiveBgCached = isColorLight(colorShiftActive)
         isLightShiftInactiveBgCached = isColorLight(colorShiftInactive)
-        isLightThemeBgCached = isColorLight(if (theme.backgroundColor != Color.TRANSPARENT) theme.backgroundColor else colorFill)
 
         pFill.color = colorFill
         pSpec.color = colorSpec
@@ -294,13 +288,13 @@ class KeyboardRenderer(private val context: Context) {
 
     fun applyTheme(theme: KeyboardTheme, view: View) {
         applyThemeColors(theme)
+        // Mantener siempre LAYER_TYPE_NONE en el View: el caché offscreen (keysBitmap) y
+        // blurScratchBitmap ya son Canvas por software, evitando degradar el View entero a CPU.
+        if (view.layerType != View.LAYER_TYPE_NONE) {
+            view.setLayerType(View.LAYER_TYPE_NONE, null)
+        }
 
         if (theme.keysBlur > 0.1f) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
-                view.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
-            } else {
-                view.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-            }
             val radius = theme.keysBlur.coerceAtLeast(0.1f)
             val filter = BlurMaskFilter(radius, BlurMaskFilter.Blur.NORMAL)
             pFill.maskFilter = filter
@@ -308,7 +302,6 @@ class KeyboardRenderer(private val context: Context) {
             pPress.maskFilter = filter
             pStroke.maskFilter = filter
         } else {
-            view.setLayerType(View.LAYER_TYPE_HARDWARE, null)
             pFill.maskFilter = null
             pSpec.maskFilter = null
             pPress.maskFilter = null
@@ -332,7 +325,45 @@ class KeyboardRenderer(private val context: Context) {
 
     var isMultiLine: Boolean = false
     var currentImeAction: Int = 0
+    private var cachedDisplayLocale: Locale = ThemeUtils.getCachedLocale("es")
+    private var cachedLabelsLanguage: String? = null
+    private var cachedShiftLabel: String = ""
+    private var cachedShiftCapsLabel: String = ""
+    private var cachedDeleteLabel: String = ""
+    private var cachedActionGoLabel: String = ""
+    private var cachedActionSearchLabel: String = ""
+    private var cachedActionSendLabel: String = ""
+    private var cachedActionNextLabel: String = ""
+    private var cachedActionDoneLabel: String = ""
+    private var cachedActionPrevLabel: String = ""
+    private var cachedActionEnterLabel: String = ""
+
     var language: String = "es"
+        set(value) {
+            if (field != value) {
+                field = value
+                cachedDisplayLocale = ThemeUtils.getCachedLocale(value)
+                cachedLabelsLanguage = null
+            }
+        }
+
+    private fun ensureKeyLabelsCached() {
+        val lang = language.ifEmpty { "es" }
+        if (cachedLabelsLanguage == lang) return
+        cachedLabelsLanguage = lang
+        val locale = cachedDisplayLocale
+        cachedShiftLabel = context.getKeyboardString(R.string.key_label_shift, lang)
+        cachedShiftCapsLabel = cachedShiftLabel.uppercase(locale)
+        cachedDeleteLabel = context.getKeyboardString(R.string.key_label_delete, lang)
+        cachedActionGoLabel = context.getKeyboardString(R.string.key_action_go, lang)
+        cachedActionSearchLabel = context.getKeyboardString(R.string.key_action_search, lang)
+        cachedActionSendLabel = context.getKeyboardString(R.string.key_action_send, lang)
+        cachedActionNextLabel = context.getKeyboardString(R.string.key_action_next, lang)
+        cachedActionDoneLabel = context.getKeyboardString(R.string.key_action_done, lang)
+        cachedActionPrevLabel = context.getKeyboardString(R.string.key_action_prev, lang)
+        cachedActionEnterLabel = context.getKeyboardString(R.string.key_label_enter, lang)
+    }
+
     var layoutMode: KeyboardLayoutEngine.LayoutMode = KeyboardLayoutEngine.LayoutMode.ALPHA
     var showLongPressIndicators: Boolean = true
     var keyBounceEnabled: Boolean = true
@@ -372,6 +403,74 @@ class KeyboardRenderer(private val context: Context) {
         }
     }
 
+    private fun computeIconSize(key: KeyboardLayoutEngine.Key): Float {
+        return if (key.isRectangular) {
+            when (key.type) {
+                KeyboardLayoutEngine.KeyType.SHIFT,
+                KeyboardLayoutEngine.KeyType.ENTER,
+                KeyboardLayoutEngine.KeyType.DELETE -> min(key.rx * 1.65f, key.ry * 1.38f)
+                else -> min(key.rx * 1.45f, key.ry * 1.15f)
+            }
+        } else {
+            min(key.rx, key.ry) * 1.15f
+        }
+    }
+
+    private fun drawKeyShape(
+        canvas: Canvas,
+        key: KeyboardLayoutEngine.Key,
+        fillPaint: Paint,
+        themeObj: KeyboardTheme,
+        appliedScale: Float
+    ) {
+        val drawStroke = strokeWidth > 0f && Color.alpha(colorStroke) > 0
+        if (themeObj.keysBlur > 0.1f && canvas.isHardwareAccelerated && !key.bounds.isEmpty) {
+            val blurScale = if (themeObj.keysBlur >= 6f) 0.5f else 1f
+            val pad = ceil(themeObj.keysBlur * 2.5f + strokeWidth + 4f).toInt()
+            val b = key.bounds
+            val logicalW = (ceil(b.width().toDouble()).toInt() + pad * 2).coerceAtLeast(1)
+            val logicalH = (ceil(b.height().toDouble()).toInt() + pad * 2).coerceAtLeast(1)
+            val reqW = (ceil(logicalW * blurScale).toInt()).coerceAtLeast(1)
+            val reqH = (ceil(logicalH * blurScale).toInt()).coerceAtLeast(1)
+            var bmp = blurScratchBitmap
+            if (bmp == null || bmp.isRecycled || bmp.width < reqW || bmp.height < reqH) {
+                val allocW = max(reqW, bmp?.takeIf { !it.isRecycled }?.width ?: 0)
+                val allocH = max(reqH, bmp?.takeIf { !it.isRecycled }?.height ?: 0)
+                bmp?.recycle()
+                bmp = createBitmap(allocW, allocH)
+                blurScratchBitmap = bmp
+                blurScratchCanvas.setBitmap(bmp)
+            }
+            blurScratchCanvas.withSave {
+                clipRect(0, 0, reqW, reqH)
+                drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+                if (blurScale < 1f) {
+                    scale(blurScale, blurScale)
+                }
+                translate(pad - b.left, pad - b.top)
+                drawPath(key.path, fillPaint)
+                if (drawStroke) {
+                    val oldWidth = pStroke.strokeWidth
+                    pStroke.strokeWidth = strokeWidth / appliedScale
+                    drawPath(key.strokePath, pStroke)
+                    pStroke.strokeWidth = oldWidth
+                }
+            }
+            blurSrcRect.set(0, 0, reqW, reqH)
+            blurDstRect.set(b.left - pad, b.top - pad, b.left - pad + logicalW, b.top - pad + logicalH)
+            canvas.drawBitmap(bmp, blurSrcRect, blurDstRect, pBlurBitmap)
+            return
+        }
+
+        canvas.drawPath(key.path, fillPaint)
+        if (drawStroke) {
+            val oldWidth = pStroke.strokeWidth
+            pStroke.strokeWidth = strokeWidth / appliedScale
+            canvas.drawPath(key.strokePath, pStroke)
+            pStroke.strokeWidth = oldWidth
+        }
+    }
+
     fun drawSingleKey(
         canvas: Canvas,
         key: KeyboardLayoutEngine.Key,
@@ -402,7 +501,14 @@ class KeyboardRenderer(private val context: Context) {
 
         val isShiftActive = key.type == KeyboardLayoutEngine.KeyType.SHIFT && (shifted || capsLock)
         val isActionKey = isSpecialKey || key.type == KeyboardLayoutEngine.KeyType.SHIFT || individualColor != null
-        val isFlatTransparentPress = pressed && !keyBounceEnabled
+        val isFlatPress = pressed && !keyBounceEnabled
+        val restColor = when {
+            isShiftActive -> colorShiftActive
+            key.type == KeyboardLayoutEngine.KeyType.SHIFT -> colorShiftInactive
+            individualColor != null -> individualColor
+            isSpecialKey -> colorSpec
+            else -> colorFill
+        }
 
         val fill = when {
             pressed -> {
@@ -418,7 +524,13 @@ class KeyboardRenderer(private val context: Context) {
                         individualColor != null -> individualColor
                     else -> colorPress
                 }
-                pPress.color = resolvedPressColor
+                pPress.color = if (isFlatPress && resolvedPressColor != restColor && Color.alpha(resolvedPressColor) > 0) {
+                    ColorUtils.blendARGB(restColor, resolvedPressColor, 0.72f)
+                } else if (isFlatPress) {
+                    restColor
+                } else {
+                    resolvedPressColor
+                }
                 pPress
             }
             isShiftActive -> { pFill.color = colorShiftActive; pFill }
@@ -427,11 +539,7 @@ class KeyboardRenderer(private val context: Context) {
             isSpecialKey -> { pSpec.color = colorSpec; pSpec }
             else -> { pFill.color = colorFill; pFill }
         }
-        activeBgColor = if (isFlatTransparentPress) {
-            if (themeObj.backgroundColor != Color.TRANSPARENT) themeObj.backgroundColor else colorFill
-        } else {
-            fill.color
-        }
+        activeBgColor = fill.color
         val baseColor = when {
             pressed -> pPress.color
             isShiftActive -> colorShiftActive
@@ -441,26 +549,19 @@ class KeyboardRenderer(private val context: Context) {
             else -> colorFill
         }
         val baseAlpha = Color.alpha(baseColor)
-        val targetAlpha = ((baseAlpha / 255f) * themeObj.keysOpacity * 255).toInt().coerceIn(0, 255)
+        var targetAlpha = ((baseAlpha / 255f) * themeObj.keysOpacity * 255).toInt().coerceIn(0, 255)
+        if (isFlatPress && pPress.color == restColor && targetAlpha > 0) {
+            targetAlpha = (targetAlpha * 0.62f).toInt().coerceIn(24, 255)
+        }
         fill.alpha = targetAlpha
 
-        if (!isFlatTransparentPress) {
-            canvas.drawPath(key.path, fill)
-
-            if (strokeWidth > 0f && Color.alpha(colorStroke) > 0) {
-                val oldWidth = pStroke.strokeWidth
-                val strokeAlpha = ((Color.alpha(colorStroke) / 255f) * themeObj.keysOpacity * 255).toInt().coerceIn(0, 255)
-                pStroke.color = ColorUtils.setAlphaComponent(colorStroke, strokeAlpha)
-                pStroke.strokeWidth = strokeWidth / appliedScale
-                canvas.drawPath(key.strokePath, pStroke)
-                pStroke.strokeWidth = oldWidth
-            }
-        }
+        drawKeyShape(canvas, key, fill, themeObj, appliedScale)
 
         if (key.isHalfLeft || key.isHalfRight) return
         if (overrideCx != null && key.display.isEmpty()) return
 
-        val label = if (shifted && key.type == KeyboardLayoutEngine.KeyType.CHAR && key.value.length == 1 && key.value[0].isLetter()) key.display.uppercase() else key.display
+        val displayLocale = cachedDisplayLocale
+        val label = if (shifted && key.type == KeyboardLayoutEngine.KeyType.CHAR && key.value.length == 1 && key.value[0].isLetter()) key.display.uppercase(displayLocale) else key.display
 
         var customLabel: String? = null
         val isEnterWithText = key.type == KeyboardLayoutEngine.KeyType.ENTER && when (layoutMode) {
@@ -475,25 +576,27 @@ class KeyboardRenderer(private val context: Context) {
         when (key.type) {
             KeyboardLayoutEngine.KeyType.SHIFT -> {
                 if (!key.isRectangular) {
-                    val labelStr = context.getKeyboardString(R.string.key_label_shift, language)
-                    customLabel = if (capsLock) labelStr.uppercase(Locale.getDefault()) else labelStr
+                    ensureKeyLabelsCached()
+                    customLabel = if (capsLock) cachedShiftCapsLabel else cachedShiftLabel
                 }
             }
             KeyboardLayoutEngine.KeyType.DELETE -> {
                 if (isDeleteWithText) {
-                    customLabel = context.getKeyboardString(R.string.key_label_delete, language)
+                    ensureKeyLabelsCached()
+                    customLabel = cachedDeleteLabel
                 }
             }
             KeyboardLayoutEngine.KeyType.ENTER -> {
                 if (isEnterWithText && !key.isRectangular) {
+                    ensureKeyLabelsCached()
                     customLabel = when (currentImeAction) {
-                        EditorInfo.IME_ACTION_GO -> context.getKeyboardString(R.string.key_action_go, language)
-                        EditorInfo.IME_ACTION_SEARCH -> context.getKeyboardString(R.string.key_action_search, language)
-                        EditorInfo.IME_ACTION_SEND -> context.getKeyboardString(R.string.key_action_send, language)
-                        EditorInfo.IME_ACTION_NEXT -> context.getKeyboardString(R.string.key_action_next, language)
-                        EditorInfo.IME_ACTION_DONE -> context.getKeyboardString(R.string.key_action_done, language)
-                        EditorInfo.IME_ACTION_PREVIOUS -> context.getKeyboardString(R.string.key_action_prev, language)
-                        else -> context.getKeyboardString(R.string.key_label_enter, language)
+                        EditorInfo.IME_ACTION_GO -> cachedActionGoLabel
+                        EditorInfo.IME_ACTION_SEARCH -> cachedActionSearchLabel
+                        EditorInfo.IME_ACTION_SEND -> cachedActionSendLabel
+                        EditorInfo.IME_ACTION_NEXT -> cachedActionNextLabel
+                        EditorInfo.IME_ACTION_DONE -> cachedActionDoneLabel
+                        EditorInfo.IME_ACTION_PREVIOUS -> cachedActionPrevLabel
+                        else -> cachedActionEnterLabel
                     }
                 }
             }
@@ -540,7 +643,13 @@ class KeyboardRenderer(private val context: Context) {
 
         val drawCx = overrideCx ?: key.cx
 
-        val dr = if (customLabel != null) {
+        val vectorIcon = if (customLabel == null && key.type == KeyboardLayoutEngine.KeyType.DELETE) {
+            if (pressed) vectorDeleteFilled else vectorDelete
+        } else {
+            null
+        }
+
+        val dr = if (customLabel != null || vectorIcon != null) {
             null
         } else if (themeObj.id == "default" && (key.type == KeyboardLayoutEngine.KeyType.ENTER && layoutMode != KeyboardLayoutEngine.LayoutMode.PURE_NUMERIC && !key.isRectangular)) {
             null
@@ -551,7 +660,6 @@ class KeyboardRenderer(private val context: Context) {
                     shifted -> iconShiftActive
                     else -> iconShift
                 }
-                KeyboardLayoutEngine.KeyType.DELETE -> if (pressed) iconDeleteFilled else iconDelete
                 KeyboardLayoutEngine.KeyType.ENTER -> {
                     when (currentImeAction) {
                         EditorInfo.IME_ACTION_SEND -> iconSend
@@ -565,7 +673,6 @@ class KeyboardRenderer(private val context: Context) {
                 KeyboardLayoutEngine.KeyType.FONT_PAGE -> null
                 KeyboardLayoutEngine.KeyType.EMOJI -> if (themeObj.backgroundImageUri != null) iconEmojiFilled else iconEmoji
                 KeyboardLayoutEngine.KeyType.CLIPBOARD -> null
-                KeyboardLayoutEngine.KeyType.FUNCTIONS -> iconPuzzle
                 KeyboardLayoutEngine.KeyType.LANGUAGE -> iconLanguage
                 KeyboardLayoutEngine.KeyType.SPACE -> if (layoutMode == KeyboardLayoutEngine.LayoutMode.PURE_NUMERIC) iconSpace else null
                 else -> null
@@ -573,7 +680,7 @@ class KeyboardRenderer(private val context: Context) {
         }
 
         val isLightBg = when {
-            isFlatTransparentPress -> isLightThemeBgCached
+            isFlatPress -> isColorLight(ColorUtils.setAlphaComponent(activeBgColor, targetAlpha))
             pressed -> if (activeBgColor == colorPress) isLightPressBgCached else isColorLight(activeBgColor)
             isShiftActive -> isLightShiftActiveBgCached
             key.type == KeyboardLayoutEngine.KeyType.SHIFT -> isLightShiftInactiveBgCached
@@ -592,37 +699,52 @@ class KeyboardRenderer(private val context: Context) {
             else -> colorText
         }
 
-        val contentAlpha = if (isFlatTransparentPress) PRESSED_FLAT_CONTENT_ALPHA else 255
+        val contentAlpha = if (isFlatPress) PRESSED_FLAT_CONTENT_ALPHA else 255
 
-        if (dr != null) {
-            val s = if (key.isRectangular) {
-                (min(key.rx * 1.45f, key.ry * 1.15f)).toInt()
-            } else {
-                (min(key.rx, key.ry) * 1.15f).toInt()
-            }
-            dr.setBounds((drawCx - s / 2).toInt(), (key.cy - s / 2).toInt(), (drawCx + s / 2).toInt(), (key.cy + s / 2).toInt())
-            val tint = when {
-                isFlatTransparentPress -> textColorCalculated
-                key.type == KeyboardLayoutEngine.KeyType.DELETE && pressed && themeObj.deletePressedIconColor != null -> colorDeletePressedIcon
-                isShiftActive && colorShiftActiveText != null -> colorShiftActiveText!!
-                isActionKey && colorSpecialText != null -> colorSpecialText!!
-                themeObj.id == "m3_dynamic" -> {
-                    when (key.type) {
-                        KeyboardLayoutEngine.KeyType.EMOJI,
-                        KeyboardLayoutEngine.KeyType.FUNCTIONS,
-                        KeyboardLayoutEngine.KeyType.LANGUAGE -> colorIcon
-                        else -> textColorCalculated
-                    }
+        val iconTint = when {
+            key.type == KeyboardLayoutEngine.KeyType.DELETE && pressed && themeObj.deletePressedIconColor != null -> colorDeletePressedIcon
+            isFlatPress -> textColorCalculated
+            isShiftActive && colorShiftActiveText != null -> colorShiftActiveText!!
+            isActionKey && colorSpecialText != null -> colorSpecialText!!
+            themeObj.id == "m3_dynamic" -> {
+                when (key.type) {
+                    KeyboardLayoutEngine.KeyType.EMOJI,
+                    KeyboardLayoutEngine.KeyType.FUNCTIONS,
+                    KeyboardLayoutEngine.KeyType.LANGUAGE -> colorIcon
+                    else -> textColorCalculated
                 }
-                individualColor != null -> if (isLightBg) Color.BLACK else Color.WHITE
-                isShiftActive -> if (isLightBg) Color.BLACK else Color.WHITE
-                isLightBg -> Color.BLACK
-                key.type == KeyboardLayoutEngine.KeyType.EMOJI ||
-                    key.type == KeyboardLayoutEngine.KeyType.FUNCTIONS ||
-                    key.type == KeyboardLayoutEngine.KeyType.LANGUAGE -> colorIcon
-                else -> textColorCalculated
             }
-            dr.setTint(tint)
+            individualColor != null -> if (isLightBg) Color.BLACK else Color.WHITE
+            isShiftActive -> if (isLightBg) Color.BLACK else Color.WHITE
+            isLightBg -> Color.BLACK
+            key.type == KeyboardLayoutEngine.KeyType.EMOJI ||
+                key.type == KeyboardLayoutEngine.KeyType.FUNCTIONS ||
+                key.type == KeyboardLayoutEngine.KeyType.LANGUAGE -> colorIcon
+            else -> textColorCalculated
+        }
+
+        if (vectorIcon != null) {
+            val s = computeIconSize(key)
+            val scaleX = s / vectorIcon.viewportWidth
+            val scaleY = s / vectorIcon.viewportHeight
+            val isRtl = context.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+            pVectorIcon.color = iconTint
+            pVectorIcon.alpha = contentAlpha
+            canvas.withSave {
+                if (isRtl && vectorIcon.autoMirror) {
+                    translate(drawCx + s / 2f, key.cy - s / 2f)
+                    scale(-scaleX, scaleY)
+                } else {
+                    translate(drawCx - s / 2f, key.cy - s / 2f)
+                    scale(scaleX, scaleY)
+                }
+                drawPath(vectorIcon.path, pVectorIcon)
+            }
+            pVectorIcon.alpha = 255
+        } else if (dr != null) {
+            val s = computeIconSize(key).toInt()
+            dr.setBounds((drawCx - s / 2).toInt(), (key.cy - s / 2).toInt(), (drawCx + s / 2).toInt(), (key.cy + s / 2).toInt())
+            dr.setTint(iconTint)
             dr.alpha = contentAlpha
             dr.draw(canvas)
             dr.alpha = 255
@@ -682,27 +804,29 @@ class KeyboardRenderer(private val context: Context) {
         val clampedRounding = rounding.coerceIn(0f, 0.50f)
         fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
 
-        val px = floatArrayOf(cx, cx + r, cx + r, cx, cx - r, cx - r)
-        val py = floatArrayOf(cy - h, cy - h/2f, cy + h/2f, cy + h, cy + h/2f, cy - h/2f)
+        hexPx[0] = cx; hexPx[1] = cx + r; hexPx[2] = cx + r
+        hexPx[3] = cx; hexPx[4] = cx - r; hexPx[5] = cx - r
+        hexPy[0] = cy - h; hexPy[1] = cy - h / 2f; hexPy[2] = cy + h / 2f
+        hexPy[3] = cy + h; hexPy[4] = cy + h / 2f; hexPy[5] = cy - h / 2f
 
         path.reset()
         if (clampedRounding <= 0.001f) {
-            path.moveTo(px[0], py[0])
+            path.moveTo(hexPx[0], hexPy[0])
             for (i in 1..5) {
-                path.lineTo(px[i], py[i])
+                path.lineTo(hexPx[i], hexPy[i])
             }
             path.close()
             return
         }
 
-        val startX = lerp(px[0], px[5], clampedRounding)
-        val startY = lerp(py[0], py[5], clampedRounding)
+        val startX = lerp(hexPx[0], hexPx[5], clampedRounding)
+        val startY = lerp(hexPy[0], hexPy[5], clampedRounding)
         path.moveTo(startX, startY)
 
         for (i in 0..5) {
             val next = (i + 1) % 6
-            path.quadTo(px[i], py[i], lerp(px[i], px[next], clampedRounding), lerp(py[i], py[next], clampedRounding))
-            path.lineTo(lerp(px[next], px[i], clampedRounding), lerp(py[next], py[i], clampedRounding))
+            path.quadTo(hexPx[i], hexPy[i], lerp(hexPx[i], hexPx[next], clampedRounding), lerp(hexPy[i], hexPy[next], clampedRounding))
+            path.lineTo(lerp(hexPx[next], hexPx[i], clampedRounding), lerp(hexPy[next], hexPy[i], clampedRounding))
         }
         path.close()
     }

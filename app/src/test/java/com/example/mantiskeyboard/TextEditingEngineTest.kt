@@ -1,6 +1,7 @@
 package com.example.mantiskeyboard
 
 import android.content.Context
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.BaseInputConnection
@@ -644,5 +645,52 @@ class TextEditingEngineTest {
         assertFalse(replacedAndEntered)
         assertFalse("Newline must not be committed when word replacement failed", committedTexts.contains("\n"))
         assertEquals(null, textEditingEngine.lastAutoCorrection)
+    }
+
+    @Test
+    fun testSoftKeyboardKeyEventsKeepTouchMode() {
+        val sentEvents = mutableListOf<KeyEvent>()
+        val recordingIc = object : BaseInputConnection(View(context), true) {
+            init {
+                editable?.append("a")
+            }
+
+            override fun sendKeyEvent(event: KeyEvent): Boolean {
+                sentEvents.add(event)
+                return true
+            }
+        }
+
+        assertTrue(TextEditingEngine.sendSoftDownUpKeyEvents(recordingIc, KeyEvent.KEYCODE_DPAD_LEFT))
+        assertEquals(2, sentEvents.size)
+        val expectedFlags = KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE
+        assertEquals(KeyEvent.ACTION_DOWN, sentEvents[0].action)
+        assertEquals(KeyEvent.ACTION_UP, sentEvents[1].action)
+        sentEvents.forEach { ev ->
+            assertEquals(KeyEvent.KEYCODE_DPAD_LEFT, ev.keyCode)
+            assertEquals(KeyCharacterMap.VIRTUAL_KEYBOARD, ev.deviceId)
+            assertEquals(expectedFlags, ev.flags and expectedFlags)
+        }
+
+        sentEvents.clear()
+        val touchPoints = CopyOnWriteArrayList<TouchPoint>()
+        assertTrue(
+            textEditingEngine.handleDelete(
+                ic = recordingIc,
+                keyboardView = null,
+                undoCorrectionOnBackspace = false,
+                currentWordTouchPoints = touchPoints,
+                symbolsTypedCount = 0,
+                allowPersonalizedLearning = false,
+                onSymbolsTypedCountChanged = {},
+                onStateUpdated = {}
+            )
+        )
+        assertEquals(2, sentEvents.size)
+        sentEvents.forEach { ev ->
+            assertEquals(KeyEvent.KEYCODE_DEL, ev.keyCode)
+            assertEquals(KeyCharacterMap.VIRTUAL_KEYBOARD, ev.deviceId)
+            assertEquals(expectedFlags, ev.flags and expectedFlags)
+        }
     }
 }

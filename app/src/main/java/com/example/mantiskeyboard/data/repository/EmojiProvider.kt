@@ -117,6 +117,8 @@ object EmojiProvider {
     private var keywordExactIndexEs: Map<String, List<String>> = emptyMap()
     @Volatile
     private var keywordExactIndexEn: Map<String, List<String>> = emptyMap()
+    @Volatile
+    private var variationGridCache = ConcurrentHashMap<String, List<List<String>>>()
     private val skinToneRegex = "[\uD83C\uDFFB-\uD83C\uDFFF]".toRegex()
     private val diacriticRegex = Regex("\\p{InCombiningDiacriticalMarks}+")
     private val nonAlphaNumRegex = Regex("[^a-z0-9ñ\\s]")
@@ -207,6 +209,7 @@ object EmojiProvider {
             if (!emojiCompatReady) return
         }
         supportCache = ConcurrentHashMap()
+        variationGridCache = ConcurrentHashMap()
         if (rawCategories.isNotEmpty()) {
             rebuildVisibleCatalog()
         } else {
@@ -217,6 +220,7 @@ object EmojiProvider {
     internal fun setEmojiSupportEvaluatorForTest(evaluator: ((String) -> Boolean)?) {
         emojiSupportEvaluatorOverride = evaluator
         supportCache = ConcurrentHashMap()
+        variationGridCache = ConcurrentHashMap()
         if (rawCategories.isNotEmpty()) {
             rebuildVisibleCatalog()
         }
@@ -225,6 +229,7 @@ object EmojiProvider {
     private fun rebuildVisibleCatalog() {
         val source = rawCategories
         if (source.isEmpty()) return
+        variationGridCache = ConcurrentHashMap()
 
         val filteredCategories = ArrayList<EmojiCategory>(source.size)
         for (cat in source) {
@@ -384,7 +389,7 @@ object EmojiProvider {
         if (needsFallback) {
             val temp = Normalizer.normalize(text, Normalizer.Form.NFD)
             val noDiacritics = temp.replace(diacriticRegex, "")
-            return noDiacritics.lowercase()
+            return noDiacritics.lowercase(java.util.Locale.ROOT)
                 .replace(nonAlphaNumRegex, " ")
                 .replace(whitespaceRegex, " ")
                 .trim()
@@ -442,8 +447,8 @@ object EmojiProvider {
 
     private fun extractEmoticons(item: EmojibaseItem?): List<String> {
         return when (val emo = item?.emoticon) {
-            is JsonEmoticon.Single -> listOf(emo.value.trim().lowercase()).filter { it.isNotEmpty() }
-            is JsonEmoticon.Multiple -> emo.values.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+            is JsonEmoticon.Single -> listOf(emo.value.trim().lowercase(java.util.Locale.ROOT)).filter { it.isNotEmpty() }
+            is JsonEmoticon.Multiple -> emo.values.map { it.trim().lowercase(java.util.Locale.ROOT) }.filter { it.isNotEmpty() }
             null -> emptyList()
         }
     }
@@ -628,7 +633,7 @@ object EmojiProvider {
     }
 
     private fun normalizeHexcode(hex: String?): String {
-        return hex?.uppercase()?.replace("-FE0F", "")?.trim().orEmpty()
+        return hex?.uppercase(java.util.Locale.ROOT)?.replace("-FE0F", "")?.trim().orEmpty()
     }
 
     fun initialize(context: Context) {
@@ -804,7 +809,7 @@ object EmojiProvider {
                         val normTag = normalizeText(tag)
                         addNormalizedWords(normTag, keywordsEs)
 
-                        val upperTag = tag.uppercase()
+                        val upperTag = tag.uppercase(java.util.Locale.ROOT)
                         countryAliases[upperTag]?.forEach { alias ->
                             val normAlias = normalizeText(alias)
                             addNormalizedWords(normAlias, keywordsEs)
@@ -942,6 +947,7 @@ object EmojiProvider {
     }
 
     fun getEmojiVariationGrid(emoji: String): List<List<String>> {
+        variationGridCache[emoji]?.let { return it }
         val family = getEmojiFamily(emoji)
         val roots = listOfNotNull(family.neutral, family.male, family.female).distinct()
 
@@ -951,9 +957,9 @@ object EmojiProvider {
             }.distinct().filter { isEmojiSupported(it) }
         }.filter { it.isNotEmpty() }
 
-        if (grid.isEmpty() || (grid.size == 1 && grid[0].size <= 1)) return emptyList()
-
-        return grid
+        val result = if (grid.isEmpty() || (grid.size == 1 && grid[0].size <= 1)) emptyList() else grid
+        variationGridCache[emoji] = result
+        return result
     }
 
     fun applySkinTone(emoji: String, modifier: String): String {
@@ -1039,7 +1045,7 @@ object EmojiProvider {
     }
 
     fun searchEmojis(query: String, locale: String = "es"): List<String> {
-        val trimmedRaw = query.trim().lowercase()
+        val trimmedRaw = query.trim().lowercase(java.util.Locale.ROOT)
         if (trimmedRaw.isEmpty()) return emptyList()
 
         val normQuery = normalizeText(query)

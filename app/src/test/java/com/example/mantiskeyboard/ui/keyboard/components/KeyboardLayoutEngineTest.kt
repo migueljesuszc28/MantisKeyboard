@@ -2,6 +2,7 @@ package com.example.mantiskeyboard.ui.keyboard.components
 
 import com.example.mantiskeyboard.ui.keyboard.components.KeyboardLayoutEngine.LayoutMode
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -672,6 +673,32 @@ class KeyboardLayoutEngineTest {
                 assertEquals(esSpace[i].gapLeft, enSpace[i].gapLeft)
                 assertEquals(esSpace[i].gapRight, enSpace[i].gapRight)
             }
+        }
+    }
+
+    @Test
+    fun keyUpdatePath_isThreadSafeAcrossConcurrentThreads() {
+        val engine = KeyboardLayoutEngine().apply {
+            layoutType = "qwerty"
+            language = "es"
+        }
+        val keys = engine.buildLayout(width, LayoutMode.ALPHA, "basic", 0, shifted = false, capsLock = false)
+        assertTrue(keys.isNotEmpty())
+
+        val threads = (0 until 4).map {
+            Thread {
+                repeat(200) {
+                    for (key in keys) {
+                        key.updatePath()
+                    }
+                }
+            }
+        }
+        threads.forEach { it.start() }
+        threads.forEach { it.join() }
+
+        for (key in keys) {
+            assertFalse(key.path.isEmpty)
         }
     }
 }

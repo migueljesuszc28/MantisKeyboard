@@ -31,7 +31,31 @@ class VoiceRecognitionHelper(private val context: Context) {
 
     private var resultListener: VoiceResultListener? = null
 
-    fun startListening(listener: VoiceResultListener) {
+    companion object {
+        internal fun resolveRecognitionLanguageTag(
+            languageTag: String?,
+            defaultLocale: Locale = Locale.getDefault()
+        ): String {
+            val cleaned = languageTag?.trim().orEmpty()
+            if (cleaned.isEmpty()) {
+                return defaultLocale.toLanguageTag()
+            }
+            val normalized = cleaned.replace('_', '-')
+            if (normalized.contains('-')) {
+                return Locale.forLanguageTag(normalized).toLanguageTag()
+            }
+            if (defaultLocale.language.equals(normalized, ignoreCase = true)) {
+                return defaultLocale.toLanguageTag()
+            }
+            return when (normalized.lowercase(Locale.ROOT)) {
+                "es" -> "es-ES"
+                "en" -> "en-US"
+                else -> Locale.forLanguageTag(normalized).toLanguageTag()
+            }
+        }
+    }
+
+    fun startListening(listener: VoiceResultListener, languageTag: String? = null) {
         Log.d("HexKB", "VoiceRecognitionHelper: startListening called")
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             Log.w("HexKB", "VoiceRecognitionHelper: RECORD_AUDIO permission missing")
@@ -51,9 +75,11 @@ class VoiceRecognitionHelper(private val context: Context) {
             setRecognitionListener(createRecognitionListener())
         }
 
+        val resolvedLangTag = resolveRecognitionLanguageTag(languageTag)
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, resolvedLangTag)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, resolvedLangTag)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
         }
 

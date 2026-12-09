@@ -44,6 +44,7 @@ import com.example.mantiskeyboard.ui.keyboard.components.KeyboardView
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -85,12 +86,16 @@ fun KeyboardMainSection(
     val service = context as? KeyboardService
     val dataStore = ThemeUtils.getDataStore(context)
     
-    val fontPathFlow = remember { dataStore.data.map { it[ThemeUtils.CUSTOM_FONT_PATH] ?: "system" } }
+    val fontPathFlow = remember(dataStore) {
+        dataStore.data.map { it[ThemeUtils.CUSTOM_FONT_PATH] ?: "system" }.distinctUntilChanged()
+    }
     val fontPath by fontPathFlow.collectAsState("system")
 
     val layoutType by viewModel.layoutType.collectAsState()
 
-    val numberRowModeFlow = remember { dataStore.data.map { ThemeUtils.getNumberRowMode(it) } }
+    val numberRowModeFlow = remember(dataStore) {
+        dataStore.data.map { ThemeUtils.getNumberRowMode(it) }.distinctUntilChanged()
+    }
     val numberRowMode by numberRowModeFlow.collectAsState(ThemeUtils.DEFAULT_NUMBER_ROW_MODE)
     val isPasswordField by viewModel.isPasswordField.collectAsState()
 
@@ -196,6 +201,19 @@ fun KeyboardMainSection(
                     KeyboardLayoutEngine.KeyType.TOGGLE -> currentService?.symbolsTypedCount = 0
                     else -> {}
                 }
+            }
+            override fun isPasswordField(): Boolean = currentService?.isCurrentFieldPassword ?: false
+            override fun onMoveCursor(direction: Int) {
+                currentService?.moveCursor(direction)
+            }
+            override fun onSwitchLanguage() {
+                currentService?.switchToNextLanguage()
+            }
+            override fun onShowLanguagePicker() {
+                currentService?.showLanguagePicker()
+            }
+            override fun onUpdateShiftState() {
+                currentService?.updateShiftState()
             }
         }
     }

@@ -4,7 +4,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
@@ -39,6 +38,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.annotation.StringRes
 import com.example.mantiskeyboard.data.repository.ThemeUtils.getKeyboardString
 import androidx.compose.ui.text.font.FontWeight
@@ -65,6 +66,8 @@ import com.example.mantiskeyboard.ui.component.LocalGlassEffectConfig
 import com.example.mantiskeyboard.ui.component.rememberAdaptiveGlassContentColor
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -138,10 +141,13 @@ fun rememberKeyboardPanelIconColor(
 fun rememberMorphingShape(
     interactionSource: MutableInteractionSource,
     restCorner: Dp = 18.dp,
-    pressedCorner: Dp = 10.dp
+    pressedCorner: Dp = 10.dp,
+    bounceEnabled: Boolean = LocalKeyBounceEnabled.current
 ): Shape {
-    val pressed by interactionSource.collectIsPressedAsState()
     val restShape = remember(restCorner) { RoundedCornerShape(restCorner) }
+    val effectiveBounce = bounceEnabled && android.animation.ValueAnimator.areAnimatorsEnabled()
+    if (!effectiveBounce) return restShape
+    val pressed by interactionSource.collectIsPressedAsState()
     val corner by animateDpAsState(
         targetValue = if (pressed) pressedCorner else restCorner,
         animationSpec = spring(dampingRatio = 0.6f, stiffness = 800f),
@@ -164,9 +170,16 @@ fun rememberKeyBorderStroke(theme: KeyboardTheme): BorderStroke? {
 @Composable
 fun rememberKeyBounceEnabled(): Boolean {
     val context = LocalContext.current
-    val prefsFlow = remember { ThemeUtils.getDataStore(context).data }
-    val prefs by prefsFlow.collectAsState(initial = null)
-    return prefs?.get(ThemeUtils.KEY_BOUNCE_ANIMATION) ?: true
+    val initial = remember(context) {
+        ThemeUtils.getCachedPrefs()?.get(ThemeUtils.KEY_BOUNCE_ANIMATION) ?: true
+    }
+    val bounceFlow = remember(context) {
+        ThemeUtils.getDataStore(context).data
+            .map { it[ThemeUtils.KEY_BOUNCE_ANIMATION] ?: true }
+            .distinctUntilChanged()
+    }
+    val enabled by bounceFlow.collectAsState(initial = initial)
+    return enabled
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -174,42 +187,54 @@ fun rememberKeyBounceEnabled(): Boolean {
 fun Modifier.bounceClick(
     enabled: Boolean = true,
     bounceEnabled: Boolean = LocalKeyBounceEnabled.current,
-    pressedScale: Float = 0.88f,
+    pressedScale: Float = KeyBouncePhysics.SCALE_PRESSED,
     interactionSource: MutableInteractionSource? = null,
     onClick: () -> Unit = {},
     onLongClick: (() -> Unit)? = null
 ): Modifier {
     if (!enabled) return this
-    if (!bounceEnabled) {
+    val effectiveBounce = bounceEnabled &&
+        (LocalInspectionMode.current || android.animation.ValueAnimator.areAnimatorsEnabled())
+    if (!effectiveBounce) {
         val resolvedSource = interactionSource ?: remember { MutableInteractionSource() }
-        return this.combinedClickable(
-            interactionSource = resolvedSource,
-            indication = null,
-            onClick = onClick,
-            onLongClick = onLongClick
-        )
+        val pressed by resolvedSource.collectIsPressedAsState()
+        return this
+            .graphicsLayer { alpha = if (pressed) 0.58f else 1f }
+            .combinedClickable(
+                interactionSource = resolvedSource,
+                indication = null,
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
     }
 
-    val scale = remember { Animatable(1f) }
+    val scale = remember { Animatable(KeyBouncePhysics.SCALE_REST) }
     val scope = rememberCoroutineScope()
+    val currentOnClick by rememberUpdatedState(onClick)
+    val currentOnLongClick by rememberUpdatedState(onLongClick)
+    val hasLongClick = onLongClick != null
 
     return this
         .graphicsLayer {
-            scaleX = scale.value
-            scaleY = scale.value
+            val s = scale.value
+            scaleX = s
+            scaleY = s
         }
-        .pointerInput(onClick, onLongClick, bounceEnabled, interactionSource) {
+        .pointerInput(hasLongClick, bounceEnabled, interactionSource, pressedScale) {
             detectTapGestures(
                 onPress = { pressOffset ->
                     val pressInteraction = interactionSource?.let { source ->
                         PressInteraction.Press(pressOffset).also { source.tryEmit(it) }
                     }
-                    scope.launch {
+                    val pressJob = scope.launch {
+                        if (scale.value > KeyBouncePhysics.INSTANT_PRESS_SCALE) {
+                            scale.snapTo(KeyBouncePhysics.INSTANT_PRESS_SCALE)
+                        }
                         scale.animateTo(
-                            pressedScale,
+                            targetValue = pressedScale,
                             animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                stiffness = Spring.StiffnessHigh
+                                dampingRatio = KeyBouncePhysics.PRESS_DAMPING_RATIO,
+                                stiffness = KeyBouncePhysics.PRESS_STIFFNESS
                             )
                         )
                     }
@@ -218,6 +243,7 @@ fun Modifier.bounceClick(
                     } catch (_: Exception) {
                         false
                     }
+                    pressJob.cancel()
                     if (pressInteraction != null) {
                         interactionSource.tryEmit(
                             if (released) PressInteraction.Release(pressInteraction)
@@ -225,19 +251,20 @@ fun Modifier.bounceClick(
                         )
                     }
                     scope.launch {
+                        if (scale.value > KeyBouncePhysics.QUICK_TAP_MIN_RELEASE_THRESHOLD) {
+                            scale.snapTo(KeyBouncePhysics.QUICK_TAP_RELEASE_SCALE)
+                        }
                         scale.animateTo(
-                            1f,
+                            targetValue = KeyBouncePhysics.SCALE_REST,
                             animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                stiffness = Spring.StiffnessMediumLow
+                                dampingRatio = KeyBouncePhysics.RELEASE_DAMPING_RATIO,
+                                stiffness = KeyBouncePhysics.RELEASE_STIFFNESS
                             )
                         )
                     }
                 },
-                onTap = { onClick() },
-                onLongPress = {
-                    onLongClick?.invoke()
-                }
+                onTap = { currentOnClick() },
+                onLongPress = if (hasLongClick) ({ currentOnLongClick?.invoke() }) else null
             )
         }
 }

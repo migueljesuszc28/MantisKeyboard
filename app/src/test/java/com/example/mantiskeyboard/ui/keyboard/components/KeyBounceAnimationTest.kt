@@ -1,15 +1,23 @@
 package com.example.mantiskeyboard.ui.keyboard.components
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.os.Looper
 import android.view.MotionEvent
 import android.view.View.MeasureSpec
 import androidx.test.core.app.ApplicationProvider
+import com.example.mantiskeyboard.data.repository.KeyboardTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE)
@@ -187,5 +195,75 @@ class KeyBounceAnimationTest {
         assertEquals(KeyBouncePhysics.SCALE_REST, k3.targetScale, 0.0001f)
 
         d2.recycle(); d3.recycle(); u2.recycle(); u3Pointer1.recycle()
+    }
+
+    @Test
+    fun splitMode_spacebarPressIsolatesLeftAndRightSides() {
+        val view = buildMeasuredKeyboardView()
+        view.isSplitMode = true
+        val midX = view.measuredWidth * 0.5f
+        val leftSpace = view.allKeys.filter { it.type == KeyboardLayoutEngine.KeyType.SPACE && it.cx < midX }
+        val rightSpace = view.allKeys.filter { it.type == KeyboardLayoutEngine.KeyType.SPACE && it.cx >= midX }
+        assertTrue(leftSpace.isNotEmpty() && rightSpace.isNotEmpty())
+
+        val targetLeft = leftSpace.first()
+        val down = MotionEvent.obtain(0L, 10L, MotionEvent.ACTION_DOWN, targetLeft.cx, targetLeft.cy, 0)
+        view.onTouchEvent(down)
+
+        assertTrue("La barra espaciadora izquierda debe comprimirse", leftSpace.all { it.currentScale <= KeyBouncePhysics.INSTANT_PRESS_SCALE })
+        assertTrue("La barra espaciadora derecha NO debe comprimirse en modo Split", rightSpace.all { it.currentScale == 1.0f && !it.isPressed })
+
+        val up = MotionEvent.obtain(0L, 30L, MotionEvent.ACTION_UP, targetLeft.cx, targetLeft.cy, 0)
+        view.onTouchEvent(up)
+        down.recycle()
+        up.recycle()
+    }
+
+    @Test
+    fun flatPressMode_maintainsRestScaleAndClearsReleaseAfterDelay() {
+        val view = buildMeasuredKeyboardView()
+        view.keyBounceEnabled = false
+        val key = view.allKeys.first { it.type == KeyboardLayoutEngine.KeyType.CHAR }
+
+        val down = MotionEvent.obtain(0L, 10L, MotionEvent.ACTION_DOWN, key.cx, key.cy, 0)
+        view.onTouchEvent(down)
+        assertTrue(key.isPressed)
+        assertEquals(1.0f, key.currentScale, 0.0001f)
+
+        val up = MotionEvent.obtain(0L, 25L, MotionEvent.ACTION_UP, key.cx, key.cy, 0)
+        view.onTouchEvent(up)
+        assertFalse(key.isPressed)
+        assertEquals(1.0f, key.currentScale, 0.0001f)
+        assertTrue("Debe programar timestamp de liberación plana", key.flatReleaseUntilUptimeMs > 0L)
+
+        shadowOf(Looper.getMainLooper()).idleFor(80, TimeUnit.MILLISECONDS)
+        assertEquals("El timestamp de liberación plana debe limpiarse tras expirar", 0L, key.flatReleaseUntilUptimeMs)
+
+        down.recycle()
+        up.recycle()
+    }
+
+    @Test
+    fun keyboardRenderer_flatPressPreservesVisibleFillAndStroke() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val renderer = KeyboardRenderer(context).apply { keyBounceEnabled = false }
+        val theme = KeyboardTheme(
+            id = "default",
+            backgroundColor = Color.BLACK,
+            keyBackgroundColor = Color.DKGRAY,
+            keyBackgroundPressedColor = Color.DKGRAY,
+            keyStrokeColor = Color.LTGRAY,
+            keyStrokeWidth = 2f,
+            keyTextColor = Color.WHITE
+        )
+        renderer.applyThemeColors(theme)
+        val key = createDummyKey("a")
+        val bitmap = Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+
+        renderer.drawSingleKey(canvas, key, theme, pressed = true, shifted = false, capsLock = false, appliedScale = 1.0f)
+        assertTrue("El relleno en modo plano no debe desaparecer por completo", renderer.pPress.alpha > 0)
+        assertTrue("El borde en modo plano debe conservarse", Color.alpha(renderer.pStroke.color) > 0)
+        bitmap.recycle()
     }
 }

@@ -18,9 +18,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.util.Locale
 
 object CredentialsManager {
 
@@ -66,14 +66,14 @@ object CredentialsManager {
 
     suspend fun saveCredential(context: Context, item: CredentialItem) = withContext(Dispatchers.IO) {
         val prefs = getPrefs(context)
-        prefs.edit { putString(item.id, Json.encodeToString(item)) }
+        prefs.edit { putString(item.id, ThemeUtils.json.encodeToString(item)) }
     }
 
     suspend fun getCredential(context: Context, id: String): CredentialItem? = withContext(Dispatchers.IO) {
         val prefs = getPrefs(context)
         prefs.getString(id, null)?.let {
             try {
-                Json.decodeFromString<CredentialItem>(it)
+                ThemeUtils.json.decodeFromString<CredentialItem>(it)
             } catch (_: Exception) {
                 null
             }
@@ -91,12 +91,12 @@ object CredentialsManager {
             .filterIsInstance<String>()
             .mapNotNull {
                 try {
-                    Json.decodeFromString<CredentialItem>(it)
+                    ThemeUtils.json.decodeFromString<CredentialItem>(it)
                 } catch (_: Exception) {
                     null
                 }
             }
-            .sortedWith(compareBy({ it.title.lowercase() }, { it.username.lowercase() }))
+            .sortedWith(compareBy({ it.title.lowercase(Locale.ROOT) }, { it.username.lowercase(Locale.ROOT) }))
     }
 
     private fun readNextCsvRecord(reader: BufferedReader): String? {
@@ -184,7 +184,7 @@ object CredentialsManager {
             var importedCount = 0
             val existingList = getAllCredentials(context)
             val existingKeys = existingList.map {
-                "${it.title.lowercase().trim()}|${it.username.lowercase().trim()}"
+                "${it.title.lowercase(Locale.ROOT).trim()}|${it.username.lowercase(Locale.ROOT).trim()}"
             }.toMutableSet()
 
             context.contentResolver.openInputStream(uri)?.use { inputStream ->
@@ -192,7 +192,7 @@ object CredentialsManager {
                     val firstRecord = readNextCsvRecord(reader)?.removePrefix("\uFEFF")
                         ?: return@use Result.success(0)
 
-                    val header = firstRecord.lowercase()
+                    val header = firstRecord.lowercase(Locale.ROOT)
                     val isHeader = header.contains("name") ||
                         header.contains("url") ||
                         header.contains("username") ||
@@ -230,7 +230,7 @@ object CredentialsManager {
                                     continue
                                 }
 
-                                val lookupKey = "${title.lowercase()}|${username.lowercase()}"
+                                val lookupKey = "${title.lowercase(Locale.ROOT)}|${username.lowercase(Locale.ROOT)}"
                                 if (!existingKeys.contains(lookupKey)) {
                                     existingKeys.add(lookupKey)
                                     val item = CredentialItem(
@@ -238,7 +238,7 @@ object CredentialsManager {
                                         username = username,
                                         password = password
                                     )
-                                    putString(item.id, Json.encodeToString(item))
+                                    putString(item.id, ThemeUtils.json.encodeToString(item))
                                     importedCount++
                                 }
                             }

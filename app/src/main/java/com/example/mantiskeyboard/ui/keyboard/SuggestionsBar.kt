@@ -14,7 +14,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -62,30 +61,23 @@ import com.example.mantiskeyboard.ui.keyboard.components.PanelHeader
 import com.example.mantiskeyboard.ui.keyboard.components.bounceClick
 import com.example.mantiskeyboard.ui.keyboard.components.keyboardGlassBehindColor
 import com.example.mantiskeyboard.ui.keyboard.components.keyboardGlassButtonFallbackColor
+import com.example.mantiskeyboard.ui.keyboard.components.keyboardStringResource
 import com.example.mantiskeyboard.ui.keyboard.components.rememberKeyBorderStroke
-import com.example.mantiskeyboard.ui.keyboard.components.rememberMorphingShape
 import com.example.mantiskeyboard.ui.keyboard.panels.rememberClipboardThumbnailBitmap
 import com.example.mantiskeyboard.ui.settings.PermissionActivity
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 
+private val EmptyVoiceBoolFlow = MutableStateFlow(false)
+private val EmptyVoiceStringFlow = MutableStateFlow("")
+
 @Composable
 fun SuggestionsBarSection(viewModel: KeyboardViewModel, theme: KeyboardTheme) {
     val currentView by viewModel.currentView.collectAsState()
-    val suggestions by viewModel.suggestions.collectAsState()
-    val clipboardHistory by viewModel.clipboardHistory.collectAsState()
     val context = LocalContext.current
     val service = context as? KeyboardService
-    val currentLocale by viewModel.currentLocale.collectAsState()
-    val barQuickActions by viewModel.barQuickActions.collectAsState()
-    val isFloatingMode by viewModel.isFloatingMode.collectAsState()
-    val isSplitMode by viewModel.isSplitMode.collectAsState()
-    val layoutType by viewModel.layoutType.collectAsState()
-    val isQwerty = layoutType == "qwerty"
-
     val isCredentialsSearchActive by viewModel.isCredentialsSearchActive.collectAsState()
     val editingClipboardItem by viewModel.editingClipboardItem.collectAsState()
-    val clipboardEditText by viewModel.clipboardEditText.collectAsState()
     val isClipboardEditActive = editingClipboardItem != null
 
     val barMode = when {
@@ -165,13 +157,7 @@ fun SuggestionsBarSection(viewModel: KeyboardViewModel, theme: KeyboardTheme) {
                         modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val isListeningFlow = remember(service) { service?.voiceRecognitionHelper?.isListening ?: MutableStateFlow(false) }
-                        val partialVoiceResultFlow = remember(service) { service?.voiceRecognitionHelper?.partialResult ?: MutableStateFlow("") }
-
-                        val isListening by isListeningFlow.collectAsState()
-                        val partialVoiceResult by partialVoiceResultFlow.collectAsState()
-
-                        // Botón Izquierdo: Funciones
+                        // Botón Izquierdo: Funciones (aislado de recomposiciones por tecla)
                         LiquidGlassSurfaceBox(
                             onClick = {
                                 FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
@@ -186,351 +172,46 @@ fun SuggestionsBarSection(viewModel: KeyboardViewModel, theme: KeyboardTheme) {
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Extension,
-                                contentDescription = context.getKeyboardString(R.string.panel_title_functions, currentLocale),
+                                contentDescription = keyboardStringResource(R.string.panel_title_functions),
                                 tint = sideIconTint,
                                 modifier = Modifier.size(21.dp)
                             )
                         }
 
-                        // Sección Central: Transición direccional sincronizada (sin solapamiento ni parpadeo)
-                        val centerMode = when {
-                            isListening -> SuggestionsCenterMode.VOICE
-                            suggestions.firstOrNull()?.startsWith("CLIPBOARD:") == true -> SuggestionsCenterMode.CLIPBOARD_CHIP
-                            suggestions.isNotEmpty() -> SuggestionsCenterMode.CANDIDATES
-                            else -> SuggestionsCenterMode.SHORTCUTS
-                        }
-
-                        Box(
+                        // Sección Central: colecta suggestions/clipboard/shortcuts/voz de forma aislada
+                        SuggestionsBarCenterContent(
+                            viewModel = viewModel,
+                            theme = theme,
+                            service = service,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
                                 .padding(horizontal = 4.dp)
-                                .clipToBounds(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            AnimatedContent(
-                                targetState = centerMode,
-                                transitionSpec = {
-                                    val fluidEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
-                                    val slideDurationMs = 180
-                                    val slideSpec = tween<androidx.compose.ui.unit.IntOffset>(
-                                        durationMillis = slideDurationMs,
-                                        easing = fluidEasing
-                                    )
-                                    val fadeInSpec = tween<Float>(
-                                        durationMillis = 160,
-                                        easing = fluidEasing
-                                    )
-                                    val fadeOutSpec = tween<Float>(
-                                        durationMillis = 130,
-                                        easing = fluidEasing
-                                    )
-
-                                    when {
-                                        initialState == SuggestionsCenterMode.VOICE || targetState == SuggestionsCenterMode.VOICE -> {
-                                            (fadeIn(fadeInSpec) + slideInVertically(
-                                                initialOffsetY = { it / 2 },
-                                                animationSpec = slideSpec
-                                            )).togetherWith(
-                                                fadeOut(fadeOutSpec) + slideOutVertically(
-                                                    targetOffsetY = { -it / 2 },
-                                                    animationSpec = slideSpec
-                                                )
-                                            ).using(null)
-                                        }
-                                        targetState == SuggestionsCenterMode.CANDIDATES ||
-                                            (initialState == SuggestionsCenterMode.SHORTCUTS && targetState == SuggestionsCenterMode.CLIPBOARD_CHIP) -> {
-                                            // Al empezar a escribir o aparecer un chip: desliza suavemente hacia arriba sin solapar cápsulas
-                                            (slideInVertically(
-                                                initialOffsetY = { it },
-                                                animationSpec = slideSpec
-                                            ) + fadeIn(fadeInSpec)).togetherWith(
-                                                slideOutVertically(
-                                                    targetOffsetY = { -it },
-                                                    animationSpec = slideSpec
-                                                ) + fadeOut(fadeOutSpec)
-                                            ).using(null)
-                                        }
-                                        else -> {
-                                            // Al volver a los accesos rápidos: desliza suavemente hacia abajo en sentido inverso
-                                            (slideInVertically(
-                                                initialOffsetY = { -it },
-                                                animationSpec = slideSpec
-                                            ) + fadeIn(fadeInSpec)).togetherWith(
-                                                slideOutVertically(
-                                                    targetOffsetY = { it },
-                                                    animationSpec = slideSpec
-                                                ) + fadeOut(fadeOutSpec)
-                                            ).using(null)
-                                        }
-                                    }
-                                },
-                                label = "suggestions_center_mode"
-                            ) { activeCenterMode ->
-                                Box(
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    when (activeCenterMode) {
-                                        SuggestionsCenterMode.VOICE -> {
-                                            val displayVoiceText = partialVoiceResult.ifEmpty {
-                                                context.getKeyboardString(R.string.voice_listening, currentLocale)
-                                            }
-                                            Box(
-                                                modifier = Modifier.fillMaxWidth().height(34.dp),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Crossfade(
-                                                    targetState = displayVoiceText,
-                                                    animationSpec = tween(120),
-                                                    label = "voice_partial_crossfade"
-                                                ) { voiceText ->
-                                                    Box(
-                                                        modifier = Modifier.fillMaxSize(),
-                                                        contentAlignment = Alignment.Center
-                                                    ) {
-                                                        Text(
-                                                            text = voiceText,
-                                                            color = Color(theme.keyboardIconTint),
-                                                            fontSize = 14.sp,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        SuggestionsCenterMode.CLIPBOARD_CHIP -> {
-                                            val clipPayload = suggestions.firstOrNull()?.removePrefix("CLIPBOARD:").orEmpty()
-                                            val clipTimestamp = clipPayload.substringBefore("#").toLongOrNull()
-                                            val clipDisplayText = if (clipTimestamp != null) clipPayload.substringAfter("#") else clipPayload
-
-                                            val targetClipItem = if (clipTimestamp != null) {
-                                                clipboardHistory.find { it.timestamp == clipTimestamp } ?: clipboardHistory.firstOrNull()
-                                            } else {
-                                                clipboardHistory.firstOrNull()
-                                            }
-
-                                            val itemToUse = targetClipItem ?: ClipboardItem(text = clipDisplayText)
-                                            val displayContent = clipDisplayText.replace('\n', ' ').replace('\r', ' ')
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                ClipboardSuggestionChip(
-                                                    clipText = displayContent,
-                                                    theme = theme,
-                                                    modifier = Modifier.weight(2f),
-                                                    isImage = itemToUse.isImage,
-                                                    imageUri = itemToUse.imageUri
-                                                ) {
-                                                    FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                                    viewModel.onClipboardItemClick(itemToUse)
-                                                }
-
-                                                DismissClipboardCapsule(
-                                                    theme = theme,
-                                                    contentDescription = context.getKeyboardString(R.string.dismiss_clipboard_suggestion, currentLocale),
-                                                    modifier = Modifier.weight(1f)
-                                                ) {
-                                                    FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                                    viewModel.dismissClipboardSuggestion(itemToUse)
-                                                }
-                                            }
-                                        }
-                                        SuggestionsCenterMode.CANDIDATES -> {
-                                            val centerCandidate = suggestions.getOrNull(0)
-                                            val leftCandidate = suggestions.getOrNull(1)
-                                            val rightCandidate = suggestions.getOrNull(2)
-
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                GboardCapsule(
-                                                    text = leftCandidate,
-                                                    isCenterPrimary = false,
-                                                    theme = theme,
-                                                    modifier = Modifier.weight(1f),
-                                                    onLongClick = {
-                                                        if (leftCandidate != null && service?.isLearnedWord(leftCandidate) == true) {
-                                                            FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                                            viewModel.setLearnedWordToDelete(leftCandidate)
-                                                        }
-                                                    }
-                                                ) {
-                                                    if (leftCandidate != null) {
-                                                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                                        viewModel.onSuggestionClick(leftCandidate, isLiteralFallback = true)
-                                                    }
-                                                }
-
-                                                GboardCapsule(
-                                                    text = centerCandidate,
-                                                    isCenterPrimary = true,
-                                                    theme = theme,
-                                                    modifier = Modifier.weight(1f),
-                                                    onLongClick = {
-                                                        if (centerCandidate != null && service?.isLearnedWord(centerCandidate) == true) {
-                                                            FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                                            viewModel.setLearnedWordToDelete(centerCandidate)
-                                                        }
-                                                    }
-                                                ) {
-                                                    if (centerCandidate != null) {
-                                                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                                        viewModel.onSuggestionClick(centerCandidate, isLiteralFallback = false)
-                                                    }
-                                                }
-
-                                                GboardCapsule(
-                                                    text = rightCandidate,
-                                                    isCenterPrimary = false,
-                                                    theme = theme,
-                                                    modifier = Modifier.weight(1f),
-                                                    onLongClick = {
-                                                        if (rightCandidate != null && service?.isLearnedWord(rightCandidate) == true) {
-                                                            FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                                            viewModel.setLearnedWordToDelete(rightCandidate)
-                                                        }
-                                                    }
-                                                ) {
-                                                    if (rightCandidate != null) {
-                                                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                                        viewModel.onSuggestionClick(rightCandidate, isLiteralFallback = false)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        SuggestionsCenterMode.SHORTCUTS -> {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                barQuickActions.forEach { actionId ->
-                                                    key(actionId.key) {
-                                                        val visuals = actionId.resolveVisuals(
-                                                            currentLocale = currentLocale,
-                                                            isQwerty = isQwerty,
-                                                            isFloatingMode = isFloatingMode,
-                                                            isSplitMode = isSplitMode
-                                                        )
-                                                        ShortcutIconCapsule(
-                                                            icon = visuals.icon,
-                                                            contentDescription = visuals.label,
-                                                            theme = theme,
-                                                            modifier = Modifier.weight(1f)
-                                                        ) {
-                                                            FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                                            actionId.execute(context, viewModel)
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Botón Derecho: Dictado por voz
-                        val voicePulseScaleState: State<Float>? = if (isListening) {
-                            val pulseTransition = rememberInfiniteTransition(label = "voice_mic_pulse")
-                            pulseTransition.animateFloat(
-                                initialValue = 1.0f,
-                                targetValue = 1.16f,
-                                animationSpec = infiniteRepeatable(
-                                    animation = tween(durationMillis = 650, easing = FastOutSlowInEasing),
-                                    repeatMode = RepeatMode.Reverse
-                                ),
-                                label = "voice_mic_pulse_scale"
-                            )
-                        } else {
-                            null
-                        }
-                        val voiceIconTint by animateColorAsState(
-                            targetValue = if (isListening) Color(0xFFFF3B30) else sideIconTint,
-                            animationSpec = tween(180),
-                            label = "voice_icon_tint"
+                                .clipToBounds()
                         )
-                        LiquidGlassSurfaceBox(
-                            onClick = {
-                                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                if (isListening) {
-                                    service?.voiceRecognitionHelper?.stopListening()
-                                } else {
-                                    val permission = Manifest.permission.RECORD_AUDIO
-                                    val granted = ContextCompat.checkSelfPermission(
-                                        context, permission
-                                    ) == PackageManager.PERMISSION_GRANTED
 
-                                    if (granted) {
-                                        service?.voiceRecognitionHelper?.startListening(
-                                            object : VoiceRecognitionHelper.VoiceResultListener {
-                                                override fun onVoiceResult(text: String) {
-                                                    viewModel.onCharTyped("$text ")
-                                                }
-                                                override fun onVoiceError(error: Int) {}
-                                            }
-                                        )
-                                    } else {
-                                        val intent = Intent(context, PermissionActivity::class.java).apply {
-                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                            putExtra("request_permission", permission)
-                                        }
-                                        context.startActivity(intent)
-                                    }
-                                }
-                            },
-                            modifier = Modifier
-                                .size(38.dp)
-                                .graphicsLayer {
-                                    val s = voicePulseScaleState?.value ?: 1.0f
-                                    scaleX = s
-                                    scaleY = s
-                                },
-                            config = glassConfig,
-                            shape = CircleShape,
-                            highlightAlpha = 0.3f,
-                            pressScaleDp = 3.5.dp,
-                            fallbackColor = keyboardGlassButtonFallbackColor(theme, glassConfig),
-                        ) {
-                            AnimatedContent(
-                                targetState = isListening,
-                                transitionSpec = {
-                                    (scaleIn(initialScale = 0.78f, animationSpec = tween(140)) + fadeIn(tween(140)))
-                                        .togetherWith(scaleOut(targetScale = 0.78f, animationSpec = tween(100)) + fadeOut(tween(100)))
-                                },
-                                label = "voice_mic_icon"
-                            ) { listening ->
-                                Icon(
-                                    imageVector = if (listening) Icons.Default.Done else Icons.Default.Mic,
-                                    contentDescription = context.getKeyboardString(R.string.voice_dictation, currentLocale),
-                                    tint = voiceIconTint,
-                                    modifier = Modifier.size(21.dp)
-                                )
-                            }
-                        }
+                        // Botón Derecho: Dictado por voz (colecta solo isListening)
+                        SuggestionsBarVoiceButton(
+                            viewModel = viewModel,
+                            theme = theme,
+                            service = service,
+                            glassConfig = glassConfig,
+                            sideIconTint = sideIconTint
+                        )
                     }
                 }
                 SuggestionsBarMode.CLIPBOARD_EDIT -> {
-                    ClipboardEditBar(
+                    SuggestionsBarClipboardEditSlot(
                         viewModel = viewModel,
-                        theme = theme,
-                        canSave = clipboardEditText.isNotBlank(),
-                        canClear = clipboardEditText.isNotEmpty(),
-                        modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 4.dp)
+                        theme = theme
                     )
                 }
                 SuggestionsBarMode.PANEL_HEADER -> {
                     val title = when (view) {
-                        "clipboard" -> context.getKeyboardString(R.string.panel_title_clipboard, currentLocale)
-                        "functions" -> context.getKeyboardString(R.string.panel_title_functions, currentLocale)
-                        "credentials" -> context.getKeyboardString(R.string.panel_title_credentials, currentLocale)
-                        "languages" -> context.getKeyboardString(R.string.panel_title_languages, currentLocale)
+                        "clipboard" -> keyboardStringResource(R.string.panel_title_clipboard)
+                        "functions" -> keyboardStringResource(R.string.panel_title_functions)
+                        "credentials" -> keyboardStringResource(R.string.panel_title_credentials)
+                        "languages" -> keyboardStringResource(R.string.panel_title_languages)
                         else -> view
                     }
                     PanelHeader(
@@ -544,6 +225,375 @@ fun SuggestionsBarSection(viewModel: KeyboardViewModel, theme: KeyboardTheme) {
                     Box(modifier = Modifier.fillMaxSize())
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SuggestionsBarClipboardEditSlot(
+    viewModel: KeyboardViewModel,
+    theme: KeyboardTheme
+) {
+    val clipboardEditText by viewModel.clipboardEditText.collectAsState()
+    ClipboardEditBar(
+        viewModel = viewModel,
+        theme = theme,
+        canSave = clipboardEditText.isNotBlank(),
+        canClear = clipboardEditText.isNotEmpty(),
+        modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 4.dp)
+    )
+}
+
+@Composable
+private fun SuggestionsBarCenterContent(
+    viewModel: KeyboardViewModel,
+    theme: KeyboardTheme,
+    service: KeyboardService?,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val suggestions by viewModel.suggestions.collectAsState()
+    val clipboardHistory by viewModel.clipboardHistory.collectAsState()
+    val currentLocale by viewModel.currentLocale.collectAsState()
+    val barQuickActions by viewModel.barQuickActions.collectAsState()
+    val isFloatingMode by viewModel.isFloatingMode.collectAsState()
+    val isSplitMode by viewModel.isSplitMode.collectAsState()
+    val layoutType by viewModel.layoutType.collectAsState()
+    val isQwerty = layoutType == "qwerty"
+
+    val isListeningFlow = remember(service) { service?.voiceRecognitionHelper?.isListening ?: EmptyVoiceBoolFlow }
+    val partialVoiceResultFlow = remember(service) { service?.voiceRecognitionHelper?.partialResult ?: EmptyVoiceStringFlow }
+    val isListening by isListeningFlow.collectAsState()
+    val partialVoiceResult by partialVoiceResultFlow.collectAsState()
+
+    val centerMode = when {
+        isListening -> SuggestionsCenterMode.VOICE
+        suggestions.firstOrNull()?.startsWith("CLIPBOARD:") == true -> SuggestionsCenterMode.CLIPBOARD_CHIP
+        suggestions.isNotEmpty() -> SuggestionsCenterMode.CANDIDATES
+        else -> SuggestionsCenterMode.SHORTCUTS
+    }
+
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center
+    ) {
+        AnimatedContent(
+            targetState = centerMode,
+            transitionSpec = {
+                val fluidEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+                val slideDurationMs = 180
+                val slideSpec = tween<androidx.compose.ui.unit.IntOffset>(
+                    durationMillis = slideDurationMs,
+                    easing = fluidEasing
+                )
+                val fadeInSpec = tween<Float>(
+                    durationMillis = 160,
+                    easing = fluidEasing
+                )
+                val fadeOutSpec = tween<Float>(
+                    durationMillis = 130,
+                    easing = fluidEasing
+                )
+
+                when {
+                    initialState == SuggestionsCenterMode.VOICE || targetState == SuggestionsCenterMode.VOICE -> {
+                        (fadeIn(fadeInSpec) + slideInVertically(
+                            initialOffsetY = { it / 2 },
+                            animationSpec = slideSpec
+                        )).togetherWith(
+                            fadeOut(fadeOutSpec) + slideOutVertically(
+                                targetOffsetY = { -it / 2 },
+                                animationSpec = slideSpec
+                            )
+                        ).using(null)
+                    }
+                    targetState == SuggestionsCenterMode.CANDIDATES ||
+                        (initialState == SuggestionsCenterMode.SHORTCUTS && targetState == SuggestionsCenterMode.CLIPBOARD_CHIP) -> {
+                        // Al empezar a escribir o aparecer un chip: desliza suavemente hacia arriba sin solapar cápsulas
+                        (slideInVertically(
+                            initialOffsetY = { it },
+                            animationSpec = slideSpec
+                        ) + fadeIn(fadeInSpec)).togetherWith(
+                            slideOutVertically(
+                                targetOffsetY = { -it },
+                                animationSpec = slideSpec
+                            ) + fadeOut(fadeOutSpec)
+                        ).using(null)
+                    }
+                    else -> {
+                        // Al volver a los accesos rápidos: desliza suavemente hacia abajo en sentido inverso
+                        (slideInVertically(
+                            initialOffsetY = { -it },
+                            animationSpec = slideSpec
+                        ) + fadeIn(fadeInSpec)).togetherWith(
+                            slideOutVertically(
+                                targetOffsetY = { it },
+                                animationSpec = slideSpec
+                            ) + fadeOut(fadeOutSpec)
+                        ).using(null)
+                    }
+                }
+            },
+            label = "suggestions_center_mode"
+        ) { activeCenterMode ->
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                when (activeCenterMode) {
+                    SuggestionsCenterMode.VOICE -> {
+                        val displayVoiceText = partialVoiceResult.ifEmpty {
+                            keyboardStringResource(R.string.voice_listening)
+                        }
+                        Box(
+                            modifier = Modifier.fillMaxWidth().height(34.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Crossfade(
+                                targetState = displayVoiceText,
+                                animationSpec = tween(120),
+                                label = "voice_partial_crossfade"
+                            ) { voiceText ->
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = voiceText,
+                                        color = Color(theme.keyboardIconTint),
+                                        fontSize = 14.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    SuggestionsCenterMode.CLIPBOARD_CHIP -> {
+                        val clipPayload = suggestions.firstOrNull()?.removePrefix("CLIPBOARD:").orEmpty()
+                        val clipTimestamp = clipPayload.substringBefore("#").toLongOrNull()
+                        val clipDisplayText = if (clipTimestamp != null) clipPayload.substringAfter("#") else clipPayload
+
+                        val targetClipItem = if (clipTimestamp != null) {
+                            clipboardHistory.find { it.timestamp == clipTimestamp } ?: clipboardHistory.firstOrNull()
+                        } else {
+                            clipboardHistory.firstOrNull()
+                        }
+
+                        val itemToUse = targetClipItem ?: ClipboardItem(text = clipDisplayText)
+                        val displayContent = clipDisplayText.replace('\n', ' ').replace('\r', ' ')
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ClipboardSuggestionChip(
+                                clipText = displayContent,
+                                theme = theme,
+                                modifier = Modifier.weight(2f),
+                                isImage = itemToUse.isImage,
+                                imageUri = itemToUse.imageUri
+                            ) {
+                                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                viewModel.onClipboardItemClick(itemToUse)
+                            }
+
+                            DismissClipboardCapsule(
+                                theme = theme,
+                                contentDescription = keyboardStringResource(R.string.dismiss_clipboard_suggestion),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                viewModel.dismissClipboardSuggestion(itemToUse)
+                            }
+                        }
+                    }
+                    SuggestionsCenterMode.CANDIDATES -> {
+                        val centerCandidate = suggestions.getOrNull(0)
+                        val leftCandidate = suggestions.getOrNull(1)
+                        val rightCandidate = suggestions.getOrNull(2)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            GboardCapsule(
+                                text = leftCandidate,
+                                isCenterPrimary = false,
+                                theme = theme,
+                                modifier = Modifier.weight(1f),
+                                onLongClick = {
+                                    if (leftCandidate != null && service?.isLearnedWord(leftCandidate) == true) {
+                                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                        viewModel.setLearnedWordToDelete(leftCandidate)
+                                    }
+                                }
+                            ) {
+                                if (leftCandidate != null) {
+                                    FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                    viewModel.onSuggestionClick(leftCandidate, isLiteralFallback = true)
+                                }
+                            }
+
+                            GboardCapsule(
+                                text = centerCandidate,
+                                isCenterPrimary = true,
+                                theme = theme,
+                                modifier = Modifier.weight(1f),
+                                onLongClick = {
+                                    if (centerCandidate != null && service?.isLearnedWord(centerCandidate) == true) {
+                                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                        viewModel.setLearnedWordToDelete(centerCandidate)
+                                    }
+                                }
+                            ) {
+                                if (centerCandidate != null) {
+                                    FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                    viewModel.onSuggestionClick(centerCandidate, isLiteralFallback = false)
+                                }
+                            }
+
+                            GboardCapsule(
+                                text = rightCandidate,
+                                isCenterPrimary = false,
+                                theme = theme,
+                                modifier = Modifier.weight(1f),
+                                onLongClick = {
+                                    if (rightCandidate != null && service?.isLearnedWord(rightCandidate) == true) {
+                                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                        viewModel.setLearnedWordToDelete(rightCandidate)
+                                    }
+                                }
+                            ) {
+                                if (rightCandidate != null) {
+                                    FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                    viewModel.onSuggestionClick(rightCandidate, isLiteralFallback = false)
+                                }
+                            }
+                        }
+                    }
+                    SuggestionsCenterMode.SHORTCUTS -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            barQuickActions.forEach { actionId ->
+                                key(actionId.key) {
+                                    val visuals = actionId.resolveVisuals(
+                                        currentLocale = currentLocale,
+                                        isQwerty = isQwerty,
+                                        isFloatingMode = isFloatingMode,
+                                        isSplitMode = isSplitMode
+                                    )
+                                    ShortcutIconCapsule(
+                                        icon = visuals.icon,
+                                        contentDescription = visuals.label,
+                                        theme = theme,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                        actionId.execute(context, viewModel)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SuggestionsBarVoiceButton(
+    viewModel: KeyboardViewModel,
+    theme: KeyboardTheme,
+    service: KeyboardService?,
+    glassConfig: com.example.mantiskeyboard.ui.component.GlassEffectConfig,
+    sideIconTint: Color
+) {
+    val context = LocalContext.current
+    val isListeningFlow = remember(service) { service?.voiceRecognitionHelper?.isListening ?: EmptyVoiceBoolFlow }
+    val isListening by isListeningFlow.collectAsState()
+
+    val voicePulseScaleState: State<Float>? = if (isListening) {
+        val pulseTransition = rememberInfiniteTransition(label = "voice_mic_pulse")
+        pulseTransition.animateFloat(
+            initialValue = 1.0f,
+            targetValue = 1.16f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "voice_mic_pulse_scale"
+        )
+    } else {
+        null
+    }
+    val voiceIconTint by animateColorAsState(
+        targetValue = if (isListening) Color(0xFFFF3B30) else sideIconTint,
+        animationSpec = tween(180),
+        label = "voice_icon_tint"
+    )
+    LiquidGlassSurfaceBox(
+        onClick = {
+            FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+            if (isListening) {
+                service?.voiceRecognitionHelper?.stopListening()
+            } else {
+                val permission = Manifest.permission.RECORD_AUDIO
+                val granted = ContextCompat.checkSelfPermission(
+                    context, permission
+                ) == PackageManager.PERMISSION_GRANTED
+
+                if (granted) {
+                    service?.voiceRecognitionHelper?.startListening(
+                        listener = object : VoiceRecognitionHelper.VoiceResultListener {
+                            override fun onVoiceResult(text: String) {
+                                viewModel.onCharTyped("$text ")
+                            }
+                            override fun onVoiceError(error: Int) {}
+                        },
+                        languageTag = viewModel.currentLocale.value
+                    )
+                } else {
+                    val intent = Intent(context, PermissionActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        putExtra("request_permission", permission)
+                    }
+                    context.startActivity(intent)
+                }
+            }
+        },
+        modifier = Modifier
+            .size(38.dp)
+            .graphicsLayer {
+                val s = voicePulseScaleState?.value ?: 1.0f
+                scaleX = s
+                scaleY = s
+            },
+        config = glassConfig,
+        shape = CircleShape,
+        highlightAlpha = 0.3f,
+        pressScaleDp = 3.5.dp,
+        fallbackColor = keyboardGlassButtonFallbackColor(theme, glassConfig),
+    ) {
+        AnimatedContent(
+            targetState = isListening,
+            transitionSpec = {
+                (scaleIn(initialScale = 0.78f, animationSpec = tween(140)) + fadeIn(tween(140)))
+                    .togetherWith(scaleOut(targetScale = 0.78f, animationSpec = tween(100)) + fadeOut(tween(100)))
+            },
+            label = "voice_mic_icon"
+        ) { listening ->
+            Icon(
+                imageVector = if (listening) Icons.Default.Done else Icons.Default.Mic,
+                contentDescription = keyboardStringResource(R.string.voice_dictation),
+                tint = voiceIconTint,
+                modifier = Modifier.size(21.dp)
+            )
         }
     }
 }
@@ -580,12 +630,7 @@ fun GboardCapsule(
         lastText = text
     }
 
-    val interactionSource = remember { MutableInteractionSource() }
-    val shape = rememberMorphingShape(
-        interactionSource = interactionSource,
-        restCorner = 18.dp,
-        pressedCorner = 10.dp
-    )
+    val shape = remember { RoundedCornerShape(18.dp) }
 
     val isM3PrimaryAction = theme.id == "m3_dynamic" && isCenterPrimary
     val baseColor = if (isM3PrimaryAction) {
@@ -626,7 +671,6 @@ fun GboardCapsule(
                 modifier = Modifier
                     .fillMaxSize()
                     .bounceClick(
-                        interactionSource = interactionSource,
                         onClick = onClick,
                         onLongClick = onLongClick
                     ),
@@ -669,12 +713,7 @@ fun ShortcutIconCapsule(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val shape = rememberMorphingShape(
-        interactionSource = interactionSource,
-        restCorner = 18.dp,
-        pressedCorner = 10.dp
-    )
+    val shape = remember { RoundedCornerShape(18.dp) }
 
     val baseColor = Color(theme.keyBackgroundColor)
     val bgColor = if (baseColor.alpha == 0f || baseColor == Color.Transparent) {
@@ -689,7 +728,6 @@ fun ShortcutIconCapsule(
         modifier = modifier
             .height(34.dp)
             .bounceClick(
-                interactionSource = interactionSource,
                 onClick = onClick
             ),
         color = bgColor,
@@ -729,12 +767,7 @@ fun ClipboardSuggestionChip(
         context.getKeyboardString(R.string.panel_title_clipboard, locale)
     }
 
-    val interactionSource = remember { MutableInteractionSource() }
-    val shape = rememberMorphingShape(
-        interactionSource = interactionSource,
-        restCorner = 18.dp,
-        pressedCorner = 10.dp
-    )
+    val shape = remember { RoundedCornerShape(18.dp) }
     val borderStroke = rememberKeyBorderStroke(theme)
     val isM3Dynamic = theme.id == "m3_dynamic"
     val baseColor = if (isM3Dynamic) Color(theme.keyBackgroundSpecialColor) else Color(theme.keyBackgroundColor)
@@ -770,7 +803,6 @@ fun ClipboardSuggestionChip(
         modifier = modifier
             .height(34.dp)
             .bounceClick(
-                interactionSource = interactionSource,
                 onClick = onClick
             ),
         color = bgColor,
@@ -845,12 +877,7 @@ fun DismissClipboardCapsule(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val shape = rememberMorphingShape(
-        interactionSource = interactionSource,
-        restCorner = 18.dp,
-        pressedCorner = 10.dp
-    )
+    val shape = remember { RoundedCornerShape(18.dp) }
 
     val baseColor = Color(theme.keyBackgroundColor)
     val bgColor = if (baseColor.alpha == 0f || baseColor == Color.Transparent) {
@@ -865,7 +892,6 @@ fun DismissClipboardCapsule(
         modifier = modifier
             .height(34.dp)
             .bounceClick(
-                interactionSource = interactionSource,
                 onClick = onClick
             ),
         color = bgColor,

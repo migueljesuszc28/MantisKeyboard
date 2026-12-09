@@ -108,11 +108,15 @@ internal const val MIN_GLASS_RESOLUTION_SCALE = 0.30f
 /** Blur radius (dp) at or above which the minimum resolution scale is safe to use. */
 internal const val FULL_QUALITY_BLUR_DP = 8f
 
+/** Blur radius (dp) below which native RenderEffect blur is cheaper than allocating a scaled GraphicsLayer. */
+internal const val SCALED_LAYER_MIN_BLUR_DP = 2.5f
+
 /**
  * Resolution fraction at which a glass surface records and processes its backdrop.
  */
 fun glassResolutionScale(blurRadiusDp: Float): Float {
-    val t = (blurRadiusDp / FULL_QUALITY_BLUR_DP).coerceIn(0f, 1f)
+    if (blurRadiusDp <= SCALED_LAYER_MIN_BLUR_DP) return 1f
+    val t = ((blurRadiusDp - SCALED_LAYER_MIN_BLUR_DP) / (FULL_QUALITY_BLUR_DP - SCALED_LAYER_MIN_BLUR_DP)).coerceIn(0f, 1f)
     return 1f - t * (1f - MIN_GLASS_RESOLUTION_SCALE)
 }
 

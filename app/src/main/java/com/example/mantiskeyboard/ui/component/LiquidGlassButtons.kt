@@ -25,7 +25,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -46,6 +45,7 @@ import androidx.compose.ui.util.fastCoerceAtMost
 import androidx.compose.ui.util.lerp
 import com.kyant.backdrop.Backdrop
 import com.example.mantiskeyboard.data.repository.ThemeUtils
+import com.example.mantiskeyboard.ui.keyboard.components.LocalKeyBounceEnabled
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -56,13 +56,11 @@ import kotlin.math.tanh
 fun rememberSavedGlassEffectConfig(): GlassEffectConfig {
     val context = LocalContext.current
     val isInspection = LocalInspectionMode.current
-    val savedGlassConfig by if (isInspection) {
-        remember { mutableStateOf(GlassEffectConfig(blurRadius = 0f, surfaceOpacity = 0.8f)) }
-    } else {
-        val initialConfig = remember(context) { ThemeUtils.getGlassEffectConfigSync(context) }
-        val flow = remember(context) { ThemeUtils.getGlassEffectConfigFlow(context) }
-        flow.collectAsState(initial = initialConfig)
+    if (isInspection) {
+        return remember { GlassEffectConfig(blurRadius = 0f, surfaceOpacity = 0.8f) }
     }
+    val sharedStateFlow = remember(context) { ThemeUtils.observeGlassEffectConfig(context) }
+    val savedGlassConfig by sharedStateFlow.collectAsState()
     return savedGlassConfig
 }
 
@@ -121,6 +119,19 @@ private fun Modifier.appButtonGlassSurface(
     layerBlock = layerBlock,
 )
 
+@Composable
+fun rememberInteractiveLayerBlock(
+    interactiveHighlight: InteractiveHighlight,
+    pressScaleDp: Dp,
+    applyTranslation: Boolean = true,
+): GraphicsLayerScope.() -> Unit = remember(interactiveHighlight, pressScaleDp, applyTranslation) {
+    buildInteractiveLayerBlock(
+        interactiveHighlight = interactiveHighlight,
+        pressScaleDp = pressScaleDp,
+        applyTranslation = applyTranslation,
+    )
+}
+
 fun buildInteractiveLayerBlock(
     interactiveHighlight: InteractiveHighlight,
     pressScaleDp: Dp,
@@ -171,6 +182,7 @@ fun LiquidGlassSurfaceBox(
     fallbackColor: Color = config.surfaceTintColor,
     enabled: Boolean = true,
     dimWhenDisabled: Boolean = true,
+    animatePress: Boolean = LocalKeyBounceEnabled.current,
     onLongClick: (() -> Unit)? = null,
     contentAlignment: Alignment = Alignment.Center,
     content: @Composable BoxScope.() -> Unit,
@@ -189,6 +201,8 @@ fun LiquidGlassSurfaceBox(
         label = "liquidGlassSurfaceDisabledAlpha",
     )
 
+    val interactiveLayerBlock = rememberInteractiveLayerBlock(interactiveHighlight, pressScaleDp)
+
     Box(
         modifier = modifier
             .then(if (disabledAlpha < 0.999f) Modifier.graphicsLayer { alpha = disabledAlpha } else Modifier)
@@ -197,7 +211,7 @@ fun LiquidGlassSurfaceBox(
                 shape = shape,
                 highlightAlpha = highlightAlpha,
                 backdrop = backdrop,
-                layerBlock = if (enabled) buildInteractiveLayerBlock(interactiveHighlight, pressScaleDp) else null,
+                layerBlock = if (enabled && animatePress) interactiveLayerBlock else null,
                 fallbackColor = fallbackColor,
             )
             .then(
@@ -359,6 +373,8 @@ fun LiquidGlassIconButton(
         label = "liquidGlassIconButtonDisabledAlpha",
     )
 
+    val interactiveLayerBlock = rememberInteractiveLayerBlock(interactiveHighlight, 3.5.dp)
+
     Box(
         modifier = modifier
             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
@@ -368,7 +384,7 @@ fun LiquidGlassIconButton(
                 shape = shape,
                 highlightAlpha = highlightAlpha,
                 backdrop = backdrop,
-                layerBlock = if (enabled) buildInteractiveLayerBlock(interactiveHighlight, 3.5.dp) else null,
+                layerBlock = if (enabled) interactiveLayerBlock else null,
             )
             .clickable(
                 interactionSource = interactionSource,
@@ -427,6 +443,8 @@ fun LiquidGlassFloatingActionButton(
         behindColor = behindColor,
     )
 
+    val interactiveLayerBlock = rememberInteractiveLayerBlock(interactiveHighlight, 3.dp)
+
     Box(
         modifier = modifier
             .defaultMinSize(minWidth = 56.dp, minHeight = 56.dp)
@@ -435,7 +453,7 @@ fun LiquidGlassFloatingActionButton(
                 shape = shape,
                 highlightAlpha = highlightAlpha,
                 backdrop = backdrop,
-                layerBlock = buildInteractiveLayerBlock(interactiveHighlight, 3.dp),
+                layerBlock = interactiveLayerBlock,
             )
             .clickable(
                 interactionSource = interactionSource,
@@ -492,6 +510,8 @@ fun LiquidGlassExtendedFloatingActionButton(
         behindColor = behindColor,
     )
 
+    val interactiveLayerBlock = rememberInteractiveLayerBlock(interactiveHighlight, 2.5.dp)
+
     Box(
         modifier = modifier
             .defaultMinSize(minHeight = 56.dp)
@@ -500,7 +520,7 @@ fun LiquidGlassExtendedFloatingActionButton(
                 shape = shape,
                 highlightAlpha = highlightAlpha,
                 backdrop = backdrop,
-                layerBlock = buildInteractiveLayerBlock(interactiveHighlight, 2.5.dp),
+                layerBlock = interactiveLayerBlock,
             )
             .clickable(
                 interactionSource = interactionSource,
@@ -572,6 +592,8 @@ fun LiquidGlassButton(
         label = "liquidGlassButtonDisabledAlpha",
     )
 
+    val interactiveLayerBlock = rememberInteractiveLayerBlock(interactiveHighlight, pressScaleDp)
+
     Box(
         modifier = modifier
             .defaultMinSize(minHeight = 48.dp)
@@ -581,7 +603,7 @@ fun LiquidGlassButton(
                 shape = shape,
                 highlightAlpha = highlightAlpha,
                 backdrop = backdrop,
-                layerBlock = if (enabled) buildInteractiveLayerBlock(interactiveHighlight, pressScaleDp) else null,
+                layerBlock = if (enabled) interactiveLayerBlock else null,
             )
             .clickable(
                 interactionSource = interactionSource,

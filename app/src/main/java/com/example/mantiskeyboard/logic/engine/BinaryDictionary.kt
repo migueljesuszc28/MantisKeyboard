@@ -6,6 +6,7 @@ import android.util.LruCache
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
+import java.util.Locale
 import java.util.Arrays
 import java.util.BitSet
 
@@ -50,6 +51,14 @@ class BinaryDictionary {
         val addressBase: Int,
         val nodeStartAddr: Int = addressBase
     )
+
+    class NodeCursor {
+        var isTerminal: Boolean = false
+        var frequency: Int = 0
+        var childrenAddr: Int? = null
+        var addressBase: Int = 0
+        var nodeStartAddr: Int = 0
+    }
 
     @Volatile
     var activeBuffers: List<LanguageBuffer> = emptyList()
@@ -211,6 +220,87 @@ class BinaryDictionary {
         }
 
         return ParsedNode(fullWord, isTerminal, freq, childrenAddr, addressBase, nodeStartAddr)
+    }
+
+    /**
+     * Parsea el siguiente nodo PT escribiendo sus caracteres en [sb] sin asignar un String.
+     * Los llamadores deben restaurar `sb.setLength(prefixLen)` tras procesar el nodo y sus hijos.
+     */
+    fun parseNextNodeInto(
+        buffer: ByteBuffer,
+        sb: StringBuilder,
+        prefixLen: Int,
+        out: NodeCursor
+    ) {
+        sb.setLength(prefixLen)
+        out.nodeStartAddr = buffer.position()
+        val flags = buffer.get().toInt() and 0xFF
+        val addrType = flags and 0xC0
+        val hasMultipleChars = (flags and 0x20) != 0
+        out.isTerminal = (flags and 0x10) != 0
+        val hasShortcuts = (flags and 0x08) != 0
+        val hasBigrams = (flags and 0x04) != 0
+
+        if (hasMultipleChars) {
+            while (true) {
+                val c = readChar(buffer) ?: break
+                if (Character.isValidCodePoint(c)) {
+                    sb.appendCodePoint(c)
+                }
+            }
+        } else {
+            readChar(buffer)?.let { c ->
+                if (Character.isValidCodePoint(c)) {
+                    sb.appendCodePoint(c)
+                }
+            }
+        }
+
+        out.frequency = if (out.isTerminal && buffer.hasRemaining()) {
+            buffer.get().toInt() and 0xFF
+        } else {
+            -1
+        }
+
+        out.addressBase = buffer.position()
+        out.childrenAddr = when (addrType) {
+            0x00 -> null
+            0x40 -> if (buffer.hasRemaining()) buffer.get().toInt() and 0xFF else null
+            0x80 -> if (buffer.remaining() >= 2) buffer.short.toInt() and 0xFFFF else null
+            else -> {
+                if (buffer.remaining() >= 3) {
+                    val b1 = buffer.get().toInt() and 0xFF
+                    val b2 = buffer.get().toInt() and 0xFF
+                    val b3 = buffer.get().toInt() and 0xFF
+                    (b1 shl 16) or (b2 shl 8) or b3
+                } else null
+            }
+        }
+
+        if (out.isTerminal && hasShortcuts && buffer.remaining() >= 2) {
+            val size = buffer.short.toInt() and 0xFFFF
+            val targetPos = buffer.position() + size - 2
+            if (targetPos in 0..buffer.limit()) {
+                buffer.position(targetPos)
+            }
+        }
+
+        if (out.isTerminal && hasBigrams) {
+            while (buffer.hasRemaining()) {
+                val bFlags = buffer.get().toInt() and 0xFF
+                when (bFlags and 0x30) {
+                    0x10 -> if (buffer.hasRemaining()) buffer.get()
+                    0x20 -> if (buffer.remaining() >= 2) buffer.short
+                    0x30 -> {
+                        if (buffer.remaining() >= 3) {
+                            buffer.get()
+                            buffer.short
+                        }
+                    }
+                }
+                if ((bFlags and 0x80) == 0) break
+            }
+        }
     }
 
     fun warmBigramIndices() {
@@ -481,7 +571,7 @@ class BinaryDictionary {
         limit: Int = 5,
         stripAccentsFn: (String) -> String
     ): List<Pair<String, Double>> {
-        val cleanPrev = previousWord.trim().lowercase()
+        val cleanPrev = previousWord.trim().lowercase(Locale.ROOT)
         if (cleanPrev.isEmpty()) return emptyList()
         val targetNorm = stripAccentsFn(cleanPrev)
 
@@ -511,7 +601,7 @@ class BinaryDictionary {
         }
 
         return results
-            .groupBy { it.first.lowercase() }
+            .groupBy { it.first.lowercase(Locale.ROOT) }
             .mapValues { entry -> entry.value.maxOf { it.second } }
             .entries
             .map { Pair(it.key, it.value) }
@@ -584,7 +674,7 @@ class BinaryDictionary {
                 if (targetPos in 0..buffer.limit()) buffer.position(targetPos)
             }
 
-            val wordLower = word.lowercase()
+            val wordLower = word.lowercase(Locale.ROOT)
             val wordNorm = stripAccentsFn(wordLower)
             val isMatch = isTerminal && (wordLower == targetWord || wordNorm == targetNorm)
 

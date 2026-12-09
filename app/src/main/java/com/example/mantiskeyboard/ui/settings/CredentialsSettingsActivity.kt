@@ -533,11 +533,16 @@ class CredentialsSettingsActivity : FragmentActivity() {
         val biometricManager = BiometricManager.from(this)
         val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
 
-        if (biometricManager.canAuthenticate(authenticators) == BiometricManager.BIOMETRIC_SUCCESS) {
-            showBiometricPrompt()
-        } else {
-            viewModel.setAuthenticated(true)
-            loadCredentials()
+        when (biometricManager.canAuthenticate(authenticators)) {
+            BiometricManager.BIOMETRIC_SUCCESS -> showBiometricPrompt()
+            BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> {
+                viewModel.setAuthenticated(true)
+                loadCredentials()
+            }
+            else -> {
+                viewModel.setAuthenticated(false)
+                Toast.makeText(this, getString(R.string.biometric_auth_unavailable), Toast.LENGTH_SHORT).show()
+            }
         }
     }
 

@@ -253,7 +253,7 @@ fun MainScreen(
                             onValueChange = { textState = it },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(52.dp),
+                                .defaultMinSize(minHeight = 56.dp),
                             placeholder = {
                                 Text(
                                     stringResource(R.string.test_keyboard_hint),

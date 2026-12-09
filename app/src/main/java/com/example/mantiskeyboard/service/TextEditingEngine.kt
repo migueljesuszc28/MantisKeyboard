@@ -1,8 +1,10 @@
 package com.example.mantiskeyboard.service
 
 import android.content.Context
+import android.os.SystemClock
 import android.text.InputType
 import android.util.Log
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -30,6 +32,41 @@ class TextEditingEngine(
         private val EMAIL_REGEX = Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
         private val charBreakIterator: ThreadLocal<BreakIterator> = ThreadLocal.withInitial {
             BreakIterator.getCharacterInstance()
+        }
+
+        fun createSoftKeyboardKeyEvent(
+            action: Int,
+            keyCode: Int,
+            downTime: Long,
+            eventTime: Long = downTime
+        ): KeyEvent = KeyEvent(
+            downTime,
+            eventTime,
+            action,
+            keyCode,
+            0,
+            0,
+            KeyCharacterMap.VIRTUAL_KEYBOARD,
+            0,
+            KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE
+        )
+
+        fun sendSoftDownUpKeyEvents(ic: InputConnection, keyCode: Int): Boolean {
+            val downTime = SystemClock.uptimeMillis()
+            val downSent = try {
+                ic.sendKeyEvent(createSoftKeyboardKeyEvent(KeyEvent.ACTION_DOWN, keyCode, downTime, downTime))
+            } catch (t: Throwable) {
+                Log.w(TAG, "sendKeyEvent(DOWN, $keyCode) failed", t)
+                false
+            }
+            if (!downSent) return false
+            val upTime = SystemClock.uptimeMillis()
+            return try {
+                ic.sendKeyEvent(createSoftKeyboardKeyEvent(KeyEvent.ACTION_UP, keyCode, downTime, upTime))
+            } catch (t: Throwable) {
+                Log.w(TAG, "sendKeyEvent(UP, $keyCode) failed", t)
+                false
+            }
         }
     }
 
@@ -123,14 +160,6 @@ class TextEditingEngine(
             ic.deleteSurroundingText(beforeLength, afterLength)
         } catch (t: Throwable) {
             Log.w(TAG, "deleteSurroundingText failed", t)
-            false
-        }
-
-    private fun safeSendKeyEvent(ic: InputConnection, event: KeyEvent): Boolean =
-        try {
-            ic.sendKeyEvent(event)
-        } catch (t: Throwable) {
-            Log.w(TAG, "sendKeyEvent failed", t)
             false
         }
 
@@ -504,9 +533,7 @@ class TextEditingEngine(
             if (len > 1) {
                 safeDeleteSurroundingText(ic, len, 0)
             } else {
-                val downSent = safeSendKeyEvent(ic, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
-                val upSent = safeSendKeyEvent(ic, KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL))
-                downSent && upSent
+                sendSoftDownUpKeyEvents(ic, KeyEvent.KEYCODE_DEL)
             }
         }
 

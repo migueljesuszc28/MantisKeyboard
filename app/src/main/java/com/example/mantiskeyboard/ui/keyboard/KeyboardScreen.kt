@@ -53,6 +53,7 @@ import com.example.mantiskeyboard.logic.managers.FeedbackManager
 import com.example.mantiskeyboard.service.KeyboardService
 import com.example.mantiskeyboard.ui.keyboard.panels.ClipboardImageThumbnail
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
@@ -60,10 +61,10 @@ import com.example.mantiskeyboard.ui.component.InteractiveHighlight
 import com.example.mantiskeyboard.ui.component.LiquidGlassSurfaceBox
 import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
 import com.example.mantiskeyboard.ui.component.LocalGlassEffectConfig
-import com.example.mantiskeyboard.ui.component.buildInteractiveLayerBlock
 import com.example.mantiskeyboard.ui.component.liquidGlass
 import com.example.mantiskeyboard.ui.component.liquidGlassSurface
 import com.example.mantiskeyboard.ui.component.rememberAdaptiveGlassContentColor
+import com.example.mantiskeyboard.ui.component.rememberInteractiveLayerBlock
 import com.example.mantiskeyboard.ui.component.rememberSavedGlassEffectConfig
 import com.example.mantiskeyboard.ui.keyboard.components.FloatingKeyboardContainer
 import com.example.mantiskeyboard.ui.keyboard.components.KeyboardLayoutEngine
@@ -71,6 +72,7 @@ import com.example.mantiskeyboard.ui.keyboard.components.LocalKeyBounceEnabled
 import com.example.mantiskeyboard.ui.keyboard.components.LocalKeyboardLocale
 import com.example.mantiskeyboard.ui.keyboard.components.ResizeOverlay
 import com.example.mantiskeyboard.ui.keyboard.components.keyboardGlassBehindColor
+import com.example.mantiskeyboard.ui.keyboard.components.keyboardStringResource
 import com.example.mantiskeyboard.ui.keyboard.components.rememberKeyBounceEnabled
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -164,55 +166,41 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
     val hasBackgroundImage = keyboardTheme.backgroundImageUri != null
 
     var backgroundBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var blurredBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
     LaunchedEffect(keyboardTheme.backgroundImageUri, keyboardTheme.backgroundBlur) {
         val bgUri = keyboardTheme.backgroundImageUri
         if (bgUri != null) {
-            val newBitmap = withContext(Dispatchers.IO) {
-                ThemeUtils.loadBitmapFromUri(context, bgUri)
-            }
-            if (newBitmap != null) {
-                val newBlurred = if (keyboardTheme.backgroundBlur > 0) {
-                    withContext(Dispatchers.IO) {
-                        ThemeUtils.blurBitmap(newBitmap, keyboardTheme.backgroundBlur)
-                    }
+            val finalBitmap = withContext(Dispatchers.IO) {
+                val loaded = ThemeUtils.loadBitmapFromUri(context, bgUri) ?: return@withContext null
+                if (keyboardTheme.backgroundBlur > 0f) {
+                    val blurred = ThemeUtils.blurBitmap(loaded, keyboardTheme.backgroundBlur)
+                    if (blurred !== loaded) loaded.recycle()
+                    blurred
                 } else {
-                    null
+                    loaded
                 }
+            }
+            if (finalBitmap != null) {
                 val oldBg = backgroundBitmap
-                val oldBlur = blurredBitmap
-
-                backgroundBitmap = newBitmap
-                blurredBitmap = newBlurred
-
+                backgroundBitmap = finalBitmap
                 withFrameNanos {}
-                if (oldBg != null && oldBg !== newBitmap && oldBg !== newBlurred) {
+                if (oldBg != null && oldBg !== finalBitmap && !oldBg.isRecycled) {
                     oldBg.recycle()
-                }
-                if (oldBlur != null && oldBlur !== oldBg && oldBlur !== newBitmap && oldBlur !== newBlurred) {
-                    oldBlur.recycle()
                 }
             }
         } else {
             val oldBg = backgroundBitmap
-            val oldBlur = blurredBitmap
             backgroundBitmap = null
-            blurredBitmap = null
-            if (oldBg != null || oldBlur != null) {
+            if (oldBg != null) {
                 withFrameNanos {}
-                oldBg?.recycle()
-                if (oldBlur != null && oldBlur !== oldBg) {
-                    oldBlur.recycle()
-                }
+                if (!oldBg.isRecycled) oldBg.recycle()
             }
         }
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            backgroundBitmap?.recycle()
-            blurredBitmap?.recycle()
+            backgroundBitmap?.let { if (!it.isRecycled) it.recycle() }
             viewModel.cancelResizeMode()
         }
     }
@@ -221,14 +209,13 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
     val tappableBottomDp = with(density) {
         WindowInsets.tappableElement.asPaddingValues().calculateBottomPadding().value.toInt()
     }
+    val navBarHeightResDp = remember(context, density) {
+        val resId = context.resources.getIdentifier("navigation_bar_height", "dimen", "android")
+        if (resId > 0) (context.resources.getDimensionPixelSize(resId) / density.density).toInt() else 0
+    }
     val navBarBottomDp = with(density) {
         val insetsNavDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding().value.toInt()
-        if (insetsNavDp > 0) {
-            insetsNavDp
-        } else {
-            val resId = context.resources.getIdentifier("navigation_bar_height", "dimen", "android")
-            if (resId > 0) (context.resources.getDimensionPixelSize(resId) / density.density).toInt() else 0
-        }
+        if (insetsNavDp > 0) insetsNavDp else navBarHeightResDp
     }
     val isButtonNav = remember(tappableBottomDp, navBarBottomDp) {
         if (tappableBottomDp >= 20) {
@@ -241,17 +228,18 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
     }
 
     val defaultBottomOffset = if (isButtonNav) 0 else 30
-    val storedBottomOffsetFlow = remember { dataStore.data.map { it[ThemeUtils.KEYBOARD_BOTTOM_OFFSET] } }
+    val storedBottomOffsetFlow = remember(dataStore) {
+        dataStore.data.map { it[ThemeUtils.KEYBOARD_BOTTOM_OFFSET] }.distinctUntilChanged()
+    }
     val rawStoredBottomOffset by storedBottomOffsetFlow.collectAsState(null)
     val storedBottomOffset = rawStoredBottomOffset?.let { saved ->
         if (isButtonNav && saved == 30) 0 else saved
     } ?: defaultBottomOffset
 
     val isResizeMode by viewModel.isResizeMode.collectAsState()
-    val tempBottomOffset by viewModel.tempBottomOffset.collectAsState()
     val committedBottomOffset by viewModel.committedBottomOffset.collectAsState()
 
-    val effectiveBottomOffset = if (isResizeMode) tempBottomOffset else (committedBottomOffset ?: storedBottomOffset)
+    val effectiveBottomOffset = committedBottomOffset ?: storedBottomOffset
 
     val currentView by viewModel.currentView.collectAsState()
     val isEmojiSearchActive by viewModel.isEmojiSearchActive.collectAsState()
@@ -319,7 +307,7 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                 viewModel = viewModel,
                 theme = keyboardTheme,
                 modifier = Modifier.fillMaxSize(),
-                backgroundImage = blurredBitmap ?: backgroundBitmap,
+                backgroundImage = backgroundBitmap,
                 recordOverlayBackdrop = isResizeModeFloating || clipboardItemWithOptions != null,
                 overlay = {
                     ClipboardOptionsMenuOverlay(
@@ -548,7 +536,7 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                             )
                     ) {
                     // Capa 1: Registro del Backdrop (Imagen de fondo o Gradiente Ambiental para el tema Glass)
-                    val img = blurredBitmap ?: backgroundBitmap
+                    val img = backgroundBitmap
                     val backgroundImageBitmap = remember(img) {
                         if (img != null && !img.isRecycled) img.asImageBitmap() else null
                     }
@@ -674,10 +662,12 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                                 }
                             }
 
-                            val totalBottomSpacerHeight = effectiveBottomOffset + navBarBottomDp
-                            if (totalBottomSpacerHeight > 0) {
-                                Spacer(modifier = Modifier.fillMaxWidth().height(totalBottomSpacerHeight.dp))
-                            }
+                            KeyboardBottomOffsetSpacer(
+                                viewModel = viewModel,
+                                isResizeMode = isResizeMode,
+                                baseBottomOffset = effectiveBottomOffset,
+                                navBarBottomDp = navBarBottomDp
+                            )
                         }
 
                         androidx.compose.animation.AnimatedVisibility(
@@ -909,7 +899,7 @@ private fun ClipboardOptionsMenuOverlay(
                             // Row 1: Pegar
                             ClipboardMenuRow(
                                 icon = Icons.AutoMirrored.Outlined.Assignment,
-                                label = context.getKeyboardString(R.string.menu_paste, currentLocale),
+                                label = keyboardStringResource(R.string.menu_paste),
                                 tint = resolvedMenuTextColor
                             ) {
                                 FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
@@ -922,7 +912,7 @@ private fun ClipboardOptionsMenuOverlay(
                             // Row 2: Fijar / Desfijar
                             ClipboardMenuRow(
                                 icon = if (activeItem.isPinned) Icons.Default.PushPin else Icons.Outlined.PushPin,
-                                label = if (activeItem.isPinned) context.getKeyboardString(R.string.menu_unpin, currentLocale) else context.getKeyboardString(R.string.menu_pin, currentLocale),
+                                label = keyboardStringResource(if (activeItem.isPinned) R.string.menu_unpin else R.string.menu_pin),
                                 tint = resolvedMenuTextColor
                             ) {
                                 FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.TICK)
@@ -939,7 +929,7 @@ private fun ClipboardOptionsMenuOverlay(
                                 // Row 3: Editar
                                 ClipboardMenuRow(
                                     icon = Icons.Outlined.Edit,
-                                    label = context.getKeyboardString(R.string.menu_edit, currentLocale),
+                                    label = keyboardStringResource(R.string.menu_edit),
                                     tint = resolvedMenuTextColor
                                 ) {
                                     FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.TICK)
@@ -952,7 +942,7 @@ private fun ClipboardOptionsMenuOverlay(
                             // Row 4: Borrar
                             ClipboardMenuRow(
                                 icon = Icons.Outlined.Delete,
-                                label = context.getKeyboardString(R.string.menu_delete, currentLocale),
+                                label = keyboardStringResource(R.string.menu_delete),
                                 tint = Color.Red
                             ) {
                                 FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.DELETE)
@@ -1048,10 +1038,12 @@ fun ClipboardMenuRow(
         label = "expressive_menu_row_bg"
     )
 
+    val rowLayerBlock = rememberInteractiveLayerBlock(interactiveHighlight, 1.5.dp)
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .graphicsLayer(buildInteractiveLayerBlock(interactiveHighlight, 1.5.dp))
+            .graphicsLayer(rowLayerBlock)
             .background(rowBgColor)
             .clickable(
                 interactionSource = interactionSource,
@@ -1278,6 +1270,25 @@ private fun DeleteLearnedWordOverlay(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun KeyboardBottomOffsetSpacer(
+    viewModel: KeyboardViewModel,
+    isResizeMode: Boolean,
+    baseBottomOffset: Int,
+    navBarBottomDp: Int
+) {
+    val activeBottomOffset = if (isResizeMode) {
+        val tempOffset by viewModel.tempBottomOffset.collectAsState()
+        tempOffset
+    } else {
+        baseBottomOffset
+    }
+    val totalBottomSpacerHeight = activeBottomOffset + navBarBottomDp
+    if (totalBottomSpacerHeight > 0) {
+        Spacer(modifier = Modifier.fillMaxWidth().height(totalBottomSpacerHeight.dp))
     }
 }
 

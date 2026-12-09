@@ -82,9 +82,8 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val initialConfig = remember(context) { ThemeUtils.getGlassEffectConfigSync(context) }
-    val glassConfigFlow = remember { ThemeUtils.getGlassEffectConfigFlow(context) }
-    val persistedConfig by glassConfigFlow.collectAsState(initial = initialConfig)
+    val sharedGlassFlow = remember(context) { ThemeUtils.observeGlassEffectConfig(context) }
+    val persistedConfig by sharedGlassFlow.collectAsState()
     var draggingConfig by remember { mutableStateOf<GlassEffectConfig?>(null) }
     val currentConfig = draggingConfig ?: persistedConfig
 

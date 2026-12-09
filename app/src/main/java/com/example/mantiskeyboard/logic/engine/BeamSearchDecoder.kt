@@ -3,6 +3,7 @@ package com.example.mantiskeyboard.logic.engine
 import android.graphics.PointF
 import kotlin.math.exp
 import kotlin.math.ln
+import kotlin.math.pow
 
 /**
  * Decodificador Beam Search probabilístico inspirado en la arquitectura de Gboard.
@@ -16,8 +17,6 @@ class BeamSearchDecoder(
     companion object {
         private const val DEFAULT_BEAM_WIDTH = 15
         private const val DEFAULT_KEY_SIGMA = 40.0f // Desviación estándar espacial base en px
-        private const val SPATIAL_WEIGHT = 0.60
-        private const val LM_WEIGHT = 0.40
 
         private fun normalizeKeyChar(c: Char): Char {
             return when (c.lowercaseChar()) {
@@ -35,7 +34,8 @@ class BeamSearchDecoder(
         val word: String,
         val spatialScore: Double,
         val lmScore: Double,
-        val totalScore: Double
+        val totalScore: Double,
+        val confidence: Float = 0.85f
     )
 
     /**
@@ -73,13 +73,47 @@ class BeamSearchDecoder(
         }
         if (minSq < Float.MAX_VALUE) {
             val dist = kotlin.math.sqrt(minSq)
-            return (dist * 0.45f).coerceIn(18.0f, 100.0f)
+            return (dist * 0.72f).coerceIn(22.0f, 120.0f)
         }
         return DEFAULT_KEY_SIGMA
     }
 
+    private fun tapProbability(
+        tp: TouchPoint,
+        rawChar: Char,
+        keyCenters: Map<Char, PointF>,
+        adaptiveSigma: Float
+    ): Double {
+        val normalizedChar = normalizeKeyChar(rawChar)
+        return if (rawChar == 'ñ') {
+            val directCenter = keyCenters['ñ']
+            val nCenter = keyCenters['n']
+            if (directCenter == null && nCenter == null) {
+                0.50
+            } else {
+                val directProb = directCenter?.let {
+                    calculateSpatialProbability(tp.x, tp.y, it.x, it.y, sigma = adaptiveSigma)
+                } ?: 0.0
+                val fallbackProb = nCenter?.let {
+                    calculateSpatialProbability(tp.x, tp.y, it.x, it.y, sigma = adaptiveSigma) *
+                        if (directCenter == null) 0.90 else 0.75
+                } ?: 0.0
+                maxOf(directProb, fallbackProb)
+            }
+        } else {
+            val center = keyCenters[rawChar] ?: keyCenters[normalizedChar]
+            if (center != null) {
+                calculateSpatialProbability(tp.x, tp.y, center.x, center.y, sigma = adaptiveSigma)
+            } else {
+                0.50 // Probabilidad neutra para caracteres sin centro conocido
+            }
+        }
+    }
+
     /**
      * Evalúa una secuencia de toques táctiles contra las teclas esperadas de una palabra candidata.
+     * Para completaciones de prefijo usa alineación directa; para correcciones usa alineación
+     * elástica que tolera transposiciones, omisiones e inserciones sin desfasar las letras restantes.
      */
     fun scoreWordSpatial(
         touchPoints: List<TouchPoint>,
@@ -93,56 +127,92 @@ class BeamSearchDecoder(
         if (alignedChars.isEmpty()) return 1.0
 
         val adaptiveSigma = estimateKeyRadius(keyCenters)
-        var totalSpatialProb = 1.0
-        val minLen = minOf(touchPoints.size, alignedChars.length)
+        val n = touchPoints.size
+        val m = alignedChars.length
 
-        for (i in 0 until minLen) {
-            val tp = touchPoints[i]
-            val rawChar = alignedChars[i].lowercaseChar()
-            val normalizedChar = normalizeKeyChar(rawChar)
-
-            val spatialProb = if (rawChar == 'ñ') {
-                val directCenter = keyCenters['ñ']
-                val nCenter = keyCenters['n']
-                if (directCenter == null && nCenter == null) {
-                    0.50
-                } else {
-                    val directProb = directCenter?.let {
-                        calculateSpatialProbability(tp.x, tp.y, it.x, it.y, sigma = adaptiveSigma)
-                    } ?: 0.0
-                    val fallbackProb = nCenter?.let {
-                        calculateSpatialProbability(tp.x, tp.y, it.x, it.y, sigma = adaptiveSigma) *
-                            if (directCenter == null) 0.90 else 0.75
-                    } ?: 0.0
-                    maxOf(directProb, fallbackProb)
-                }
+        if (isCompletion || n == 1 || m == 1) {
+            var totalSpatialProb = 1.0
+            val minLen = minOf(n, m)
+            for (i in 0 until minLen) {
+                val prob = tapProbability(touchPoints[i], alignedChars[i].lowercaseChar(), keyCenters, adaptiveSigma)
+                totalSpatialProb *= prob.coerceAtLeast(0.01)
+            }
+            val lenDiff = kotlin.math.abs(n - m)
+            val lenPenalty = if (isCompletion && m >= n) {
+                exp(-0.08 * lenDiff)
             } else {
-                val center = keyCenters[rawChar] ?: keyCenters[normalizedChar]
-                if (center != null) {
-                    calculateSpatialProbability(tp.x, tp.y, center.x, center.y, sigma = adaptiveSigma)
-                } else {
-                    0.50 // Probabilidad neutra para caracteres sin centro conocido
+                exp(-1.55 * lenDiff)
+            }
+            return totalSpatialProb * lenPenalty
+        }
+
+        val transposeLogPenalty = if (n == 2 && m == 2) ln(0.18) else ln(0.72)
+        if (n == m) {
+            val dp = DoubleArray(n + 1)
+            dp[0] = 0.0
+            dp[1] = ln(tapProbability(touchPoints[0], alignedChars[0].lowercaseChar(), keyCenters, adaptiveSigma).coerceAtLeast(0.01))
+            for (i in 2..n) {
+                val direct = dp[i - 1] + ln(
+                    tapProbability(touchPoints[i - 1], alignedChars[i - 1].lowercaseChar(), keyCenters, adaptiveSigma).coerceAtLeast(0.01)
+                )
+                val swapped = dp[i - 2] +
+                    ln(tapProbability(touchPoints[i - 2], alignedChars[i - 1].lowercaseChar(), keyCenters, adaptiveSigma).coerceAtLeast(0.01)) +
+                    ln(tapProbability(touchPoints[i - 1], alignedChars[i - 2].lowercaseChar(), keyCenters, adaptiveSigma).coerceAtLeast(0.01)) +
+                    transposeLogPenalty
+                dp[i] = maxOf(direct, swapped)
+            }
+            return exp(dp[n])
+        }
+
+        if (n < m) {
+            val dp = Array(n + 1) { DoubleArray(m + 1) { Double.NEGATIVE_INFINITY } }
+            for (j in 0..(m - n)) dp[0][j] = 0.0
+            for (i in 1..n) {
+                for (j in i..(m - (n - i))) {
+                    var best = if (j > i) dp[i][j - 1] else Double.NEGATIVE_INFINITY
+                    val match = dp[i - 1][j - 1] + ln(
+                        tapProbability(touchPoints[i - 1], alignedChars[j - 1].lowercaseChar(), keyCenters, adaptiveSigma).coerceAtLeast(0.01)
+                    )
+                    if (match > best) best = match
+                    if (i >= 2) {
+                        val swap = dp[i - 2][j - 2] +
+                            ln(tapProbability(touchPoints[i - 2], alignedChars[j - 1].lowercaseChar(), keyCenters, adaptiveSigma).coerceAtLeast(0.01)) +
+                            ln(tapProbability(touchPoints[i - 1], alignedChars[j - 2].lowercaseChar(), keyCenters, adaptiveSigma).coerceAtLeast(0.01)) +
+                            transposeLogPenalty
+                        if (swap > best) best = swap
+                    }
+                    dp[i][j] = best
                 }
             }
-
-            totalSpatialProb *= spatialProb.coerceAtLeast(0.01)
+            return exp(dp[n][m]) * exp(-1.55 * (m - n))
         }
 
-        // Si es un completado de prefijo legítimo (candidateWord es más larga que los toques),
-        // aplicamos solo un decaimiento suave por longitud para preferir completaciones concisas
-        // sin destruir palabras largas válidas; si es una corrección fuzzy de distinta longitud, penalizar más.
-        val lenDiff = kotlin.math.abs(touchPoints.size - alignedChars.length)
-        val lenPenalty = if (isCompletion && alignedChars.length >= touchPoints.size) {
-            exp(-0.08 * lenDiff)
-        } else {
-            exp(-0.40 * lenDiff)
+        // n > m (inserción de toques extra)
+        val dp = Array(m + 1) { DoubleArray(n + 1) { Double.NEGATIVE_INFINITY } }
+        for (i in 0..(n - m)) dp[0][i] = 0.0
+        for (j in 1..m) {
+            for (i in j..(n - (m - j))) {
+                var best = if (i > j) dp[j][i - 1] else Double.NEGATIVE_INFINITY
+                val match = dp[j - 1][i - 1] + ln(
+                    tapProbability(touchPoints[i - 1], alignedChars[j - 1].lowercaseChar(), keyCenters, adaptiveSigma).coerceAtLeast(0.01)
+                )
+                if (match > best) best = match
+                if (j >= 2) {
+                    val swap = dp[j - 2][i - 2] +
+                        ln(tapProbability(touchPoints[i - 2], alignedChars[j - 1].lowercaseChar(), keyCenters, adaptiveSigma).coerceAtLeast(0.01)) +
+                        ln(tapProbability(touchPoints[i - 1], alignedChars[j - 2].lowercaseChar(), keyCenters, adaptiveSigma).coerceAtLeast(0.01)) +
+                        transposeLogPenalty
+                    if (swap > best) best = swap
+                }
+                dp[j][i] = best
+            }
         }
-
-        return totalSpatialProb * lenPenalty
+        return exp(dp[m][n]) * exp(-1.55 * (n - m))
     }
 
     /**
-     * Ordena y combina puntuaciones espaciales y de lenguaje en hipótesis consolidadas.
+     * Ordena y combina puntuaciones espaciales y de lenguaje en hipótesis consolidadas,
+     * preservando la escala lineal del motor léxico y calibrando la confianza espacial.
      */
     fun rankHypotheses(
         touchPoints: List<TouchPoint>,
@@ -157,9 +227,10 @@ class BeamSearchDecoder(
 
         return suggestions.map { suggestion ->
             val candidateText = suggestion.text
-            val candidateLetterCount = candidateText.count { it.isLetter() }
+            val candidateLetterCount = candidateText.count { it.isLetter() }.coerceAtLeast(1)
             val isCompletion = !suggestion.isCorrection && candidateLetterCount >= touchPoints.size
-            val spatialProb = if (touchPoints.isNotEmpty() && keyCenters.isNotEmpty()) {
+            val hasSpatial = touchPoints.isNotEmpty() && keyCenters.isNotEmpty()
+            val spatialProb = if (hasSpatial) {
                 scoreWordSpatial(touchPoints, candidateText, keyCenters, isCompletion = isCompletion)
             } else {
                 1.0
@@ -171,17 +242,39 @@ class BeamSearchDecoder(
                 prev2 = prev2
             ) ?: 1.0
 
-            val lmLogScore = ln(suggestion.score.coerceAtLeast(0.1) + 2.0) + ln(ngramScore.coerceAtLeast(1.0))
-            val spatialScoreNorm = ln(spatialProb * 100.0 + 1.0)
+            val lmAdjustedScore = suggestion.score.coerceAtLeast(0.1) * ngramScore.coerceAtLeast(1.0)
+            val alignedCount = if (hasSpatial) minOf(touchPoints.size, candidateLetterCount).coerceAtLeast(1) else 1
+            val perTapSpatial = if (hasSpatial) {
+                spatialProb.coerceAtLeast(1e-9).pow(1.0 / alignedCount).coerceIn(0.0, 1.0)
+            } else {
+                1.0
+            }
 
-            val combinedLogScore = (spatialScoreNorm * SPATIAL_WEIGHT) + (lmLogScore * LM_WEIGHT)
-            val totalScore = exp(combinedLogScore.coerceAtMost(25.0))
+            // Multiplicador espacial acotado [0.22, 1.60] para preservar la comparabilidad de umbrales en Autocorrector
+            val spatialFactor = if (hasSpatial) {
+                0.22 + 1.38 * perTapSpatial.pow(1.25)
+            } else {
+                1.0
+            }
+
+            val totalScore = lmAdjustedScore * spatialFactor
+            val spatialScoreNorm = ln(spatialProb * 100.0 + 1.0)
+            val lmLogScore = ln(lmAdjustedScore + 2.0)
+
+            val calibratedConfidence = if (!hasSpatial) {
+                suggestion.confidence
+            } else if (!suggestion.isCorrection) {
+                maxOf(suggestion.confidence, (0.55 + 0.45 * perTapSpatial).toFloat()).coerceIn(0f, 0.99f)
+            } else {
+                (suggestion.confidence * (0.78 + 0.37 * perTapSpatial)).toFloat().coerceIn(0f, 0.98f)
+            }
 
             CandidateHypothesis(
                 word = candidateText,
                 spatialScore = spatialScoreNorm,
                 lmScore = lmLogScore,
-                totalScore = totalScore
+                totalScore = totalScore,
+                confidence = calibratedConfidence
             )
         }
         .sortedByDescending { it.totalScore }
