@@ -138,12 +138,7 @@ class PredictionEngine(private val context: Context) {
         }
     }
     @Volatile private var activeLangsKey: String = ""
-    @Volatile private var lastPurgedLangsKey: String = try {
-        context.getSharedPreferences(PREFS_ENGINE_META, Context.MODE_PRIVATE)
-            .getString(KEY_LAST_PURGED_LANGS, "") ?: ""
-    } catch (_: Exception) {
-        ""
-    }
+    @Volatile private var lastPurgedLangsKey: String? = null
     private val lexicalCache = LruCache<String, List<Suggestion>>(CACHE_SIZE)
     private val predictionCache = LruCache<String, List<Suggestion>>(CACHE_SIZE)
     private val knownExactCache = LruCache<String, Boolean>(500)
@@ -157,11 +152,13 @@ class PredictionEngine(private val context: Context) {
 
     private fun rebuildCharPenaltyMatrix(centers: Map<Char, PointF>, pitch: Float) {
         val enyePresent = centers.containsKey('ñ')
+        val nCenter = centers['n']
         val safePitch = pitch.toDouble().coerceAtLeast(40.0)
         val matrix = DoubleArray(27 * 27)
         for (i in 0 until 27) {
             val c1 = if (i == 26) 'ñ' else ('a'.code + i).toChar()
-            val p1 = centers[c1]
+            val p1 = centers[c1] ?: if (i == 26) nCenter else null
+            val p1FallbackEnye = (i == 26 && !enyePresent && nCenter != null)
             for (j in 0 until 27) {
                 if (i == j) {
                     matrix[i * 27 + j] = 0.0
@@ -169,15 +166,21 @@ class PredictionEngine(private val context: Context) {
                     matrix[i * 27 + j] = if (enyePresent) 0.22 else 0.18
                 } else {
                     val c2 = if (j == 26) 'ñ' else ('a'.code + j).toChar()
-                    val p2 = centers[c2]
+                    val p2 = centers[c2] ?: if (j == 26) nCenter else null
+                    val p2FallbackEnye = (j == 26 && !enyePresent && nCenter != null)
                     matrix[i * 27 + j] = if (p1 != null && p2 != null) {
                         val dx = (p1.x - p2.x).toDouble()
                         val dy = (p1.y - p2.y).toDouble()
                         val distRatio = kotlin.math.sqrt(dx * dx + dy * dy) / safePitch
-                        if (distRatio <= 1.80) {
+                        val basePenalty = if (distRatio <= 1.80) {
                             (distRatio / 2.10).coerceIn(0.25, 0.86)
                         } else {
                             (0.86 + (distRatio - 1.80) * 0.16).coerceIn(0.86, 1.25)
+                        }
+                        if (p1FallbackEnye || p2FallbackEnye) {
+                            (basePenalty + 0.12).coerceAtMost(1.25)
+                        } else {
+                            basePenalty
                         }
                     } else {
                         0.85
@@ -214,13 +217,14 @@ class PredictionEngine(private val context: Context) {
         if (areKeyCentersEquivalent(this.keyCenters, centers)) return
         this.keyCenters = centers
 
-        val oldPitch = avgKeyPitch
-        val oldHasEnye = hasEnyeKey
         var effectivePitch = avgKeyPitch
-        if (centers.isNotEmpty()) {
+        val letterCenters = centers.entries.filter { it.key.isLetter() }.map { it.value }
+        val pitchPoints = if (letterCenters.size >= 2) letterCenters else centers.values.toList()
+
+        if (pitchPoints.isNotEmpty()) {
             var minX = Float.MAX_VALUE
             var maxX = Float.MIN_VALUE
-            for (pt in centers.values) {
+            for (pt in pitchPoints) {
                 if (pt.x < minX) minX = pt.x
                 if (pt.x > maxX) maxX = pt.x
             }
@@ -231,16 +235,15 @@ class PredictionEngine(private val context: Context) {
             calibrationManager.updateKeyboardCenterX(null)
         }
 
-        if (centers.size >= 2) {
-            val pts = centers.values.take(15)
+        if (pitchPoints.size >= 2) {
             var distSum = 0.0
             var count = 0
-            for (i in pts.indices) {
+            for (i in pitchPoints.indices) {
                 var minSq = Float.MAX_VALUE
-                for (j in pts.indices) {
+                for (j in pitchPoints.indices) {
                     if (i == j) continue
-                    val dx = pts[i].x - pts[j].x
-                    val dy = pts[i].y - pts[j].y
+                    val dx = pitchPoints[i].x - pitchPoints[j].x
+                    val dy = pitchPoints[i].y - pitchPoints[j].y
                     val dSq = dx * dx + dy * dy
                     if (dSq > 1f && dSq < minSq) {
                         minSq = dSq
@@ -258,10 +261,7 @@ class PredictionEngine(private val context: Context) {
             }
         }
         rebuildCharPenaltyMatrix(centers, effectivePitch)
-        val pitchChangedSignificantly = oldPitch <= 0f || kotlin.math.abs(effectivePitch - oldPitch) / oldPitch >= 0.15f
-        if (oldHasEnye != hasEnyeKey || pitchChangedSignificantly) {
-            lexicalCache.evictAll()
-        }
+        lexicalCache.evictAll()
         predictionCache.evictAll()
     }
 
@@ -276,6 +276,7 @@ class PredictionEngine(private val context: Context) {
 
     fun setLayoutType(type: String) {
         calibrationManager.setLayoutType(type)
+        lexicalCache.evictAll()
         predictionCache.evictAll()
     }
 
@@ -341,6 +342,15 @@ class PredictionEngine(private val context: Context) {
         accentVariantsCache.evictAll()
 
         withContext(Dispatchers.IO) {
+            calibrationManager.ensureLoaded()
+            if (lastPurgedLangsKey == null) {
+                lastPurgedLangsKey = try {
+                    context.getSharedPreferences(PREFS_ENGINE_META, Context.MODE_PRIVATE)
+                        .getString(KEY_LAST_PURGED_LANGS, "") ?: ""
+                } catch (_: Exception) {
+                    ""
+                }
+            }
             if (forceUserDictReload || !isUserLoaded) {
                 userDictionary.loadUserDictionary()
                 isUserLoaded = true

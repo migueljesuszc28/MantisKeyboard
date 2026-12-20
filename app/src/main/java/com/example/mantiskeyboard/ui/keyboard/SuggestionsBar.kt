@@ -678,24 +678,18 @@ fun GboardCapsule(
                 shape = shape,
                 border = borderStroke
             ) {
-                Crossfade(
-                    targetState = lastText,
-                    animationSpec = tween(durationMillis = 85, easing = FastOutSlowInEasing),
-                    label = "candidate_text_crossfade"
-                ) { displayText ->
-                    Box(
-                        modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = displayText,
-                            color = textColor,
-                            fontSize = fontSize,
-                            fontWeight = fontWeight,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                Box(
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = lastText,
+                        color = textColor,
+                        fontSize = fontSize,
+                        fontWeight = fontWeight,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
@@ -828,9 +822,12 @@ fun ClipboardSuggestionChip(
                             .clip(RoundedCornerShape(6.dp)),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (loadedBitmap != null) {
+                        val imageBitmap = remember(loadedBitmap) {
+                            if (loadedBitmap != null && !loadedBitmap.isRecycled) loadedBitmap.asImageBitmap() else null
+                        }
+                        if (imageBitmap != null) {
                             Image(
-                                bitmap = loadedBitmap.asImageBitmap(),
+                                bitmap = imageBitmap,
                                 contentDescription = clipboardDescription,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()

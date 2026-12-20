@@ -1423,17 +1423,43 @@ class KeyboardLayoutEngine {
     }
 
     fun findKeyAt(x: Float, y: Float, keys: List<Key>): Key? {
-        val exactMatch = keys.find { it.contains(x, y) }
-        if (exactMatch != null) return exactMatch
-
         if (keys.isEmpty()) return null
 
+        // 1. Priorizar coincidencia visual exacta para evitar que márgenes expandidos
+        // (p. ej. SPACE ancho o teclas de una fila superior con keyScale bajo) roben toques de teclas vecinas.
+        for (key in keys) {
+            if (key.isRectangular) {
+                if (abs(x - key.cx) <= key.rx && abs(y - key.cy) <= key.ry) {
+                    return key
+                }
+            } else if (key.contains(x, y)) {
+                return key
+            }
+        }
+
+        // 2. Si el toque cayó en el margen entre teclas, elegir la tecla más cercana entre las que lo contienen.
+        var bestContainingKey: Key? = null
+        var bestContainingDistSq = Float.MAX_VALUE
+        for (key in keys) {
+            if (key.contains(x, y)) {
+                val dx = if (key.isRectangular) (abs(x - key.cx) - key.rx).coerceAtLeast(0f) else x - key.cx
+                val dy = if (key.isRectangular) (abs(y - key.cy) - key.ry).coerceAtLeast(0f) else y - key.cy
+                val distSq = dx * dx + dy * dy
+                if (distSq < bestContainingDistSq) {
+                    bestContainingDistSq = distSq
+                    bestContainingKey = key
+                }
+            }
+        }
+        if (bestContainingKey != null) return bestContainingKey
+
+        // 3. Fallback: tecla más cercana al punto tocado (usando distancia al borde visual para teclas anchas como SPACE).
         var closestKey: Key? = null
         var minDistanceSq = Float.MAX_VALUE
 
         for (key in keys) {
-            val dx = x - key.cx
-            val dy = y - key.cy
+            val dx = if (key.isRectangular) (abs(x - key.cx) - key.rx).coerceAtLeast(0f) else x - key.cx
+            val dy = if (key.isRectangular) (abs(y - key.cy) - key.ry).coerceAtLeast(0f) else y - key.cy
             val distSq = dx * dx + dy * dy
             if (distSq < minDistanceSq) {
                 minDistanceSq = distSq

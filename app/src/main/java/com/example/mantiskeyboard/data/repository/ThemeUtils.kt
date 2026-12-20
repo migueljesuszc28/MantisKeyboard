@@ -81,6 +81,14 @@ data class KeyboardTheme(
     val isKeyTextColorCustom: Boolean = false,
 )
 
+enum class PredefinedThemeCategory {
+    ESSENTIALS,
+    DARK_MODERN,
+    LIGHT_WARM,
+    KEYCAPS,
+    AMOLED_NATURE
+}
+
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
     name = "settings",
     produceMigrations = { context ->
@@ -144,6 +152,17 @@ object ThemeUtils {
     val KEYBOARD_VIBRATION_INTENSITY = intPreferencesKey("keyboard_vibration_intensity")
     val KEYBOARD_SOUND = booleanPreferencesKey("keyboard_sound")
     val KEYBOARD_SOUND_VOLUME = intPreferencesKey("keyboard_sound_volume")
+    val KEYBOARD_SOUND_PROFILE = stringPreferencesKey("keyboard_sound_profile")
+    const val SOUND_PROFILE_SYSTEM = "system"
+    const val SOUND_PROFILE_MECHANICAL_THOCK = "mechanical_thock"
+    const val SOUND_PROFILE_MECHANICAL_CLICKY = "mechanical_clicky"
+    const val SOUND_PROFILE_TYPEWRITER = "typewriter"
+    const val SOUND_PROFILE_SOFT_POP = "soft_pop"
+    const val SOUND_PROFILE_WATER_DROP = "water_drop"
+    const val DEFAULT_SOUND_PROFILE = SOUND_PROFILE_SYSTEM
+
+    fun getSoundProfile(prefs: Preferences): String =
+        prefs[KEYBOARD_SOUND_PROFILE] ?: DEFAULT_SOUND_PROFILE
     
     val KEYBOARD_HEIGHT = intPreferencesKey("keyboard_height")
     val KEYBOARD_KEY_SIZE = intPreferencesKey("keyboard_key_size")
@@ -566,17 +585,397 @@ object ThemeUtils {
                 popupSelectedTextColor = Color.BLACK
             )
             else -> {
-                if (themeId.startsWith("custom_")) {
-                    val rawJson = customThemesJson ?: "[]"
-                    val customThemes: List<KeyboardTheme> = try {
-                        json.decodeFromString(rawJson)
-                    } catch (_: Exception) { emptyList() }
-                    customThemes.find { it.id == themeId } ?: getDefaultTheme(context)
-                } else {
-                    getDefaultTheme(context)
-                }
+                curatedPredefinedThemesById[themeId]
+                    ?: if (themeId.startsWith("custom_")) {
+                        val rawJson = customThemesJson ?: "[]"
+                        val customThemes: List<KeyboardTheme> = try {
+                            json.decodeFromString(rawJson)
+                        } catch (_: Exception) { emptyList() }
+                        customThemes.find { it.id == themeId } ?: getDefaultTheme(context)
+                    } else {
+                        getDefaultTheme(context)
+                    }
             }
         }
+    }
+
+    private val curatedPredefinedThemes: List<KeyboardTheme> by lazy {
+        listOf(
+            // --- Oscuros Modernos & Desarrollador ---
+            KeyboardTheme(
+                id = "catppuccin_mocha",
+                name = "Catppuccin Mocha",
+                backgroundColor = "#181825".toColorInt(),
+                keyBackgroundColor = "#313244".toColorInt(),
+                keyBackgroundPressedColor = "#45475A".toColorInt(),
+                keyBackgroundSpecialColor = "#242436".toColorInt(),
+                keyStrokeColor = Color.TRANSPARENT,
+                keyStrokeWidth = 0f,
+                keyTextColor = "#CDD6F4".toColorInt(),
+                keySpecialTextColor = "#A6ADC8".toColorInt(),
+                keyShiftActiveTextColor = "#181825".toColorInt(),
+                keyboardIconTint = "#BAC2DE".toColorInt(),
+                keyShiftActiveColor = "#CBA6F7".toColorInt(),
+                keyShiftInactiveColor = "#242436".toColorInt(),
+                deletePressedIconColor = "#F38BA8".toColorInt(),
+                popupBackgroundColor = "#1E1E2E".toColorInt(),
+                popupTextColor = "#CDD6F4".toColorInt(),
+                popupSelectedBackgroundColor = "#CBA6F7".toColorInt(),
+                popupSelectedTextColor = "#181825".toColorInt(),
+                individualKeyColors = mapOf("ENTER" to "#CBA6F7".toColorInt())
+            ),
+            KeyboardTheme(
+                id = "tokyo_night",
+                name = "Tokyo Night",
+                backgroundColor = "#16161E".toColorInt(),
+                keyBackgroundColor = "#24283B".toColorInt(),
+                keyBackgroundPressedColor = "#343B58".toColorInt(),
+                keyBackgroundSpecialColor = "#1F2335".toColorInt(),
+                keyStrokeColor = Color.TRANSPARENT,
+                keyStrokeWidth = 0f,
+                keyTextColor = "#C0CAF5".toColorInt(),
+                keySpecialTextColor = "#9AA5CE".toColorInt(),
+                keyShiftActiveTextColor = "#15161E".toColorInt(),
+                keyboardIconTint = "#A9B1D6".toColorInt(),
+                keyShiftActiveColor = "#7AA2F7".toColorInt(),
+                keyShiftInactiveColor = "#1F2335".toColorInt(),
+                deletePressedIconColor = "#F7768E".toColorInt(),
+                popupBackgroundColor = "#1F2335".toColorInt(),
+                popupTextColor = "#C0CAF5".toColorInt(),
+                popupSelectedBackgroundColor = "#7AA2F7".toColorInt(),
+                popupSelectedTextColor = "#15161E".toColorInt(),
+                individualKeyColors = mapOf("ENTER" to "#7AA2F7".toColorInt())
+            ),
+            KeyboardTheme(
+                id = "nord_frost",
+                name = "Nord Frost",
+                backgroundColor = "#242933".toColorInt(),
+                keyBackgroundColor = "#3B4252".toColorInt(),
+                keyBackgroundPressedColor = "#4C566A".toColorInt(),
+                keyBackgroundSpecialColor = "#2E3440".toColorInt(),
+                keyStrokeColor = Color.TRANSPARENT,
+                keyStrokeWidth = 0f,
+                keyTextColor = "#ECEFF4".toColorInt(),
+                keySpecialTextColor = "#D8DEE9".toColorInt(),
+                keyShiftActiveTextColor = "#242933".toColorInt(),
+                keyboardIconTint = "#D8DEE9".toColorInt(),
+                keyShiftActiveColor = "#88C0D0".toColorInt(),
+                keyShiftInactiveColor = "#2E3440".toColorInt(),
+                deletePressedIconColor = "#BF616A".toColorInt(),
+                popupBackgroundColor = "#2E3440".toColorInt(),
+                popupTextColor = "#ECEFF4".toColorInt(),
+                popupSelectedBackgroundColor = "#88C0D0".toColorInt(),
+                popupSelectedTextColor = "#242933".toColorInt(),
+                individualKeyColors = mapOf("ENTER" to "#88C0D0".toColorInt())
+            ),
+            KeyboardTheme(
+                id = "dracula",
+                name = "Dracula",
+                backgroundColor = "#21222C".toColorInt(),
+                keyBackgroundColor = "#343746".toColorInt(),
+                keyBackgroundPressedColor = "#44475A".toColorInt(),
+                keyBackgroundSpecialColor = "#282A36".toColorInt(),
+                keyStrokeColor = Color.TRANSPARENT,
+                keyStrokeWidth = 0f,
+                keyTextColor = "#F8F8F2".toColorInt(),
+                keySpecialTextColor = "#BD93F9".toColorInt(),
+                keyShiftActiveTextColor = "#21222C".toColorInt(),
+                keyboardIconTint = "#F8F8F2".toColorInt(),
+                keyShiftActiveColor = "#FF79C6".toColorInt(),
+                keyShiftInactiveColor = "#282A36".toColorInt(),
+                deletePressedIconColor = "#FF5555".toColorInt(),
+                popupBackgroundColor = "#282A36".toColorInt(),
+                popupTextColor = "#F8F8F2".toColorInt(),
+                popupSelectedBackgroundColor = "#BD93F9".toColorInt(),
+                popupSelectedTextColor = "#21222C".toColorInt(),
+                individualKeyColors = mapOf("ENTER" to "#BD93F9".toColorInt())
+            ),
+
+            // --- Claros, Cálidos & Papel ---
+            KeyboardTheme(
+                id = "catppuccin_latte",
+                name = "Catppuccin Latte",
+                backgroundColor = "#E6E9EF".toColorInt(),
+                keyBackgroundColor = "#FFFFFF".toColorInt(),
+                keyBackgroundPressedColor = "#DCE0E8".toColorInt(),
+                keyBackgroundSpecialColor = "#CCD0DA".toColorInt(),
+                keyStrokeColor = Color.TRANSPARENT,
+                keyStrokeWidth = 0f,
+                keyTextColor = "#4C4F69".toColorInt(),
+                keySpecialTextColor = "#4C4F69".toColorInt(),
+                keyShiftActiveTextColor = "#FFFFFF".toColorInt(),
+                keyboardIconTint = "#5C5F77".toColorInt(),
+                keyShiftActiveColor = "#8839EF".toColorInt(),
+                keyShiftInactiveColor = "#CCD0DA".toColorInt(),
+                deletePressedIconColor = "#D20F39".toColorInt(),
+                popupBackgroundColor = "#EFF1F5".toColorInt(),
+                popupTextColor = "#4C4F69".toColorInt(),
+                popupSelectedBackgroundColor = "#8839EF".toColorInt(),
+                popupSelectedTextColor = "#FFFFFF".toColorInt(),
+                individualKeyColors = mapOf("ENTER" to "#8839EF".toColorInt())
+            ),
+            KeyboardTheme(
+                id = "rose_pine_dawn",
+                name = "Rosé Pine Dawn",
+                backgroundColor = "#F2E9E1".toColorInt(),
+                keyBackgroundColor = "#FFFAF3".toColorInt(),
+                keyBackgroundPressedColor = "#EAE0D6".toColorInt(),
+                keyBackgroundSpecialColor = "#DFDAD9".toColorInt(),
+                keyStrokeColor = Color.TRANSPARENT,
+                keyStrokeWidth = 0f,
+                keyTextColor = "#575279".toColorInt(),
+                keySpecialTextColor = "#575279".toColorInt(),
+                keyShiftActiveTextColor = "#FFFFFF".toColorInt(),
+                keyboardIconTint = "#575279".toColorInt(),
+                keyShiftActiveColor = "#C86A6E".toColorInt(),
+                keyShiftInactiveColor = "#DFDAD9".toColorInt(),
+                deletePressedIconColor = "#B4637A".toColorInt(),
+                popupBackgroundColor = "#FFFAF3".toColorInt(),
+                popupTextColor = "#575279".toColorInt(),
+                popupSelectedBackgroundColor = "#C86A6E".toColorInt(),
+                popupSelectedTextColor = "#FFFFFF".toColorInt(),
+                individualKeyColors = mapOf("ENTER" to "#C86A6E".toColorInt())
+            ),
+            KeyboardTheme(
+                id = "solarized_paper",
+                name = "Solarized Paper",
+                backgroundColor = "#EEE8D5".toColorInt(),
+                keyBackgroundColor = "#FDF6E3".toColorInt(),
+                keyBackgroundPressedColor = "#E4DEC9".toColorInt(),
+                keyBackgroundSpecialColor = "#DDD6C1".toColorInt(),
+                keyStrokeColor = Color.TRANSPARENT,
+                keyStrokeWidth = 0f,
+                keyTextColor = "#3D4E56".toColorInt(),
+                keySpecialTextColor = "#4A5D66".toColorInt(),
+                keyShiftActiveTextColor = "#FFFFFF".toColorInt(),
+                keyboardIconTint = "#4A5D66".toColorInt(),
+                keyShiftActiveColor = "#1E7CC2".toColorInt(),
+                keyShiftInactiveColor = "#DDD6C1".toColorInt(),
+                deletePressedIconColor = "#DC322F".toColorInt(),
+                popupBackgroundColor = "#FDF6E3".toColorInt(),
+                popupTextColor = "#3D4E56".toColorInt(),
+                popupSelectedBackgroundColor = "#1E7CC2".toColorInt(),
+                popupSelectedTextColor = "#FFFFFF".toColorInt(),
+                individualKeyColors = mapOf("ENTER" to "#1E7CC2".toColorInt())
+            ),
+
+            // --- Inspirados en Keycaps Mecánicos (GMK & Retro) ---
+            KeyboardTheme(
+                id = "olivia",
+                name = "Olivia",
+                backgroundColor = "#E3DFDC".toColorInt(),
+                keyBackgroundColor = "#FAF8F6".toColorInt(),
+                keyBackgroundPressedColor = "#E8E3DF".toColorInt(),
+                keyBackgroundSpecialColor = "#2E2D2F".toColorInt(),
+                keyStrokeColor = Color.TRANSPARENT,
+                keyStrokeWidth = 0f,
+                keyTextColor = "#242325".toColorInt(),
+                keySpecialTextColor = "#E8B4B8".toColorInt(),
+                keyShiftActiveTextColor = "#242325".toColorInt(),
+                keyboardIconTint = "#2E2D2F".toColorInt(),
+                keyShiftActiveColor = "#E8B4B8".toColorInt(),
+                keyShiftInactiveColor = "#2E2D2F".toColorInt(),
+                deletePressedIconColor = "#E8B4B8".toColorInt(),
+                popupBackgroundColor = "#2E2D2F".toColorInt(),
+                popupTextColor = "#FAF8F6".toColorInt(),
+                popupSelectedBackgroundColor = "#E8B4B8".toColorInt(),
+                popupSelectedTextColor = "#242325".toColorInt(),
+                individualKeyColors = mapOf("ENTER" to "#E8B4B8".toColorInt())
+            ),
+            KeyboardTheme(
+                id = "botanical",
+                name = "Botanical",
+                backgroundColor = "#DCE3DC".toColorInt(),
+                keyBackgroundColor = "#F7FAF7".toColorInt(),
+                keyBackgroundPressedColor = "#E2EBE2".toColorInt(),
+                keyBackgroundSpecialColor = "#5C7A6D".toColorInt(),
+                keyStrokeColor = Color.TRANSPARENT,
+                keyStrokeWidth = 0f,
+                keyTextColor = "#25332E".toColorInt(),
+                keySpecialTextColor = "#F7FAF7".toColorInt(),
+                keyShiftActiveTextColor = "#F7FAF7".toColorInt(),
+                keyboardIconTint = "#2D4039".toColorInt(),
+                keyShiftActiveColor = "#365449".toColorInt(),
+                keyShiftInactiveColor = "#5C7A6D".toColorInt(),
+                deletePressedIconColor = "#E07A7A".toColorInt(),
+                popupBackgroundColor = "#365449".toColorInt(),
+                popupTextColor = "#F7FAF7".toColorInt(),
+                popupSelectedBackgroundColor = "#6E8B7D".toColorInt(),
+                popupSelectedTextColor = "#FFFFFF".toColorInt(),
+                individualKeyColors = mapOf("ENTER" to "#365449".toColorInt())
+            ),
+            KeyboardTheme(
+                id = "retro_9009",
+                name = "Retro 9009",
+                backgroundColor = "#C9C2B5".toColorInt(),
+                keyBackgroundColor = "#EFEAE0".toColorInt(),
+                keyBackgroundPressedColor = "#DFD9CC".toColorInt(),
+                keyBackgroundSpecialColor = "#D6CFC3".toColorInt(),
+                keyStrokeColor = Color.TRANSPARENT,
+                keyStrokeWidth = 0f,
+                keyTextColor = "#3A3835".toColorInt(),
+                keySpecialTextColor = "#3A3835".toColorInt(),
+                keyShiftActiveTextColor = "#FFFFFF".toColorInt(),
+                keyboardIconTint = "#3A3835".toColorInt(),
+                keyShiftActiveColor = "#5B8C6E".toColorInt(),
+                keyShiftInactiveColor = "#D6CFC3".toColorInt(),
+                deletePressedIconColor = "#A83E3A".toColorInt(),
+                popupBackgroundColor = "#EFEAE0".toColorInt(),
+                popupTextColor = "#3A3835".toColorInt(),
+                popupSelectedBackgroundColor = "#5B8C6E".toColorInt(),
+                popupSelectedTextColor = "#FFFFFF".toColorInt(),
+                individualKeyColors = mapOf(
+                    "ENTER" to "#5B8C6E".toColorInt(),
+                    "DELETE" to "#C86A65".toColorInt()
+                )
+            ),
+            KeyboardTheme(
+                id = "red_samurai",
+                name = "Red Samurai",
+                backgroundColor = "#1B1416".toColorInt(),
+                keyBackgroundColor = "#5E1D24".toColorInt(),
+                keyBackgroundPressedColor = "#782730".toColorInt(),
+                keyBackgroundSpecialColor = "#2A2528".toColorInt(),
+                keyStrokeColor = Color.TRANSPARENT,
+                keyStrokeWidth = 0f,
+                keyTextColor = "#F3D58D".toColorInt(),
+                keySpecialTextColor = "#D4A843".toColorInt(),
+                keyShiftActiveTextColor = "#1B1416".toColorInt(),
+                keyboardIconTint = "#F3D58D".toColorInt(),
+                keyShiftActiveColor = "#D4A843".toColorInt(),
+                keyShiftInactiveColor = "#2A2528".toColorInt(),
+                deletePressedIconColor = "#FF6B6B".toColorInt(),
+                popupBackgroundColor = "#2A2528".toColorInt(),
+                popupTextColor = "#F3D58D".toColorInt(),
+                popupSelectedBackgroundColor = "#D4A843".toColorInt(),
+                popupSelectedTextColor = "#1B1416".toColorInt(),
+                individualKeyColors = mapOf("ENTER" to "#D4A843".toColorInt())
+            ),
+
+            // --- AMOLED, Neón & Naturaleza ---
+            KeyboardTheme(
+                id = "cyberpunk_laser",
+                name = "Cyberpunk Laser",
+                backgroundColor = "#0A0814".toColorInt(),
+                keyBackgroundColor = "#17122B".toColorInt(),
+                keyBackgroundPressedColor = "#291E4D".toColorInt(),
+                keyBackgroundSpecialColor = "#120D24".toColorInt(),
+                keyStrokeColor = "#332666".toColorInt(),
+                keyStrokeWidth = 1.2f,
+                keyTextColor = "#00E5FF".toColorInt(),
+                keySpecialTextColor = "#FF4D9E".toColorInt(),
+                keyShiftActiveTextColor = "#0A0814".toColorInt(),
+                keyboardIconTint = "#00E5FF".toColorInt(),
+                keyShiftActiveColor = "#00E5FF".toColorInt(),
+                keyShiftInactiveColor = "#120D24".toColorInt(),
+                deletePressedIconColor = "#FF2A85".toColorInt(),
+                popupBackgroundColor = "#120D24".toColorInt(),
+                popupTextColor = "#00E5FF".toColorInt(),
+                popupSelectedBackgroundColor = "#FF2A85".toColorInt(),
+                popupSelectedTextColor = "#FFFFFF".toColorInt(),
+                individualKeyColors = mapOf("ENTER" to "#FF2A85".toColorInt())
+            ),
+            KeyboardTheme(
+                id = "amoled_ember",
+                name = "AMOLED Ember",
+                backgroundColor = "#000000".toColorInt(),
+                keyBackgroundColor = "#111113".toColorInt(),
+                keyBackgroundPressedColor = "#222226".toColorInt(),
+                keyBackgroundSpecialColor = "#0B0B0D".toColorInt(),
+                keyStrokeColor = "#26262B".toColorInt(),
+                keyStrokeWidth = 1.2f,
+                keyTextColor = "#F5F5F7".toColorInt(),
+                keySpecialTextColor = "#A1A1AA".toColorInt(),
+                keyShiftActiveTextColor = "#120A07".toColorInt(),
+                keyboardIconTint = "#E4E4E7".toColorInt(),
+                keyShiftActiveColor = "#FF6B35".toColorInt(),
+                keyShiftInactiveColor = "#0B0B0D".toColorInt(),
+                deletePressedIconColor = "#FF5252".toColorInt(),
+                popupBackgroundColor = "#141417".toColorInt(),
+                popupTextColor = "#F5F5F7".toColorInt(),
+                popupSelectedBackgroundColor = "#FF6B35".toColorInt(),
+                popupSelectedTextColor = "#120A07".toColorInt(),
+                individualKeyColors = mapOf("ENTER" to "#FF6B35".toColorInt())
+            ),
+            KeyboardTheme(
+                id = "matcha_latte",
+                name = "Matcha Latte",
+                backgroundColor = "#E3E8DC".toColorInt(),
+                keyBackgroundColor = "#F7F9F4".toColorInt(),
+                keyBackgroundPressedColor = "#D9E2CE".toColorInt(),
+                keyBackgroundSpecialColor = "#C7D3BA".toColorInt(),
+                keyStrokeColor = Color.TRANSPARENT,
+                keyStrokeWidth = 0f,
+                keyTextColor = "#2F3E2E".toColorInt(),
+                keySpecialTextColor = "#2F3E2E".toColorInt(),
+                keyShiftActiveTextColor = "#FFFFFF".toColorInt(),
+                keyboardIconTint = "#3B4E3A".toColorInt(),
+                keyShiftActiveColor = "#567B48".toColorInt(),
+                keyShiftInactiveColor = "#C7D3BA".toColorInt(),
+                deletePressedIconColor = "#C96A5B".toColorInt(),
+                popupBackgroundColor = "#F7F9F4".toColorInt(),
+                popupTextColor = "#2F3E2E".toColorInt(),
+                popupSelectedBackgroundColor = "#567B48".toColorInt(),
+                popupSelectedTextColor = "#FFFFFF".toColorInt(),
+                individualKeyColors = mapOf("ENTER" to "#567B48".toColorInt())
+            ),
+            KeyboardTheme(
+                id = "espresso",
+                name = "Espresso",
+                backgroundColor = "#1C1613".toColorInt(),
+                keyBackgroundColor = "#2E241F".toColorInt(),
+                keyBackgroundPressedColor = "#40332C".toColorInt(),
+                keyBackgroundSpecialColor = "#241C18".toColorInt(),
+                keyStrokeColor = Color.TRANSPARENT,
+                keyStrokeWidth = 0f,
+                keyTextColor = "#EFE5DC".toColorInt(),
+                keySpecialTextColor = "#C7B2A3".toColorInt(),
+                keyShiftActiveTextColor = "#1C1613".toColorInt(),
+                keyboardIconTint = "#DFD0C3".toColorInt(),
+                keyShiftActiveColor = "#C88A55".toColorInt(),
+                keyShiftInactiveColor = "#241C18".toColorInt(),
+                deletePressedIconColor = "#E0634F".toColorInt(),
+                popupBackgroundColor = "#241C18".toColorInt(),
+                popupTextColor = "#EFE5DC".toColorInt(),
+                popupSelectedBackgroundColor = "#C88A55".toColorInt(),
+                popupSelectedTextColor = "#1C1613".toColorInt(),
+                individualKeyColors = mapOf("ENTER" to "#C88A55".toColorInt())
+            ),
+            KeyboardTheme(
+                id = "sakura",
+                name = "Sakura",
+                backgroundColor = "#FCEEF2".toColorInt(),
+                keyBackgroundColor = "#FFFFFF".toColorInt(),
+                keyBackgroundPressedColor = "#F8DDE5".toColorInt(),
+                keyBackgroundSpecialColor = "#F6D7E0".toColorInt(),
+                keyStrokeColor = Color.TRANSPARENT,
+                keyStrokeWidth = 0f,
+                keyTextColor = "#4A2B36".toColorInt(),
+                keySpecialTextColor = "#4A2B36".toColorInt(),
+                keyShiftActiveTextColor = "#FFFFFF".toColorInt(),
+                keyboardIconTint = "#633947".toColorInt(),
+                keyShiftActiveColor = "#C95275".toColorInt(),
+                keyShiftInactiveColor = "#F6D7E0".toColorInt(),
+                deletePressedIconColor = "#C23B61".toColorInt(),
+                popupBackgroundColor = "#FFFFFF".toColorInt(),
+                popupTextColor = "#4A2B36".toColorInt(),
+                popupSelectedBackgroundColor = "#C95275".toColorInt(),
+                popupSelectedTextColor = "#FFFFFF".toColorInt(),
+                individualKeyColors = mapOf("ENTER" to "#C95275".toColorInt())
+            )
+        )
+    }
+
+    private val curatedPredefinedThemesById: Map<String, KeyboardTheme> by lazy {
+        curatedPredefinedThemes.associateBy { it.id }
+    }
+
+    fun getPredefinedThemeCategory(themeId: String): PredefinedThemeCategory = when (themeId) {
+        "catppuccin_mocha", "tokyo_night", "nord_frost", "dracula" -> PredefinedThemeCategory.DARK_MODERN
+        "catppuccin_latte", "rose_pine_dawn", "solarized_paper" -> PredefinedThemeCategory.LIGHT_WARM
+        "olivia", "botanical", "retro_9009", "red_samurai" -> PredefinedThemeCategory.KEYCAPS
+        "cyberpunk_laser", "amoled_ember", "matcha_latte", "espresso", "sakura" -> PredefinedThemeCategory.AMOLED_NATURE
+        else -> PredefinedThemeCategory.ESSENTIALS
     }
 
     private fun getDefaultTheme(context: Context): KeyboardTheme {
@@ -719,6 +1118,7 @@ object ThemeUtils {
         themes.add(getThemeById(context, "glass", null))
         themes.add(getThemeById(context, "m3_dynamic", null))
         themes.add(getThemeById(context, "linux", null))
+        themes.addAll(curatedPredefinedThemes)
 
         val customThemes: List<KeyboardTheme> = try {
             json.decodeFromString(customThemesJson)
@@ -1317,6 +1717,7 @@ object ThemeUtils {
             prefs.remove(KEYBOARD_VIBRATION_INTENSITY)
             prefs.remove(KEYBOARD_SOUND)
             prefs.remove(KEYBOARD_SOUND_VOLUME)
+            prefs.remove(KEYBOARD_SOUND_PROFILE)
             prefs.remove(KEYBOARD_HEIGHT)
             prefs.remove(KEYBOARD_KEY_SIZE)
             prefs.remove(HEX_KEY_SIZE)

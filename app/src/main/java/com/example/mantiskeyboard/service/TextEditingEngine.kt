@@ -1,6 +1,7 @@
 package com.example.mantiskeyboard.service
 
 import android.content.Context
+import android.os.Build
 import android.os.SystemClock
 import android.text.InputType
 import android.util.Log
@@ -12,6 +13,7 @@ import com.example.mantiskeyboard.logic.engine.PredictionEngine
 import com.example.mantiskeyboard.logic.engine.TouchPoint
 import com.example.mantiskeyboard.logic.engine.WordSanitizer
 import com.example.mantiskeyboard.logic.managers.FeedbackManager
+import com.example.mantiskeyboard.logic.managers.KeyboardSoundSynthesizer
 import com.example.mantiskeyboard.ui.keyboard.components.KeyboardLayoutEngine
 import com.example.mantiskeyboard.ui.keyboard.components.KeyboardView
 import java.text.BreakIterator
@@ -120,6 +122,30 @@ class TextEditingEngine(
                     Log.w(TAG, "endBatchEdit failed", t)
                 }
             }
+        }
+    }
+
+    private data class SurroundingSnapshot(
+        val before: String,
+        val selected: String,
+        val after: String
+    )
+
+    private fun safeGetSurroundingOrNull(ic: InputConnection, beforeLen: Int, afterLen: Int): SurroundingSnapshot? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+        return try {
+            val st = ic.getSurroundingText(beforeLen, afterLen, 0) ?: return null
+            val text = st.text
+            val selStart = minOf(st.selectionStart, st.selectionEnd).coerceIn(0, text.length)
+            val selEnd = maxOf(st.selectionStart, st.selectionEnd).coerceIn(selStart, text.length)
+            SurroundingSnapshot(
+                before = text.subSequence(0, selStart).toString(),
+                selected = if (selEnd > selStart) text.subSequence(selStart, selEnd).toString() else "",
+                after = text.subSequence(selEnd, text.length).toString()
+            )
+        } catch (t: Throwable) {
+            Log.w(TAG, "getSurroundingText failed", t)
+            null
         }
     }
 
@@ -290,7 +316,8 @@ class TextEditingEngine(
             return true
         }
 
-        val rawBefore = safeGetTextBeforeCursor(ic, 80)?.toString() ?: ""
+        val surrounding = safeGetSurroundingOrNull(ic, 80, 8)
+        val rawBefore = surrounding?.before ?: safeGetTextBeforeCursor(ic, 80)?.toString() ?: ""
         val needsTrimPrecedingSpace = isPunctuation && rawBefore.endsWith(" ")
         val beforeNow = if (needsTrimPrecedingSpace) rawBefore.dropLast(1) else rawBefore
         val effectivelyRepeatingSpace = lastKeyWasSpace && (beforeNow.isEmpty() || beforeNow.last().isWhitespace())
@@ -306,13 +333,16 @@ class TextEditingEngine(
         var pendingCorrection: Pair<String, String>? = null
         var pendingPrev1: String? = null
         var pendingPrev2: String? = null
+        var cachedTextAfter: String? = surrounding?.after
 
         if (autoCorrect && autoCorrectForField && !effectivelyRepeatingSpace && hasActiveToken && rawActiveToken.isNotEmpty()) {
             val currentClean = WordSanitizer.sanitizeToken(rawActiveToken).cleanWord
             val isSkippableToken = currentClean.isEmpty() ||
                 (currentClean.length == 1 && !currentClean[0].isLetter()) ||
                 (currentClean.length >= 2 && WordSanitizer.isAutocorrectImmune(rawActiveToken, currentClean))
-            val textAfter = if (!isSkippableToken) safeGetTextAfterCursor(ic, 1)?.toString() ?: "" else ""
+            val textAfter = if (!isSkippableToken) {
+                cachedTextAfter ?: (safeGetTextAfterCursor(ic, 1)?.toString() ?: "").also { cachedTextAfter = it }
+            } else ""
             val isMidWord = textAfter.firstOrNull()?.isLetterOrDigit() == true
 
             if (!isSkippableToken && !isMidWord) {
@@ -340,7 +370,12 @@ class TextEditingEngine(
             val replacement = if (text == " ") "$correctedText " else correctedText
             val mutationSucceeded = withBatchEdit(ic) {
                 val trimmed = !needsTrimPrecedingSpace || safeDeleteSurroundingText(ic, 1, 0)
-                val replaced = trimmed && replaceLastWordInternal(replacement, ic)
+                val replaced = trimmed && replaceLastWordInternal(
+                    newWord = replacement,
+                    ic = ic,
+                    knownBefore = beforeNow,
+                    knownAfter = cachedTextAfter
+                )
                 if (!replaced) {
                     false
                 } else if (text == " ") {
@@ -430,6 +465,18 @@ class TextEditingEngine(
         return true
     }
 
+    private fun triggerDeleteFeedback(
+        keyboardView: KeyboardView?,
+        onDeleteFeedbackFallback: (() -> Unit)?
+    ) {
+        if (keyboardView != null) {
+            keyboardView.triggerVibration(FeedbackManager.HapticType.DELETE)
+            keyboardView.triggerSound(KeyboardSoundSynthesizer.KeySoundType.DELETE)
+        } else {
+            onDeleteFeedbackFallback?.invoke()
+        }
+    }
+
     fun handleDelete(
         ic: InputConnection,
         keyboardView: KeyboardView?,
@@ -437,6 +484,7 @@ class TextEditingEngine(
         currentWordTouchPoints: CopyOnWriteArrayList<TouchPoint>,
         symbolsTypedCount: Int,
         allowPersonalizedLearning: Boolean = true,
+        onDeleteFeedbackFallback: (() -> Unit)? = null,
         onSymbolsTypedCountChanged: (Int) -> Unit,
         onStateUpdated: () -> Unit
     ): Boolean {
@@ -444,8 +492,7 @@ class TextEditingEngine(
             val sw = lastSwipedWord!!
             val textBefore = safeGetTextBeforeCursor(ic, sw.length + 1)
             if (textBefore != null && textBefore.toString() == "$sw ") {
-                keyboardView?.triggerVibration(FeedbackManager.HapticType.DELETE)
-                keyboardView?.triggerSound()
+                triggerDeleteFeedback(keyboardView, onDeleteFeedbackFallback)
                 val deleted = safeDeleteSurroundingText(ic, sw.length + 1, 0)
                 if (!deleted) {
                     Log.w(TAG, "handleDelete(lastSwipedWord) failed: deleteSurroundingText returned false")
@@ -464,8 +511,7 @@ class TextEditingEngine(
                 val expectedSuffix = "${correction.corrected}${correction.separator}"
                 val textBefore = safeGetTextBeforeCursor(ic, expectedSuffix.length)
                 if (textBefore != null && textBefore.toString() == expectedSuffix) {
-                    keyboardView?.triggerVibration(FeedbackManager.HapticType.DELETE)
-                    keyboardView?.triggerSound()
+                    triggerDeleteFeedback(keyboardView, onDeleteFeedbackFallback)
                     val undone = withBatchEdit(ic) {
                         val deleted = safeDeleteSurroundingText(ic, expectedSuffix.length, 0)
                         deleted && safeCommitText(ic, correction.original)
@@ -495,14 +541,14 @@ class TextEditingEngine(
         lastUndoneCorrection = null
         lastKeyWasSpace = false
 
-        val selectedText = safeGetSelectedText(ic)
+        val deleteSurrounding = safeGetSurroundingOrNull(ic, 40, 0)
+        val selectedText: CharSequence? = deleteSurrounding?.selected ?: safeGetSelectedText(ic)
         val hasSelection = !selectedText.isNullOrEmpty()
-        val textBefore = safeGetTextBeforeCursor(ic, 40)
+        val textBefore: CharSequence? = deleteSurrounding?.before ?: safeGetTextBeforeCursor(ic, 40)
         val hasTextBefore = !textBefore.isNullOrEmpty()
 
         if (hasSelection || hasTextBefore) {
-            keyboardView?.triggerVibration(FeedbackManager.HapticType.DELETE)
-            keyboardView?.triggerSound()
+            triggerDeleteFeedback(keyboardView, onDeleteFeedbackFallback)
             val beforeAfterDelete = if (hasSelection) {
                 ""
             } else {
@@ -550,6 +596,7 @@ class TextEditingEngine(
         ic: InputConnection,
         keyboardView: KeyboardView?,
         currentWordTouchPoints: CopyOnWriteArrayList<TouchPoint>,
+        onDeleteFeedbackFallback: (() -> Unit)? = null,
         onStateUpdated: () -> Unit
     ): Boolean {
         lastAutoCorrection = null
@@ -558,10 +605,10 @@ class TextEditingEngine(
         lastKeyWasSpace = false
         currentWordTouchPoints.clear()
 
-        val selectedText = safeGetSelectedText(ic)
+        val wordSurrounding = safeGetSurroundingOrNull(ic, 80, 0)
+        val selectedText: CharSequence? = wordSurrounding?.selected ?: safeGetSelectedText(ic)
         if (!selectedText.isNullOrEmpty()) {
-            keyboardView?.triggerVibration(FeedbackManager.HapticType.DELETE)
-            keyboardView?.triggerSound()
+            triggerDeleteFeedback(keyboardView, onDeleteFeedbackFallback)
             val committed = safeCommitText(ic, "")
             if (!committed) {
                 Log.w(TAG, "handleDeleteWord(selection) failed: commitText returned false")
@@ -571,7 +618,7 @@ class TextEditingEngine(
             return true
         }
 
-        val textBefore = safeGetTextBeforeCursor(ic, 80)?.toString() ?: ""
+        val textBefore = wordSurrounding?.before ?: safeGetTextBeforeCursor(ic, 80)?.toString() ?: ""
         if (textBefore.isEmpty()) return true
 
         var idx = textBefore.length
@@ -602,8 +649,7 @@ class TextEditingEngine(
         val deleteLen = (textBefore.length - idx).coerceAtLeast(calculateLastGraphemeLength(textBefore))
         if (deleteLen <= 0) return true
 
-        keyboardView?.triggerVibration(FeedbackManager.HapticType.DELETE)
-        keyboardView?.triggerSound()
+        triggerDeleteFeedback(keyboardView, onDeleteFeedbackFallback)
         val deleted = safeDeleteSurroundingText(ic, deleteLen, 0)
         if (!deleted) {
             Log.w(TAG, "handleDeleteWord failed: deleteSurroundingText returned false")
@@ -619,16 +665,25 @@ class TextEditingEngine(
         }
     }
 
-    private fun replaceLastWordInternal(newWord: String, ic: InputConnection): Boolean {
-        val textBefore = safeGetTextBeforeCursor(ic, 50)
-        val textAfter = safeGetTextAfterCursor(ic, 30)?.toString() ?: ""
+    private fun replaceLastWordInternal(
+        newWord: String,
+        ic: InputConnection,
+        knownBefore: String? = null,
+        knownAfter: String? = null
+    ): Boolean {
+        val surrounding = if (knownBefore == null && knownAfter == null) {
+            safeGetSurroundingOrNull(ic, 50, 30)
+        } else {
+            null
+        }
+        val beforeStr = knownBefore ?: surrounding?.before ?: safeGetTextBeforeCursor(ic, 50)?.toString() ?: ""
+        val textAfter = knownAfter ?: surrounding?.after ?: safeGetTextAfterCursor(ic, 30)?.toString() ?: ""
         val afterWordLen = textAfter.takeWhile { it.isLetterOrDigit() || it == '\'' || it == '’' || it == '-' }.length
         val hasTrailingSpaceAfterWord = textAfter.drop(afterWordLen).startsWith(" ")
 
         var leadingPunctuation = ""
         var trailingPunctuation = ""
         var replacedSwiped = false
-        val beforeStr = textBefore?.toString() ?: ""
 
         if (beforeStr.isNotEmpty() && !beforeStr.last().isWhitespace()) {
             val lastToken = beforeStr.split(" ", "\n", "\t").last()
@@ -684,13 +739,15 @@ class TextEditingEngine(
         currentWordTouchPoints: CopyOnWriteArrayList<TouchPoint>? = null,
         onStateUpdated: () -> Unit
     ): Boolean {
-        val before = safeGetTextBeforeCursor(ic, 80)?.toString() ?: ""
+        val surrounding = safeGetSurroundingOrNull(ic, 80, 8)
+        val before = surrounding?.before ?: safeGetTextBeforeCursor(ic, 80)?.toString() ?: ""
         val hasPendingToken = before.isNotEmpty() && !before.last().isWhitespace()
         val rawTokens = before.split(" ", "\n", "\t").filter { it.isNotEmpty() }
 
         var pendingCorrection: Triple<String, String, Pair<String?, String?>>? = null
         var pendingLearnToken: Triple<String, String, Pair<String?, String?>>? = null
         val touchSnapshot = currentWordTouchPoints?.let { ArrayList(it) } ?: emptyList()
+        var cachedTextAfter: String? = surrounding?.after
 
         if (hasPendingToken && rawTokens.isNotEmpty()) {
             val rawOriginalToken = rawTokens.last()
@@ -698,7 +755,7 @@ class TextEditingEngine(
             val (prev1Clean, prev2Clean) = WordSanitizer.extractPreviousContext(before, hasActiveCurrentToken = true)
 
             if (autoCorrect && autoCorrectForField) {
-                val textAfter = safeGetTextAfterCursor(ic, 1)?.toString() ?: ""
+                val textAfter = cachedTextAfter ?: (safeGetTextAfterCursor(ic, 1)?.toString() ?: "").also { cachedTextAfter = it }
                 val isMidWord = textAfter.firstOrNull()?.isLetterOrDigit() == true
                 if (!isMidWord && rawOriginalToken != lastUndoneCorrection && !(currentClean.isNotEmpty() && currentClean == lastUndoneCorrection)) {
                     val correction = predictionEngine.getAutocorrection(
@@ -726,7 +783,7 @@ class TextEditingEngine(
             val (currentClean, correctedText, prevPair) = pendingCorrection
             if (isEditorAction) {
                 val replaced = withBatchEdit(ic) {
-                    replaceLastWordInternal(correctedText, ic)
+                    replaceLastWordInternal(correctedText, ic, knownBefore = before, knownAfter = cachedTextAfter)
                 }
                 performedAutocorrect = replaced
                 lastAutoCorrection = null
@@ -736,7 +793,7 @@ class TextEditingEngine(
             } else {
                 var replacedInBatch = false
                 val committed = withBatchEdit(ic) {
-                    replacedInBatch = replaceLastWordInternal(correctedText, ic)
+                    replacedInBatch = replaceLastWordInternal(correctedText, ic, knownBefore = before, knownAfter = cachedTextAfter)
                     if (!replacedInBatch) false else safeCommitText(ic, "\n")
                 }
                 if (committed && replacedInBatch) {

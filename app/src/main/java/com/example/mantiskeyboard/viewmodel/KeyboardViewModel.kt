@@ -20,7 +20,9 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -235,11 +237,11 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     // --- Lógica de Negocio / UI ---
 
     fun loadFloatingSettings(context: Context) {
+        val appContext = context.applicationContext
+        val isLandscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         viewModelScope.launch(Dispatchers.IO) {
-            val prefs = ThemeUtils.getDataStore(context).data.first()
-            val config = context.resources.configuration
+            val prefs = ThemeUtils.getDataStore(appContext).data.first()
             val autoLandscape = prefs[ThemeUtils.AUTO_FLOATING_IN_LANDSCAPE] ?: true
-            val isLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
 
             if (autoLandscape && isLandscape) {
                 _isFloatingMode.value = true
@@ -254,7 +256,7 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
             _panelQuickActions.value = QuickActionId.parsePanelOrder(prefs[ThemeUtils.FUNCTIONS_PANEL_ORDER])
             _barQuickActions.value = QuickActionId.parseBarSlots(prefs[ThemeUtils.SUGGESTIONS_BAR_SHORTCUTS])
         }
-        observeQuickActionsConfig(context)
+        observeQuickActionsConfig(appContext)
     }
 
     fun observeQuickActionsConfig(context: Context) {
@@ -262,11 +264,20 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         quickActionsObserverStarted = true
         val appContext = context.applicationContext
         viewModelScope.launch(Dispatchers.IO) {
-            ThemeUtils.getDataStore(appContext).data.collect { prefs ->
-                syncPersistedLayoutType(ThemeUtils.getLayoutType(prefs))
-                _panelQuickActions.value = QuickActionId.parsePanelOrder(prefs[ThemeUtils.FUNCTIONS_PANEL_ORDER])
-                _barQuickActions.value = QuickActionId.parseBarSlots(prefs[ThemeUtils.SUGGESTIONS_BAR_SHORTCUTS])
-            }
+            ThemeUtils.getDataStore(appContext).data
+                .map { prefs ->
+                    Triple(
+                        ThemeUtils.getLayoutType(prefs),
+                        prefs[ThemeUtils.FUNCTIONS_PANEL_ORDER],
+                        prefs[ThemeUtils.SUGGESTIONS_BAR_SHORTCUTS]
+                    )
+                }
+                .distinctUntilChanged()
+                .collect { (layoutType, panelOrderRaw, barShortcutsRaw) ->
+                    syncPersistedLayoutType(layoutType)
+                    _panelQuickActions.value = QuickActionId.parsePanelOrder(panelOrderRaw)
+                    _barQuickActions.value = QuickActionId.parseBarSlots(barShortcutsRaw)
+                }
         }
     }
 
@@ -301,9 +312,10 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
 
     fun setFloatingMode(enabled: Boolean, context: Context? = null) {
         _isFloatingMode.value = enabled
-        if (context != null) {
+        val appContext = context?.applicationContext
+        if (appContext != null) {
             viewModelScope.launch(Dispatchers.IO) {
-                ThemeUtils.getDataStore(context).edit { prefs ->
+                ThemeUtils.getDataStore(appContext).edit { prefs ->
                     prefs[ThemeUtils.FLOATING_KEYBOARD_ENABLED] = enabled
                 }
             }
@@ -320,8 +332,9 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     fun toggleSplitMode(context: Context) {
         val newState = !_isSplitMode.value
         _isSplitMode.value = newState
+        val appContext = context.applicationContext
         viewModelScope.launch(Dispatchers.IO) {
-            ThemeUtils.getDataStore(context).edit { prefs ->
+            ThemeUtils.getDataStore(appContext).edit { prefs ->
                 prefs[ThemeUtils.SPLIT_KEYBOARD_ENABLED] = newState
             }
         }
@@ -439,9 +452,10 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     fun updateFloatingPosition(x: Float, y: Float, context: Context? = null) {
         _floatingOffsetX.value = x
         _floatingOffsetY.value = y
-        if (context != null) {
+        val appContext = context?.applicationContext
+        if (appContext != null) {
             viewModelScope.launch(Dispatchers.IO) {
-                ThemeUtils.getDataStore(context).edit { prefs ->
+                ThemeUtils.getDataStore(appContext).edit { prefs ->
                     prefs[ThemeUtils.FLOATING_KEYBOARD_X] = x
                     prefs[ThemeUtils.FLOATING_KEYBOARD_Y] = y
                 }
@@ -452,9 +466,10 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     fun updateFloatingScale(scale: Float, context: Context? = null) {
         val clampedScale = scale.coerceIn(0.60f, 1.25f)
         _floatingScale.value = clampedScale
-        if (context != null) {
+        val appContext = context?.applicationContext
+        if (appContext != null) {
             viewModelScope.launch(Dispatchers.IO) {
-                ThemeUtils.getDataStore(context).edit { prefs ->
+                ThemeUtils.getDataStore(appContext).edit { prefs ->
                     prefs[ThemeUtils.FLOATING_KEYBOARD_SCALE] = clampedScale
                 }
             }
@@ -501,10 +516,17 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
             loadCredentials(context)
         }
         if (view != "emoji") {
+            val needsEmojiReset = _emojiSearchQuery.value.isNotEmpty() ||
+                _isEmojiSearchActive.value ||
+                isShowingStaleEmojiSearchList()
             _emojiSearchQuery.value = ""
             _isEmojiSearchActive.value = false
+            if (needsEmojiReset) {
+                updateFilteredEmojiList()
+            }
         } else {
             commitPendingRecentEmojis()
+            ensureEmojiListPopulated()
         }
         if (view != "clipboard") {
             _editingClipboardItem.value = null
@@ -579,11 +601,27 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         cancelClipboardEdit()
     }
 
+    private fun isShowingStaleEmojiSearchList(): Boolean {
+        val current = _filteredEmojiList.value
+        if (current.isEmpty()) return EmojiProvider.flatGridItems.isNotEmpty()
+        val first = current.firstOrNull()
+        return first is EmojiProvider.EmojiGridItem.Header && first.name == "Resultados"
+    }
+
+    fun ensureEmojiListPopulated() {
+        if (_emojiSearchQuery.value.isEmpty() && isShowingStaleEmojiSearchList()) {
+            updateFilteredEmojiList()
+        }
+    }
+
     fun setEmojiSearchActive(active: Boolean) {
         _isEmojiSearchActive.value = active
-        if (!active && _emojiSearchQuery.value.isNotEmpty()) {
+        if (!active) {
+            val hadQuery = _emojiSearchQuery.value.isNotEmpty()
             _emojiSearchQuery.value = ""
-            updateFilteredEmojiList()
+            if (hadQuery || isShowingStaleEmojiSearchList()) {
+                updateFilteredEmojiList()
+            }
         }
     }
 
@@ -601,7 +639,7 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     }
 
     fun clearInternalInputCapture(preserveCredentialsSearch: Boolean = false) {
-        if (_isEmojiSearchActive.value || _emojiSearchQuery.value.isNotEmpty()) {
+        if (_isEmojiSearchActive.value || _emojiSearchQuery.value.isNotEmpty() || isShowingStaleEmojiSearchList()) {
             _isEmojiSearchActive.value = false
             _emojiSearchQuery.value = ""
             updateFilteredEmojiList()
@@ -648,7 +686,7 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
             updateEmojiSearchQuery(_emojiSearchQuery.value + text)
         } else if (isCredentialsSearchCapturing()) {
             updateCredentialsSearchQuery(_credentialsSearchQuery.value + text)
-        } else {
+        } else if (_currentView.value == "keyboard") {
             clearStaleCaptureIfOnKeyboard()
             onActionRequested?.invoke(Action.InsertText(text))
         }
@@ -680,7 +718,7 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
             } else {
                 setCredentialsSearchActive(false)
             }
-        } else {
+        } else if (_currentView.value == "keyboard") {
             clearStaleCaptureIfOnKeyboard()
             onActionRequested?.invoke(Action.DeleteBackward)
         }
@@ -717,7 +755,7 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
             }
         } else if (isSearchModeActive()) {
             onDelete()
-        } else {
+        } else if (_currentView.value == "keyboard") {
             clearStaleCaptureIfOnKeyboard()
             onActionRequested?.invoke(Action.DeleteWordBackward)
         }
@@ -730,7 +768,7 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
             setEmojiSearchActive(false)
         } else if (isCredentialsSearchCapturing()) {
             setCredentialsSearchActive(false)
-        } else {
+        } else if (_currentView.value == "keyboard") {
             clearStaleCaptureIfOnKeyboard()
             onActionRequested?.invoke(Action.InsertNewLine)
         }

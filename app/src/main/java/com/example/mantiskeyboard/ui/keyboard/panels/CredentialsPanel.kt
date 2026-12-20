@@ -144,6 +144,12 @@ fun CredentialsPanel(
     val isKeyboardUnlocked by CredentialsManager.isKeyboardUnlocked.collectAsState()
     val isLocked = requireBiometricKeyboard && !isKeyboardUnlocked
 
+    LaunchedEffect(isLocked, isCredentialsSearchActive) {
+        if (isLocked && isCredentialsSearchActive) {
+            viewModel?.setCredentialsSearchActive(false)
+        }
+    }
+
     val listState = rememberLazyListState()
 
     LaunchedEffect(filteredCredentials, isLocked) {
@@ -365,7 +371,11 @@ fun CredentialsPanel(
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                items(filteredCredentials, key = { it.id }) { item ->
+                                items(
+                                    items = filteredCredentials,
+                                    key = { it.id },
+                                    contentType = { "credential" }
+                                ) { item ->
                                     CredentialKeyboardCard(
                                         item = item,
                                         theme = theme,

@@ -235,4 +235,18 @@ class EmojiSearchTest {
             EmojiProvider.setEmojiSupportEvaluatorForTest(null)
         }
     }
+
+    @Test
+    fun testMoyaiPresentInObjetosCategoryAndSearchable() {
+        val moyai = "\uD83D\uDDFF" // 🗿
+        val objetosCategory = EmojiProvider.categories.firstOrNull { it.name == "Objetos" }
+        assertNotNull("Debe existir la categoría Objetos", objetosCategory)
+        assertTrue("El emoji 🗿 debe estar incluido en la categoría Objetos", objetosCategory!!.emojis.contains(moyai))
+        assertTrue(
+            "El emoji 🗿 debe aparecer en flatGridItems bajo Objetos",
+            EmojiProvider.flatGridItems.any { it is EmojiProvider.EmojiGridItem.Emoji && it.code == moyai && it.category == "Objetos" }
+        )
+        assertTrue("Buscar 'moyai' debe encontrar 🗿", EmojiProvider.searchEmojis("moyai", locale = "es").contains(moyai))
+        assertTrue("Buscar 'cara de piedra' debe encontrar 🗿", EmojiProvider.searchEmojis("cara de piedra", locale = "es").contains(moyai))
+    }
 }

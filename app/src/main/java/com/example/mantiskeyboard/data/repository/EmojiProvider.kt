@@ -346,7 +346,8 @@ object EmojiProvider {
         "🥳" to listOf("fiesta", "cumple", "cumpleaños", "celebrar"),
         "💰" to listOf("dinero", "plata", "efectivo"),
         "😴" to listOf("sueño", "dormir", "cansado"),
-        "🤔" to listOf("pensar", "duda", "hmm")
+        "🤔" to listOf("pensar", "duda", "hmm"),
+        "🗿" to listOf("moyai", "moai", "piedra", "cara de piedra")
     )
 
     private val slangKeywordsEn = mapOf(
@@ -364,7 +365,8 @@ object EmojiProvider {
         "🥳" to listOf("party", "birthday", "celebrate"),
         "💰" to listOf("money", "cash", "rich"),
         "😴" to listOf("sleep", "sleepy", "tired"),
-        "🤔" to listOf("think", "hmm", "wonder")
+        "🤔" to listOf("think", "hmm", "wonder"),
+        "🗿" to listOf("moyai", "moai", "stone face")
     )
 
     private val stopWordsEs = setOf(

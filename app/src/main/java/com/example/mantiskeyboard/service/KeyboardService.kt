@@ -42,6 +42,7 @@ import androidx.core.content.edit
 import androidx.core.graphics.ColorUtils
 import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.inputmethod.EditorInfoCompat
 import androidx.core.view.inputmethod.InputConnectionCompat
 import androidx.core.view.inputmethod.InputContentInfoCompat
@@ -382,13 +383,16 @@ class KeyboardService : InputMethodService(),
     private var screenshotObserver: ContentObserver? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    @Volatile private var hasLoadedLastProcessedScreenshotUri: Boolean = false
+
     private var lastProcessedScreenshotUri: String?
         get() {
-            if (inMemoryLastProcessedScreenshotUri != null) return inMemoryLastProcessedScreenshotUri
+            if (hasLoadedLastProcessedScreenshotUri) return inMemoryLastProcessedScreenshotUri
             return try {
                 val prefs = getSharedPreferences("mantis_keyboard_prefs", MODE_PRIVATE)
                 val stored = prefs.getString("last_processed_screenshot_uri", null)
                 inMemoryLastProcessedScreenshotUri = stored
+                hasLoadedLastProcessedScreenshotUri = true
                 stored
             } catch (_: Exception) {
                 null
@@ -396,16 +400,19 @@ class KeyboardService : InputMethodService(),
         }
         set(value) {
             inMemoryLastProcessedScreenshotUri = value
-            try {
-                val prefs = getSharedPreferences("mantis_keyboard_prefs", MODE_PRIVATE)
-                prefs.edit {
-                    if (value == null) {
-                        remove("last_processed_screenshot_uri")
-                    } else {
-                        putString("last_processed_screenshot_uri", value)
+            hasLoadedLastProcessedScreenshotUri = true
+            serviceScope.launch(Dispatchers.IO) {
+                try {
+                    val prefs = getSharedPreferences("mantis_keyboard_prefs", MODE_PRIVATE)
+                    prefs.edit {
+                        if (value == null) {
+                            remove("last_processed_screenshot_uri")
+                        } else {
+                            putString("last_processed_screenshot_uri", value)
+                        }
                     }
-                }
-            } catch (_: Exception) {}
+                } catch (_: Exception) {}
+            }
         }
 
     fun scheduleScreenshotCheck(delayMs: Long = 300L, retryCount: Int = 0) {
@@ -599,17 +606,19 @@ class KeyboardService : InputMethodService(),
         set(value) {
             cachedLastUsedClipboardText = value
             hasLoadedLastUsedClipboardText = true
-            try {
-                val prefs = getSharedPreferences("mantis_keyboard_prefs", MODE_PRIVATE)
-                prefs.edit {
-                    if (value == null) {
-                        remove("last_used_clipboard_text")
-                    } else {
-                        putString("last_used_clipboard_text", value)
+            serviceScope.launch(Dispatchers.IO) {
+                try {
+                    val prefs = getSharedPreferences("mantis_keyboard_prefs", MODE_PRIVATE)
+                    prefs.edit {
+                        if (value == null) {
+                            remove("last_used_clipboard_text")
+                        } else {
+                            putString("last_used_clipboard_text", value)
+                        }
                     }
+                } catch (e: Exception) {
+                    e.printStackTrace()
                 }
-            } catch (e: Exception) {
-                e.printStackTrace()
             }
         }
     internal var symbolsTypedCount = 0
@@ -724,7 +733,7 @@ class KeyboardService : InputMethodService(),
 
     private fun handleOrientationFloatingMode(config: Configuration) {
         predictionEngine.setLandscapeMode(config.orientation == Configuration.ORIENTATION_LANDSCAPE)
-        serviceScope.launch {
+        serviceScope.launch(Dispatchers.IO) {
             val prefs = dataStore.data.first()
             val autoLandscape = prefs[ThemeUtils.AUTO_FLOATING_IN_LANDSCAPE] ?: true
             val isFloating = viewModel.isFloatingMode.value
@@ -824,6 +833,17 @@ class KeyboardService : InputMethodService(),
 
         serviceScope.launch(Dispatchers.IO) {
             EmojiProvider.initialize(this@KeyboardService)
+            try {
+                val prefs = getSharedPreferences("mantis_keyboard_prefs", MODE_PRIVATE)
+                if (!hasLoadedLastUsedClipboardText) {
+                    cachedLastUsedClipboardText = prefs.getString("last_used_clipboard_text", null)
+                    hasLoadedLastUsedClipboardText = true
+                }
+                if (!hasLoadedLastProcessedScreenshotUri) {
+                    inMemoryLastProcessedScreenshotUri = prefs.getString("last_processed_screenshot_uri", null)
+                    hasLoadedLastProcessedScreenshotUri = true
+                }
+            } catch (_: Exception) {}
         }
 
         serviceScope.launch {
@@ -981,8 +1001,20 @@ class KeyboardService : InputMethodService(),
         }
     }
 
+    private var lastAppliedFloatingWindowMode: Boolean? = null
+
+    private fun getSystemNavBarBottomPx(): Int {
+        val decor = window?.window?.decorView ?: return 0
+        val rootInsets = decor.rootWindowInsets ?: return 0
+        return WindowInsetsCompat.toWindowInsetsCompat(rootInsets, decor)
+            .getInsets(WindowInsetsCompat.Type.navigationBars())
+            .bottom
+            .coerceAtLeast(0)
+    }
+
     override fun onComputeInsets(outInsets: Insets) {
         super.onComputeInsets(outInsets)
+        val navBarBottomPx = getSystemNavBarBottomPx()
         if (viewModel.isFloatingMode.value) {
             val decorHeight = window?.window?.decorView?.height ?: 0
             outInsets.contentTopInsets = decorHeight
@@ -991,24 +1023,27 @@ class KeyboardService : InputMethodService(),
             val density = resources.displayMetrics.density
             val screenWidth = resources.displayMetrics.widthPixels
             val screenHeight = resources.displayMetrics.heightPixels
+            val maxTouchableBottom = (screenHeight - navBarBottomPx).coerceAtLeast(0)
 
             val cardRect = viewModel.floatingCardRect.value
             if (cardRect != null && !cardRect.isEmpty) {
                 outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
 
                 if (viewModel.clipboardItemWithOptions.value != null) {
-                    // Si el menú de opciones del portapapeles está activo, capturar toda la pantalla
-                    outInsets.touchableRegion.set(0, 0, screenWidth, screenHeight)
+                    // Capturar pantalla sin bloquear la barra de navegación inferior de 3 botones
+                    outInsets.touchableRegion.set(0, 0, screenWidth, maxTouchableBottom)
                 } else {
                     // Margen superior holgado (300dp) para cubrir emergentes grandes de long press de emojis y teclas
                     val topMarginPx = (300 * density).toInt()
                     val sideMarginPx = (40 * density).toInt()
 
+                    val top = maxOf(0, cardRect.top - topMarginPx)
+                    val bottom = minOf(maxTouchableBottom, cardRect.bottom + sideMarginPx).coerceAtLeast(top)
                     val expandedRect = android.graphics.Rect(
                         maxOf(0, cardRect.left - sideMarginPx),
-                        maxOf(0, cardRect.top - topMarginPx),
+                        top,
                         minOf(screenWidth, cardRect.right + sideMarginPx),
-                        minOf(screenHeight, cardRect.bottom + sideMarginPx)
+                        bottom
                     )
                     outInsets.touchableRegion.set(expandedRect)
                 }
@@ -1021,11 +1056,13 @@ class KeyboardService : InputMethodService(),
                 val topMarginPx = (300 * density).toInt()
                 val sideMarginPx = (40 * density).toInt()
 
+                val top = maxOf(0, centerY - cardHeightPx / 2 - topMarginPx)
+                val bottom = minOf(maxTouchableBottom, centerY + cardHeightPx / 2 + sideMarginPx).coerceAtLeast(top)
                 outInsets.touchableRegion.set(
                     maxOf(0, centerX - cardWidthPx / 2 - sideMarginPx),
-                    maxOf(0, centerY - cardHeightPx / 2 - topMarginPx),
+                    top,
                     minOf(screenWidth, centerX + cardWidthPx / 2 + sideMarginPx),
-                    minOf(screenHeight, centerY + cardHeightPx / 2 + sideMarginPx)
+                    bottom
                 )
             }
         } else if (viewModel.isResizeMode.value) {
@@ -1039,60 +1076,78 @@ class KeyboardService : InputMethodService(),
                 outInsets.visibleTopInsets = top
             }
             if (decorHeight > 0 && screenWidth > 0) {
+                val maxTouchableBottom = (decorHeight - navBarBottomPx).coerceAtLeast(0)
                 outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
-                outInsets.touchableRegion.set(0, 0, screenWidth, decorHeight)
+                outInsets.touchableRegion.set(0, 0, screenWidth, maxTouchableBottom)
             }
         }
     }
 
     private fun updateImeWindowForFloatingMode(isFloating: Boolean) {
         predictionEngine.setFloatingMode(isFloating)
-        window?.window?.let { win ->
-            val params = win.attributes
-            if (isFloating) {
-                // Modo Flotante Real: Ventana de pantalla completa con Insets Region para passthrough perfecto
-                win.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
-                win.setGravity(android.view.Gravity.FILL)
-                win.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
-                win.decorView.setBackgroundColor(Color.TRANSPARENT)
-                @Suppress("DEPRECATION")
-                win.navigationBarColor = Color.TRANSPARENT
-                @Suppress("DEPRECATION")
-                win.statusBarColor = Color.TRANSPARENT
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    win.setBackgroundBlurRadius(0)
-                }
-
-                win.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN)
-                win.clearFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
-
-                params.x = 0
-                params.y = 0
-                win.attributes = params
-            } else {
-                // Modo Anclado (Docked): Restablecer alineación inferior y tamaño manteniendo ventana transparente
-                win.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT)
-                win.setGravity(android.view.Gravity.BOTTOM)
-                win.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
-                win.decorView.setBackgroundColor(Color.TRANSPARENT)
-                win.clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
-
-                params.x = 0
-                params.y = 0
-                win.attributes = params
-                win.decorView.post {
-                    win.decorView.requestLayout()
-                    win.decorView.requestApplyInsets()
-                }
-            }
-
-            // Garantizar en ambos modos (flotante y anclado) que la ventana del IME nunca oscurezca el fondo
+        val win = window?.window ?: return
+        val wasFloating = lastAppliedFloatingWindowMode
+        if (wasFloating == isFloating) {
             win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             win.setDimAmount(0f)
+            win.decorView.requestApplyInsets()
+            return
         }
+        lastAppliedFloatingWindowMode = isFloating
+
+        if (isFloating) {
+            // Modo Flotante Real: Ventana de pantalla completa con Insets Region para passthrough perfecto
+            win.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+            win.setGravity(android.view.Gravity.FILL)
+            win.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            win.decorView.setBackgroundColor(Color.TRANSPARENT)
+            @Suppress("DEPRECATION")
+            win.navigationBarColor = Color.TRANSPARENT
+            @Suppress("DEPRECATION")
+            win.statusBarColor = Color.TRANSPARENT
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                win.setBackgroundBlurRadius(0)
+            }
+
+            win.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN)
+            win.clearFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
+
+            val params = win.attributes
+            if (params.x != 0 || params.y != 0) {
+                params.x = 0
+                params.y = 0
+                win.attributes = params
+            }
+        } else {
+            // Modo Anclado (Docked): aplicar configuración inicial o al volver desde modo flotante
+            win.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT)
+            win.setGravity(android.view.Gravity.BOTTOM)
+            win.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            win.decorView.setBackgroundColor(Color.TRANSPARENT)
+            win.clearFlags(
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+            )
+            val params = win.attributes
+            params.x = 0
+            params.y = 0
+            win.attributes = params
+            win.decorView.post {
+                win.decorView.requestLayout()
+                win.decorView.requestApplyInsets()
+            }
+        }
+
+        // Garantizar en ambos modos (flotante y anclado) que la ventana del IME nunca oscurezca el fondo
+        win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        win.setDimAmount(0f)
     }
 
     override fun onCreateInputView(): View {
+        lastAppliedFloatingWindowMode = null
+        mComposeView?.disposeComposition()
+        mComposeView = null
         window?.window?.let { win ->
             win.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
             win.decorView.setBackgroundColor(Color.TRANSPARENT)
@@ -1143,10 +1198,20 @@ class KeyboardService : InputMethodService(),
         if (::predictionEngine.isInitialized) {
             predictionEngine.flushPendingWrites(blocking = false)
         }
+        if (::viewModel.isInitialized) {
+            viewModel.onActionRequested = null
+        }
         serviceScope.cancel()
         
+        lastAppliedFloatingWindowMode = null
         mKeyboardView = null
+        mComposeView?.disposeComposition()
         mComposeView = null
+        window?.window?.decorView?.let { decor ->
+            decor.setViewTreeLifecycleOwner(null)
+            decor.setViewTreeViewModelStoreOwner(null)
+            decor.setViewTreeSavedStateRegistryOwner(null)
+        }
         
         if (mLifecycleRegistry.currentState.isAtLeast(Lifecycle.State.CREATED) &&
             mLifecycleRegistry.currentState != Lifecycle.State.DESTROYED
@@ -1248,6 +1313,7 @@ class KeyboardService : InputMethodService(),
         predictionEngine.flushPendingWrites(blocking = false)
 
         symbolsTypedCount = 0
+        viewModel.clearInternalInputCapture()
         if (resetOnCloseEnabled) {
             mKeyboardView?.let {
                 it.capsLock = false
@@ -1275,15 +1341,14 @@ class KeyboardService : InputMethodService(),
         }
         viewModel.cancelResizeMode()
         viewModel.setClipboardItemWithOptions(null)
+        mKeyboardView?.resetState()
         val preserveCredsSearch = viewModel.currentView.value == "credentials" && viewModel.isCredentialsSearchActive.value
         if (resetOnCloseEnabled && finishingInput && !preserveCredsSearch) {
             viewModel.setCurrentView("keyboard")
-            mKeyboardView?.resetState()
         } else if (finishingInput) {
             viewModel.clearInternalInputCapture(
                 preserveCredentialsSearch = preserveCredsSearch
             )
-            mKeyboardView?.resetState()
         }
     }
 
@@ -1322,6 +1387,9 @@ class KeyboardService : InputMethodService(),
         textEditingEngine.resetSessionState()
         mKeyboardView?.resetState()
         viewModel.clearInternalInputCapture()
+        if (isInputViewShown) {
+            requestHideSelf(0)
+        }
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
@@ -1485,14 +1553,17 @@ class KeyboardService : InputMethodService(),
         }
     }
 
+    private var lastInternalTextMutationUptimeMs: Long = 0L
+
     private fun dispatchSuggestionsUpdateIfNeeded(force: Boolean) {
         val ic = currentInputConnection
         val textBefore = ic?.getTextBeforeCursor(100, 0)?.toString() ?: ""
         val isShifted = mKeyboardView?.shifted == true
-        val shouldCapitalize = if (isShifted) {
-            true
-        } else {
-            (ic?.getCursorCapsMode(TextUtils.CAP_MODE_SENTENCES or TextUtils.CAP_MODE_WORDS) ?: 0) != 0
+        val isMidWord = textBefore.isNotEmpty() && !textBefore.last().isWhitespace()
+        val shouldCapitalize = when {
+            isShifted -> true
+            isMidWord -> false
+            else -> (ic?.getCursorCapsMode(TextUtils.CAP_MODE_SENTENCES or TextUtils.CAP_MODE_WORDS) ?: 0) != 0
         }
         val queryKey = textBefore to shouldCapitalize
 
@@ -1654,13 +1725,21 @@ class KeyboardService : InputMethodService(),
         candidatesStart: Int, candidatesEnd: Int
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
-        updateShiftState()
         if (newSelStart == 0 && newSelEnd == 0) {
+            updateShiftState()
             currentWordTouchPoints.clear()
             updateSuggestions(force = true)
-        } else {
-            updateSuggestions(force = false)
+            return
         }
+        // Evitar tormenta de IPCs duplicados cuando la app destino simplemente hace eco
+        // de nuestra propia escritura reciente (handleChar/handleDelete ya actualizaron estado y sugerencias).
+        val recentlyMutatedInternally = newSelStart == newSelEnd &&
+            (android.os.SystemClock.uptimeMillis() - lastInternalTextMutationUptimeMs) < 90L
+        if (recentlyMutatedInternally) {
+            return
+        }
+        updateShiftState()
+        updateSuggestions(force = false)
     }
 
     private var consecutiveInputConnectionFailures = 0
@@ -1706,6 +1785,7 @@ class KeyboardService : InputMethodService(),
         pendingGestureState = null
         cachedLiveGestureContext = null
         val isSeparator = text == " " || text == "\n"
+        val isSingleLetter = text.length == 1 && text[0].isLetter()
         val succeeded = textEditingEngine.handleChar(
             text = text,
             ic = ic,
@@ -1718,7 +1798,12 @@ class KeyboardService : InputMethodService(),
             symbolsTypedCount = symbolsTypedCount,
             onSymbolsTypedCountChanged = { symbolsTypedCount = it },
             onStateUpdated = {
-                updateShiftState()
+                lastInternalTextMutationUptimeMs = android.os.SystemClock.uptimeMillis()
+                if (isSingleLetter) {
+                    updateShiftStateAfterLetter()
+                } else {
+                    updateShiftState()
+                }
                 updateSuggestions(immediate = isSeparator)
             }
         )
@@ -1740,8 +1825,12 @@ class KeyboardService : InputMethodService(),
             currentWordTouchPoints = currentWordTouchPoints,
             symbolsTypedCount = symbolsTypedCount,
             allowPersonalizedLearning = allowPersonalizedLearning,
+            onDeleteFeedbackFallback = {
+                FeedbackManager.triggerFeedback(this@KeyboardService, FeedbackManager.HapticType.DELETE)
+            },
             onSymbolsTypedCountChanged = { symbolsTypedCount = it },
             onStateUpdated = {
+                lastInternalTextMutationUptimeMs = android.os.SystemClock.uptimeMillis()
                 updateShiftState()
                 updateSuggestions()
             }
@@ -1761,7 +1850,11 @@ class KeyboardService : InputMethodService(),
             ic = ic,
             keyboardView = mKeyboardView,
             currentWordTouchPoints = currentWordTouchPoints,
+            onDeleteFeedbackFallback = {
+                FeedbackManager.triggerFeedback(this@KeyboardService, FeedbackManager.HapticType.DELETE)
+            },
             onStateUpdated = {
+                lastInternalTextMutationUptimeMs = android.os.SystemClock.uptimeMillis()
                 updateShiftState()
                 updateSuggestions()
             }
@@ -2095,9 +2188,40 @@ class KeyboardService : InputMethodService(),
         }
         pendingGestureState = null
         currentWordTouchPoints.clear()
+        // Evitar enviar DPAD_LEFT/RIGHT en los extremos del texto para no desplazar el foco D-pad fuera del campo.
+        // En Android 12+ usamos getSurroundingText(1, 1, 0) para resolver selección y borde en un único IPC.
+        var checkedViaSurrounding = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val surrounding = try { ic.getSurroundingText(1, 1, 0) } catch (_: Throwable) { null }
+            if (surrounding != null) {
+                checkedViaSurrounding = true
+                val text = surrounding.text
+                val selStart = minOf(surrounding.selectionStart, surrounding.selectionEnd).coerceIn(0, text.length)
+                val selEnd = maxOf(surrounding.selectionStart, surrounding.selectionEnd).coerceIn(selStart, text.length)
+                val hasSelection = selEnd > selStart
+                if (!hasSelection) {
+                    if (direction < 0 && selStart == 0) return
+                    if (direction > 0 && selEnd >= text.length) return
+                }
+            }
+        }
+        if (!checkedViaSurrounding) {
+            val hasSelection = try { !ic.getSelectedText(0).isNullOrEmpty() } catch (_: Throwable) { false }
+            if (!hasSelection) {
+                if (direction < 0) {
+                    val before = try { ic.getTextBeforeCursor(1, 0) } catch (_: Throwable) { null }
+                    if (before != null && before.isEmpty()) return
+                } else if (direction > 0) {
+                    val after = try { ic.getTextAfterCursor(1, 0) } catch (_: Throwable) { null }
+                    if (after != null && after.isEmpty()) return
+                }
+            }
+        }
         val keyCode = if (direction > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
         val sent = TextEditingEngine.sendSoftDownUpKeyEvents(ic, keyCode)
-        handleInputConnectionResult("moveCursor", icPresent = true, succeeded = sent)
+        if (!sent && (!isInputSessionActive || currentInputEditorInfo == null)) {
+            handleInputConnectionResult("moveCursor", icPresent = true, succeeded = false)
+        }
     }
 
     fun dismissClipboardSuggestion(item: ClipboardItem) {
@@ -2187,6 +2311,21 @@ class KeyboardService : InputMethodService(),
         } catch (e: Exception) {
             e.printStackTrace()
             Toast.makeText(this, getString(R.string.toast_image_insert_failed), Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun updateShiftStateAfterLetter() {
+        val ei = currentInputEditorInfo ?: return
+        if (!autoCapitalize) return
+        val view = mKeyboardView ?: return
+        if (view.layoutMode != KeyboardLayoutEngine.LayoutMode.ALPHA || view.capsLock) return
+        val inputType = ei.inputType
+        val isAllCapsField = (inputType and InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_TEXT &&
+            (inputType and InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS) != 0
+        if (isAllCapsField) {
+            if (!view.shifted) view.shifted = true
+        } else if (view.shifted) {
+            view.shifted = false
         }
     }
 

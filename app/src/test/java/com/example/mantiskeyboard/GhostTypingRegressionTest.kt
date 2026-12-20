@@ -484,4 +484,101 @@ class GhostTypingRegressionTest {
 
         bmp.recycle()
     }
+
+    @Test
+    fun keyboardView_disablingViewMidDeleteCancelsRepeatLoop() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val view = KeyboardView(context)
+        val widthSpec = MeasureSpec.makeMeasureSpec(1080, MeasureSpec.EXACTLY)
+        val heightSpec = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+        view.measure(widthSpec, heightSpec)
+        view.layout(0, 0, view.measuredWidth, view.measuredHeight)
+
+        var deleteCount = 0
+        view.listener = object : KeyboardView.Listener {
+            override fun onChar(text: String) {}
+            override fun onDelete() {
+                deleteCount++
+                // Simula que onDelete() cerró la búsqueda del panel y deshabilitó KeyboardView antes del ACTION_UP
+                view.isEnabled = false
+            }
+            override fun onEnter() {}
+            override fun onLongPressSelect(char: String) {}
+            override fun onSymbolPageChange(page: String) {}
+        }
+
+        val keyDel = view.allKeys.first { it.type == KeyboardLayoutEngine.KeyType.DELETE }
+        val down = MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_DOWN, keyDel.cx, keyDel.cy, 0)
+        view.onTouchEvent(down)
+        down.recycle()
+
+        assertEquals("Solo debe dispararse el borrado inicial que cerró la búsqueda", 1, deleteCount)
+        shadowOf(Looper.getMainLooper()).idleFor(1500, TimeUnit.MILLISECONDS)
+        assertEquals("No debe quedarse el borrado en bucle tras deshabilitar KeyboardView", 1, deleteCount)
+    }
+
+    @Test
+    fun keyboardViewModel_closingSearchViaDeleteNeverLeaksDeleteToExternalField() {
+        val viewModel = KeyboardViewModel()
+        val leakedActions = mutableListOf<KeyboardViewModel.Action>()
+        viewModel.onActionRequested = { leakedActions.add(it) }
+
+        // 1. Panel de emojis con búsqueda vacía
+        viewModel.setCurrentView("emoji")
+        viewModel.setEmojiSearchActive(true)
+        viewModel.onDelete() // Cierra la búsqueda
+        assertFalse(viewModel.isEmojiSearchActive.value)
+        viewModel.onDelete() // Repetición tardía de delete antes de soltar el dedo
+        viewModel.onDeleteWord()
+        viewModel.onCharTyped("a")
+        viewModel.onEnter()
+        assertTrue("Cerrar búsqueda de emojis no debe filtrar acciones al campo externo: $leakedActions", leakedActions.isEmpty())
+
+        // 2. Panel de contraseñas con búsqueda vacía
+        viewModel.setCurrentView("credentials")
+        viewModel.setCredentialsSearchActive(true)
+        viewModel.onDelete() // Cierra la búsqueda
+        assertFalse(viewModel.isCredentialsSearchActive.value)
+        viewModel.onDelete()
+        viewModel.onDeleteWord()
+        assertTrue("Cerrar búsqueda de contraseñas no debe filtrar acciones al campo externo: $leakedActions", leakedActions.isEmpty())
+    }
+
+    @Test
+    fun keyboardViewModel_leavingEmojiViewWhileSearchingRestoresFullEmojiCatalog() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        com.example.mantiskeyboard.data.repository.EmojiProvider.initialize(context)
+
+        val viewModel = KeyboardViewModel()
+        viewModel.updateRecentEmojis(listOf("😀"))
+
+        viewModel.setCurrentView("emoji")
+        viewModel.setEmojiSearchActive(true)
+        viewModel.updateEmojiSearchQuery("zzznomatchxyz")
+
+        // Esperar a que la búsqueda sin resultados actualice _filteredEmojiList
+        val emptyDeadline = System.currentTimeMillis() + 5_000L
+        while (viewModel.filteredEmojiList.value.isNotEmpty() && System.currentTimeMillis() < emptyDeadline) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(10)
+        }
+        assertTrue("La búsqueda sin resultados debe vaciar el grid temporalmente", viewModel.filteredEmojiList.value.isEmpty())
+
+        // Simular cierre del teclado sin cerrar antes la búsqueda de emojis
+        viewModel.setCurrentView("keyboard")
+        // Reabrir el panel de emojis
+        viewModel.setCurrentView("emoji")
+
+        val restoreDeadline = System.currentTimeMillis() + 5_000L
+        while (viewModel.filteredEmojiList.value.isEmpty() && System.currentTimeMillis() < restoreDeadline) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(10)
+        }
+
+        val restored = viewModel.filteredEmojiList.value
+        assertTrue(
+            "Al reabrir emojis tras cerrar el teclado durante una búsqueda debe restaurarse el catálogo completo",
+            restored.any { it is com.example.mantiskeyboard.data.repository.EmojiProvider.EmojiGridItem.Header && it.name == "Principales" }
+        )
+    }
 }

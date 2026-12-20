@@ -196,7 +196,13 @@ fun EmojiPanel(
         }
         if (list != null) {
             viewModel?.updateRecentEmojis(list)
+        } else {
+            viewModel?.ensureEmojiListPopulated()
         }
+    }
+
+    LaunchedEffect(isEmojiSearchActive, effectiveInlineSearch) {
+        isEmojiLongPressActive = false
     }
 
     val gridState = rememberLazyGridState()
@@ -215,6 +221,7 @@ fun EmojiPanel(
 
     DisposableEffect(Unit) {
         onDispose {
+            isEmojiLongPressActive = false
             viewModel?.commitPendingRecentEmojis()
             val service = context as? KeyboardService
             service?.mKeyboardView?.hidePopup()

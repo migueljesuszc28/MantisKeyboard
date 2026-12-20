@@ -1250,4 +1250,39 @@ class PredictionEngineTest {
         assertTrue("El trazo 'dont' en inglés debe incluir \"don't\": $dontResults", dontResults.contains("don't"))
         predictionEngine.initialize("es")
     }
+
+    @Test
+    fun testProximityMapsQwertyAndHexagonalConsistency() = runBlocking {
+        val engine = com.example.mantiskeyboard.ui.keyboard.components.KeyboardLayoutEngine()
+
+        // 1. QWERTY con fila numérica: las letras deben calcular proximidad sin distorsión de dígitos
+        engine.layoutType = "qwerty"
+        engine.language = "es"
+        engine.showNumberRow = true
+        val qwertyKeys = engine.buildLayout(1080f, com.example.mantiskeyboard.ui.keyboard.components.KeyboardLayoutEngine.LayoutMode.ALPHA, "basic", 0, shifted = false, capsLock = false)
+        val qwertyLetterCenters = qwertyKeys
+            .filter { it.type == com.example.mantiskeyboard.ui.keyboard.components.KeyboardLayoutEngine.KeyType.CHAR && it.value.length == 1 && it.value[0].isLetter() }
+            .associate { it.value[0].lowercaseChar() to PointF(it.cx, it.cy) }
+        assertTrue("QWERTY español debe tener 27 letras (a-z + ñ)", qwertyLetterCenters.size == 27)
+        predictionEngine.setLayoutType("qwerty")
+        predictionEngine.updateKeyCenters(qwertyLetterCenters)
+
+        // En QWERTY, 's' es adyacente a 'a', por lo que "hosa" debe corregir a "hola" o "casa" / "cawa" -> "casa"
+        val qwertyTypo = predictionEngine.getSuggestions("hols", limit = 5).map { it.text.lowercase() }
+        assertTrue("En QWERTY 'hols' (s junto a a) debe sugerir 'hola': $qwertyTypo", qwertyTypo.contains("hola"))
+
+        // 2. Cambiar a Hexagonal (sin tecla 'ñ' dedicada): debe limpiar lexicalCache y aplicar proximidad hexagonal + fallback de 'ñ'->'n'
+        engine.layoutType = "default"
+        val hexKeys = engine.buildLayout(1080f, com.example.mantiskeyboard.ui.keyboard.components.KeyboardLayoutEngine.LayoutMode.ALPHA, "basic", 0, shifted = false, capsLock = false)
+        val hexLetterCenters = hexKeys
+            .filter { it.type == com.example.mantiskeyboard.ui.keyboard.components.KeyboardLayoutEngine.KeyType.CHAR && it.value.length == 1 && it.value[0].isLetter() }
+            .associate { it.value[0].lowercaseChar() to PointF(it.cx, it.cy) }
+        assertTrue("Hexagonal debe tener 26 letras (a-z)", hexLetterCenters.size == 26)
+        predictionEngine.setLayoutType("default")
+        predictionEngine.updateKeyCenters(hexLetterCenters)
+
+        // En Hexagonal, 'n' está junto a 't' y 'l'; escribir "nino" debe seguir sugiriendo "niño" gracias al fallback de 'ñ'->'n'
+        val hexEnye = predictionEngine.getSuggestions("nino", limit = 5).map { it.text.lowercase() }
+        assertTrue("En Hexagonal 'nino' debe sugerir 'niño': $hexEnye", hexEnye.contains("niño"))
+    }
 }

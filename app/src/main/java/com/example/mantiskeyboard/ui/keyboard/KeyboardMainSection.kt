@@ -33,6 +33,7 @@ import androidx.core.content.res.ResourcesCompat
 import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.repository.KeyboardTheme
 import com.example.mantiskeyboard.logic.managers.FeedbackManager
+import com.example.mantiskeyboard.logic.managers.KeyboardSoundSynthesizer
 import com.example.mantiskeyboard.ui.keyboard.panels.CredentialsPanel
 import com.example.mantiskeyboard.ui.keyboard.panels.LanguagePanel
 import com.example.mantiskeyboard.service.KeyboardService
@@ -133,36 +134,36 @@ fun KeyboardMainSection(
     val keyboardListener = remember {
         object : KeyboardView.Listener {
             override fun onChar(text: String) {
-                if (!currentIsResizeMode) currentViewModel.onCharTyped(text)
+                if (!currentIsResizeMode && currentKeyboardVisible.value) currentViewModel.onCharTyped(text)
             }
             override fun onCharWithPoint(text: String, x: Float, y: Float) {
-                if (!currentIsResizeMode && !currentViewModel.isSearchModeActive()) {
+                if (!currentIsResizeMode && currentKeyboardVisible.value && !currentViewModel.isSearchModeActive()) {
                     currentService?.recordTouchPoint(text, x, y)
                 }
             }
             override fun onDelete() {
-                if (!currentIsResizeMode) {
+                if (!currentIsResizeMode && currentKeyboardVisible.value) {
                     if (currentViewModel.isSearchModeActive()) {
                         currentService?.mKeyboardView?.triggerVibration(FeedbackManager.HapticType.DELETE)
-                        currentService?.mKeyboardView?.triggerSound()
+                        currentService?.mKeyboardView?.triggerSound(KeyboardSoundSynthesizer.KeySoundType.DELETE)
                     }
                     currentViewModel.onDelete()
                 }
             }
             override fun onDeleteWord() {
-                if (!currentIsResizeMode) {
+                if (!currentIsResizeMode && currentKeyboardVisible.value) {
                     if (currentViewModel.isSearchModeActive()) {
                         currentService?.mKeyboardView?.triggerVibration(FeedbackManager.HapticType.DELETE)
-                        currentService?.mKeyboardView?.triggerSound()
+                        currentService?.mKeyboardView?.triggerSound(KeyboardSoundSynthesizer.KeySoundType.DELETE)
                     }
                     currentViewModel.onDeleteWord()
                 }
             }
             override fun onEnter() {
-                if (!currentIsResizeMode) currentViewModel.onEnter()
+                if (!currentIsResizeMode && currentKeyboardVisible.value) currentViewModel.onEnter()
             }
             override fun onLongPressSelect(char: String) {
-                if (!currentIsResizeMode) currentViewModel.onCharTyped(char)
+                if (!currentIsResizeMode && currentKeyboardVisible.value) currentViewModel.onCharTyped(char)
             }
             override fun onSymbolPageChange(page: String) {}
             override fun onLayoutUpdated(keyCenters: Map<Char, PointF>) {
@@ -251,7 +252,11 @@ fun KeyboardMainSection(
             if (overrideHeight != null) {
                 view.setCustomKeyboardHeight(overrideHeight)
             }
-            view.isEnabled = keyboardVisible && !isResizeMode
+            val isKeyboardInteractive = keyboardVisible && !isResizeMode
+            if (!isKeyboardInteractive) {
+                view.clearTransientTouchState(dismissPopups = true)
+            }
+            view.isEnabled = isKeyboardInteractive
             view.visibility = if (shouldShowKeyboardView) View.VISIBLE else View.INVISIBLE
 
             view.fontPages = service?.fontPages ?: emptyList()

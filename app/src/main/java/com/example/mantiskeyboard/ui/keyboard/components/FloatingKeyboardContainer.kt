@@ -35,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -52,8 +53,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onLayoutRectChanged
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -132,23 +132,6 @@ fun FloatingKeyboardContainer(
     val maxOffsetY = maxOf(0f, (screenHeightPx - effectiveHeightPx) / 2f - bottomMarginPx)
     val minOffsetY = -maxOf(0f, (screenHeightPx - effectiveHeightPx) / 2f - topMarginPx)
 
-    // Animación fluida de escala y desvanecimiento para los tiradores de las esquinas
-    val handleAlpha by animateFloatAsState(
-        targetValue = if (isHandlesVisible) 1f else 0f,
-        animationSpec = tween(durationMillis = if (isHandlesVisible) 220 else 180),
-        label = "handles_alpha"
-    )
-
-    val handleScale by animateFloatAsState(
-        targetValue = if (isHandlesVisible) 1f else 0.6f,
-        animationSpec = if (isHandlesVisible) {
-            spring(dampingRatio = 0.72f, stiffness = 500f)
-        } else {
-            tween(durationMillis = 180)
-        },
-        label = "handles_scale"
-    )
-
     // Auto-reclamp al escalar o medir la tarjeta para no salirse jamás de la pantalla
     val clampedX = offsetX.coerceIn(minOffsetX, maxOffsetX)
     val clampedY = offsetY.coerceIn(minOffsetY, maxOffsetY)
@@ -226,16 +209,17 @@ fun FloatingKeyboardContainer(
                     measuredCardWidthPx = size.width.toFloat()
                     measuredCardHeightPx = size.height.toFloat()
                 }
-                .onGloballyPositioned { coordinates ->
+                .onLayoutRectChanged(throttleMillis = 16, debounceMillis = 32) { bounds ->
                     if (!enterProgress.isRunning && enterProgress.value >= 0.99f) {
-                        val bounds = coordinates.boundsInWindow()
-                        val rect = android.graphics.Rect(
-                            bounds.left.roundToInt(),
-                            bounds.top.roundToInt(),
-                            bounds.right.roundToInt(),
-                            bounds.bottom.roundToInt()
-                        )
-                        if (rect != lastReportedRect) {
+                        val b = bounds.boundsInWindow
+                        val prev = lastReportedRect
+                        if (prev == null ||
+                            prev.left != b.left ||
+                            prev.top != b.top ||
+                            prev.right != b.right ||
+                            prev.bottom != b.bottom
+                        ) {
+                            val rect = android.graphics.Rect(b.left, b.top, b.right, b.bottom)
                             lastReportedRect = rect
                             viewModel.updateFloatingCardRect(rect)
                         }
@@ -271,6 +255,9 @@ fun FloatingKeyboardContainer(
                             )
                     ) {
                         val img = backgroundImage
+                        val backgroundImageBitmap = remember(img) {
+                            if (img != null && !img.isRecycled) img.asImageBitmap() else null
+                        }
                         val isDark = Color(theme.keyTextColor).luminance() > 0.5f
 
                         // Capa 1: Registro del Backdrop (imagen, scrim ambiental Glass o color sólido del tema)
@@ -280,9 +267,9 @@ fun FloatingKeyboardContainer(
                                 .clip(cardShape)
                                 .layerBackdrop(backdrop)
                         ) {
-                            if (img != null && !img.isRecycled) {
+                            if (backgroundImageBitmap != null) {
                                 Image(
-                                    bitmap = img.asImageBitmap(),
+                                    bitmap = backgroundImageBitmap,
                                     contentDescription = null,
                                     modifier = Modifier
                                         .fillMaxSize()
@@ -424,31 +411,63 @@ fun FloatingKeyboardContainer(
                 }
             }
 
-            // Esquinas visuales de redimensionamiento con animación fluida de entrada/salida (Fade + Scale Spring)
-            if (handleAlpha > 0f) {
-                CornerHandlesOverlay(
-                    accentColor = accentBlue,
-                    onResizeActiveChange = { active ->
-                        isResizingCorners = active
-                        if (!active) {
-                            viewModel.updateFloatingScale(viewModel.floatingScale.value, context)
-                        }
-                    },
-                    onResizeScaleDelta = { scaleDelta ->
-                        notifyUserInteraction()
-                        val newScale = (viewModel.floatingScale.value + scaleDelta).coerceIn(0.60f, 1.25f)
-                        viewModel.updateFloatingScale(newScale, context = null)
-                    },
-                    modifier = Modifier
-                        .matchParentSize()
-                        .graphicsLayer {
-                            alpha = handleAlpha
-                            scaleX = handleScale
-                            scaleY = handleScale
-                        }
-                )
-            }
+            // Esquinas visuales de redimensionamiento en sub-composable aislado para evitar recomponer toda la tarjeta por frame
+            AnimatedCornerHandlesOverlay(
+                isVisible = isHandlesVisible,
+                accentColor = accentBlue,
+                onResizeActiveChange = { active ->
+                    isResizingCorners = active
+                    if (!active) {
+                        viewModel.updateFloatingScale(viewModel.floatingScale.value, context)
+                    }
+                },
+                onResizeScaleDelta = { scaleDelta ->
+                    notifyUserInteraction()
+                    val newScale = (viewModel.floatingScale.value + scaleDelta).coerceIn(0.60f, 1.25f)
+                    viewModel.updateFloatingScale(newScale, context = null)
+                },
+                modifier = Modifier.matchParentSize()
+            )
         }
+    }
+}
+
+@Composable
+private fun AnimatedCornerHandlesOverlay(
+    isVisible: Boolean,
+    accentColor: Color,
+    onResizeActiveChange: (Boolean) -> Unit,
+    onResizeScaleDelta: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val handleAlphaState = animateFloatAsState(
+        targetValue = if (isVisible) 1f else 0f,
+        animationSpec = tween(durationMillis = if (isVisible) 220 else 180),
+        label = "handles_alpha"
+    )
+    val handleScaleState = animateFloatAsState(
+        targetValue = if (isVisible) 1f else 0.6f,
+        animationSpec = if (isVisible) {
+            spring(dampingRatio = 0.72f, stiffness = 500f)
+        } else {
+            tween(durationMillis = 180)
+        },
+        label = "handles_scale"
+    )
+    val hasVisibleAlpha by remember {
+        derivedStateOf { handleAlphaState.value > 0f }
+    }
+    if (isVisible || hasVisibleAlpha) {
+        CornerHandlesOverlay(
+            accentColor = accentColor,
+            onResizeActiveChange = onResizeActiveChange,
+            onResizeScaleDelta = onResizeScaleDelta,
+            modifier = modifier.graphicsLayer {
+                alpha = handleAlphaState.value
+                scaleX = handleScaleState.value
+                scaleY = handleScaleState.value
+            }
+        )
     }
 }
 

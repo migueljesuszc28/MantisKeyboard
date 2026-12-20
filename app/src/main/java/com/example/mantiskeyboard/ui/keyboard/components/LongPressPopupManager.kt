@@ -818,6 +818,13 @@ class LongPressPopupManager(private val context: Context) {
         dismissCb?.invoke()
     }
 
+    fun release() {
+        onDismissCallback = null
+        onTapSelectCallback = null
+        closePopupWindowInternal()
+        keyboardRenderer = null
+    }
+
     val isShowing: Boolean get() = popupWindow?.isShowing == true
 
     /**

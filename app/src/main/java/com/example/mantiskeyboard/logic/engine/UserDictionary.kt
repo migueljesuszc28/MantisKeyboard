@@ -10,6 +10,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.write
@@ -44,6 +45,9 @@ class UserDictionary(private val context: Context) {
     private val userWordsMap = LinkedHashMap<String, UserWordData>()
     private val wordCounts = mutableMapOf<String, Int>()
     private val pendingTimestamps = mutableMapOf<String, Long>()
+    // Snapshots lock-free sincronizados bajo rwLock.write para evitar contención en el hilo principal
+    private val fastUserWords = ConcurrentHashMap<String, Boolean>()
+    private val fastWordCounts = ConcurrentHashMap<String, Int>()
 
     private val ioScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var saveJob: Job? = null
@@ -60,6 +64,8 @@ class UserDictionary(private val context: Context) {
             userWordsMap.clear()
             wordCounts.clear()
             pendingTimestamps.clear()
+            fastUserWords.clear()
+            fastWordCounts.clear()
 
             val file = File(context.filesDir, USER_DICT_FILE)
             if (file.exists()) {
@@ -79,13 +85,16 @@ class UserDictionary(private val context: Context) {
                                 // Candidato pendiente (aún no promovido al diccionario activo)
                                 if (count > 0) {
                                     wordCounts[word] = count
+                                    fastWordCounts[word] = count
                                     pendingTimestamps[word] = timestamp
                                 }
                             } else {
                                 insertLocked(word, freq, isUser = true, originalWord = rawWord)
                                 userWordsMap[word] = UserWordData(freq, timestamp, originalWord = rawWord)
+                                fastUserWords[word] = true
                                 if (count > 0) {
                                     wordCounts[word] = count
+                                    fastWordCounts[word] = count
                                 }
                             }
                         }
@@ -174,6 +183,7 @@ class UserDictionary(private val context: Context) {
             pendingTimestamps.remove(w)
             insertLocked(w, effectiveFreq, isUser = true, originalWord = effectiveOriginal)
             userWordsMap[w] = UserWordData(effectiveFreq, System.currentTimeMillis(), originalWord = effectiveOriginal)
+            fastUserWords[w] = true
         }
         if (immediateSave) {
             saveUserDictionaryNow()
@@ -202,6 +212,7 @@ class UserDictionary(private val context: Context) {
         val newCount = rwLock.write {
             val count = (wordCounts[lower] ?: 0) + 1
             wordCounts[lower] = count
+            fastWordCounts[lower] = count
             if (!userWordsMap.containsKey(lower)) {
                 pendingTimestamps.putIfAbsent(lower, System.currentTimeMillis())
                 if (pendingTimestamps.size > MAX_PENDING_COUNTS) {
@@ -213,6 +224,7 @@ class UserDictionary(private val context: Context) {
                         pendingTimestamps.remove(key)
                         if (!userWordsMap.containsKey(key)) {
                             wordCounts.remove(key)
+                            fastWordCounts.remove(key)
                         }
                     }
                 }
@@ -227,7 +239,7 @@ class UserDictionary(private val context: Context) {
     }
 
     fun getWordCount(word: String): Int {
-        return rwLock.read { wordCounts[word] ?: 0 }
+        return fastWordCounts[word] ?: 0
     }
 
     fun removeUserWord(word: String) {
@@ -235,6 +247,8 @@ class UserDictionary(private val context: Context) {
             val lower = word.lowercase(Locale.ROOT).trim()
             val removedWord = userWordsMap.remove(lower) != null
             val removedCount = wordCounts.remove(lower) != null
+            fastUserWords.remove(lower)
+            fastWordCounts.remove(lower)
             pendingTimestamps.remove(lower)
             if (removedWord) {
                 unmarkAndPruneLocked(lower)
@@ -253,9 +267,11 @@ class UserDictionary(private val context: Context) {
             for (word in words) {
                 val lower = word.lowercase(Locale.ROOT).trim()
                 if (userWordsMap.remove(lower) != null) {
+                    fastUserWords.remove(lower)
                     changed = true
                 }
                 if (wordCounts.remove(lower) != null) {
+                    fastWordCounts.remove(lower)
                     changed = true
                 }
                 pendingTimestamps.remove(lower)
@@ -280,6 +296,8 @@ class UserDictionary(private val context: Context) {
             userWordsMap.clear()
             wordCounts.clear()
             pendingTimestamps.clear()
+            fastUserWords.clear()
+            fastWordCounts.clear()
             root.children.clear()
         }
         saveUserDictionaryDebounced()
@@ -298,17 +316,11 @@ class UserDictionary(private val context: Context) {
     }
 
     fun contains(word: String): Boolean {
-        return rwLock.read { userWordsMap.containsKey(word.lowercase(Locale.ROOT)) }
+        return fastUserWords.containsKey(word.lowercase(Locale.ROOT))
     }
 
     fun isWordInTrie(word: String): Boolean {
-        return rwLock.read {
-            var current: TrieNode? = root
-            for (char in word.lowercase(Locale.ROOT)) {
-                current = current?.children?.get(char) ?: return@read false
-            }
-            current?.isWord == true
-        }
+        return fastUserWords.containsKey(word.lowercase(Locale.ROOT))
     }
 
     fun <R> readLock(block: (root: TrieNode) -> R): R {
@@ -336,18 +348,23 @@ class UserDictionary(private val context: Context) {
                 if (count <= 0) {
                     userWordsMap.remove(lower)
                     wordCounts.remove(lower)
+                    fastUserWords.remove(lower)
+                    fastWordCounts.remove(lower)
                     unmarkAndPruneLocked(lower)
                 } else {
                     wordCounts[lower] = count
+                    fastWordCounts[lower] = count
                 }
                 modified = true
             } else if (data == null && wordCounts.containsKey(lower)) {
                 val count = (wordCounts[lower] ?: 0) - 1
                 if (count <= 0) {
                     wordCounts.remove(lower)
+                    fastWordCounts.remove(lower)
                     pendingTimestamps.remove(lower)
                 } else {
                     wordCounts[lower] = count
+                    fastWordCounts[lower] = count
                 }
                 modified = true
             }
@@ -394,6 +411,8 @@ class UserDictionary(private val context: Context) {
                 toRemove.forEach { word ->
                     userWordsMap.remove(word)
                     wordCounts.remove(word)
+                    fastUserWords.remove(word)
+                    fastWordCounts.remove(word)
                 }
                 rebuildTrieLocked()
                 removedAny = true
@@ -405,6 +424,7 @@ class UserDictionary(private val context: Context) {
                     pendingTimestamps.remove(word)
                     if (!userWordsMap.containsKey(word)) {
                         wordCounts.remove(word)
+                        fastWordCounts.remove(word)
                     }
                 }
                 removedAny = true
@@ -432,6 +452,8 @@ class UserDictionary(private val context: Context) {
             toRemove.forEach { word ->
                 userWordsMap.remove(word)
                 wordCounts.remove(word)
+                fastUserWords.remove(word)
+                fastWordCounts.remove(word)
             }
             rebuildTrieLocked()
         }

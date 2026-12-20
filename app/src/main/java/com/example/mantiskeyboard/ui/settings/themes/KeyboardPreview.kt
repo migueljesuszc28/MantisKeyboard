@@ -50,8 +50,8 @@ fun KeyboardPreview(
         label = "keyboard_preview_label"
     )
 
-    var backgroundImage by remember(theme.backgroundImageUri) { mutableStateOf<Bitmap?>(null) }
-    var backgroundBlurImage by remember(theme.backgroundImageUri) { mutableStateOf<Bitmap?>(null) }
+    var backgroundImage by remember { mutableStateOf<Bitmap?>(null) }
+    var backgroundBlurImage by remember { mutableStateOf<Bitmap?>(null) }
 
     LaunchedEffect(theme.backgroundImageUri) {
         val uriStr = theme.backgroundImageUri
@@ -124,9 +124,12 @@ fun KeyboardPreview(
     ) {
         // Continuous Background Image Layer (GBoard style)
         val img = backgroundBlurImage ?: backgroundImage
-        if (img != null) {
+        val imageBitmap = remember(img) {
+            if (img != null && !img.isRecycled) img.asImageBitmap() else null
+        }
+        if (imageBitmap != null) {
             Image(
-                bitmap = img.asImageBitmap(),
+                bitmap = imageBitmap,
                 contentDescription = null,
                 modifier = Modifier
                     .matchParentSize()

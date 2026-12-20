@@ -452,39 +452,55 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
             val resizeShowNumberRow by viewModel.resizeShowNumberRow.collectAsState()
             val isSplitMode by viewModel.isSplitMode.collectAsState()
 
-            BoxWithConstraints(
+            var dockedHostWidthPx by remember { mutableFloatStateOf(0f) }
+            val fallbackMaxWidthDp = configuration.screenWidthDp.dp
+            val containerMaxWidthPx = remember(dockedHostWidthPx, maxDockedWidth, fallbackMaxWidthDp, density) {
+                val availablePx = if (dockedHostWidthPx > 0f) {
+                    dockedHostWidthPx
+                } else {
+                    with(density) { fallbackMaxWidthDp.toPx() }
+                }
+                if (maxDockedWidth != Dp.Unspecified) {
+                    minOf(availablePx, with(density) { maxDockedWidth.toPx() })
+                } else {
+                    availablePx
+                }
+            }
+            val maxResizeLayoutEngine = remember { KeyboardLayoutEngine() }
+            val maxResizeContainerHeightDp = if (isResizeMode) {
+                val maxHeightFactor = KeyboardLayoutEngine.heightFactorFor(100, isLandscape)
+                val maxKbHeightPx = remember(
+                    resizeLayoutType,
+                    resizeKeySizePercent,
+                    isSplitMode,
+                    maxHeightFactor,
+                    resizeShowNumberRow,
+                    containerMaxWidthPx
+                ) {
+                    maxResizeLayoutEngine.also { engine ->
+                        engine.layoutType = resizeLayoutType
+                        engine.keyScale = resizeKeySizePercent / 100f
+                        engine.isSplitMode = isSplitMode
+                        engine.heightFactor = maxHeightFactor
+                        engine.showNumberRow = resizeShowNumberRow
+                    }.getTotalHeight(containerMaxWidthPx, KeyboardLayoutEngine.LayoutMode.ALPHA)
+                }
+                46.dp + with(density) { maxKbHeightPx.toDp() } + (80 + navBarBottomDp).dp
+            } else {
+                Dp.Unspecified
+            }
+
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .wrapContentHeight(),
+                    .wrapContentHeight()
+                    .onSizeChanged { size ->
+                        if (size.width > 0) {
+                            dockedHostWidthPx = size.width.toFloat()
+                        }
+                    },
                 contentAlignment = Alignment.BottomCenter
             ) {
-                val containerMaxWidthPx = with(density) {
-                    val maxW = if (maxDockedWidth != Dp.Unspecified) minOf(maxWidth, maxDockedWidth) else maxWidth
-                    maxW.toPx()
-                }
-                val maxResizeLayoutEngine = remember { KeyboardLayoutEngine() }
-                val maxResizeContainerHeightDp = if (isResizeMode) {
-                    val maxHeightFactor = KeyboardLayoutEngine.heightFactorFor(100, isLandscape)
-                    val maxKbHeightPx = remember(
-                        resizeLayoutType,
-                        resizeKeySizePercent,
-                        isSplitMode,
-                        maxHeightFactor,
-                        resizeShowNumberRow,
-                        containerMaxWidthPx
-                    ) {
-                        maxResizeLayoutEngine.also { engine ->
-                            engine.layoutType = resizeLayoutType
-                            engine.keyScale = resizeKeySizePercent / 100f
-                            engine.isSplitMode = isSplitMode
-                            engine.heightFactor = maxHeightFactor
-                            engine.showNumberRow = resizeShowNumberRow
-                        }.getTotalHeight(containerMaxWidthPx, KeyboardLayoutEngine.LayoutMode.ALPHA)
-                    }
-                    46.dp + with(density) { maxKbHeightPx.toDp() } + (80 + navBarBottomDp).dp
-                } else {
-                    Dp.Unspecified
-                }
 
                 Box(
                     modifier = Modifier

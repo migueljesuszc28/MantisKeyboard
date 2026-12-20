@@ -58,11 +58,14 @@ class BeamSearchDecoder(
 
     private fun estimateKeyRadius(keyCenters: Map<Char, PointF>): Float {
         if (keyCenters.size < 2) return DEFAULT_KEY_SIGMA
-        var minSq = Float.MAX_VALUE
-        val centers = keyCenters.values.toList()
-        val limit = minOf(centers.size, 12)
-        for (i in 0 until limit) {
-            for (j in i + 1 until limit) {
+        val letterCenters = keyCenters.entries.filter { it.key.isLetter() }.map { it.value }
+        val centers = if (letterCenters.size >= 2) letterCenters else keyCenters.values.toList()
+        var distSum = 0.0
+        var count = 0
+        for (i in centers.indices) {
+            var minSq = Float.MAX_VALUE
+            for (j in centers.indices) {
+                if (i == j) continue
                 val dx = centers[i].x - centers[j].x
                 val dy = centers[i].y - centers[j].y
                 val dSq = dx * dx + dy * dy
@@ -70,10 +73,14 @@ class BeamSearchDecoder(
                     minSq = dSq
                 }
             }
+            if (minSq < Float.MAX_VALUE) {
+                distSum += kotlin.math.sqrt(minSq.toDouble())
+                count++
+            }
         }
-        if (minSq < Float.MAX_VALUE) {
-            val dist = kotlin.math.sqrt(minSq)
-            return (dist * 0.72f).coerceIn(22.0f, 120.0f)
+        if (count > 0) {
+            val avgDist = (distSum / count).toFloat()
+            return (avgDist * 0.72f).coerceIn(22.0f, 120.0f)
         }
         return DEFAULT_KEY_SIGMA
     }

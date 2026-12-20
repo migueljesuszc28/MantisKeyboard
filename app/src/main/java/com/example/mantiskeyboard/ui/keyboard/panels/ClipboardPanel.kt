@@ -289,7 +289,11 @@ fun ClipboardPanel(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalItemSpacing = 8.dp
                             ) {
-                                items(sortedHistory, key = { "${it.timestamp}_${it.imageUri.orEmpty()}_${it.text.hashCode()}_${it.text.length}" }) { item ->
+                                items(
+                                    items = sortedHistory,
+                                    key = { "${it.timestamp}_${it.imageUri.orEmpty()}_${it.text.hashCode()}_${it.text.length}" },
+                                    contentType = { if (it.isImage) "image" else "text" }
+                                ) { item ->
                                     val cardShape = remember { RoundedCornerShape(16.dp) }
                                     Surface(
                                         modifier = Modifier
@@ -640,9 +644,12 @@ fun ClipboardImageThumbnail(imageUriString: String, modifier: Modifier = Modifie
         animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
         label = "clipboard_thumbnail_crossfade"
     ) { loadedBitmap ->
-        if (loadedBitmap != null) {
+        val imageBitmap = remember(loadedBitmap) {
+            if (loadedBitmap != null && !loadedBitmap.isRecycled) loadedBitmap.asImageBitmap() else null
+        }
+        if (imageBitmap != null) {
             Image(
-                bitmap = loadedBitmap.asImageBitmap(),
+                bitmap = imageBitmap,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = modifier

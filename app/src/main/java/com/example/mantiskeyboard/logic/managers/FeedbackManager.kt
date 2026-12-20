@@ -1,7 +1,9 @@
 package com.example.mantiskeyboard.logic.managers
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.AudioManager
+import android.media.SoundPool
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -13,6 +15,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.pow
 
 object FeedbackManager {
     enum class HapticType {
@@ -26,9 +32,16 @@ object FeedbackManager {
         val vibrationEnabled: Boolean,
         val vibrationIntensity: Int,
         val soundEnabled: Boolean,
-        val soundVolume: Float
+        val soundVolume: Float,
+        val soundProfile: String
     )
 
+    private data class PendingPreview(
+        val gain: Float,
+        val rate: Float
+    )
+
+    @Volatile private var appContextRef: Context? = null
     @Volatile private var vibrator: Vibrator? = null
     @Volatile private var audioManager: AudioManager? = null
 
@@ -36,6 +49,7 @@ object FeedbackManager {
     @Volatile private var vibrationIntensity: Int = 30
     @Volatile private var soundEnabled: Boolean = true
     @Volatile private var soundVolume: Float = 0.5f
+    @Volatile private var soundProfile: String = ThemeUtils.DEFAULT_SOUND_PROFILE
     @Volatile private var isInitialized = false
 
     private val managerScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -48,11 +62,21 @@ object FeedbackManager {
     @Volatile private var cachedIntensityForEffects: Int = -1
     @Volatile private var cachedEffects: Array<VibrationEffect?> = arrayOfNulls(HapticType.entries.size)
 
+    private val soundPoolLock = Any()
+    @Volatile private var soundPool: SoundPool? = null
+    private val loadedSoundIds = ConcurrentHashMap<String, Int>()
+    private val readySoundIds: MutableSet<Int> = Collections.newSetFromMap(ConcurrentHashMap())
+    private val loadingProfiles: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
+    private val pendingPreviewPlays = ConcurrentHashMap<Int, PendingPreview>()
+    private val pitchVariationCounter = AtomicInteger(0)
+    private val pitchRates = floatArrayOf(0.975f, 0.99f, 1.0f, 1.012f, 1.025f)
+
     fun initialize(context: Context) {
         if (isInitialized) return
         synchronized(this) {
             if (isInitialized) return
             val appContext = context.applicationContext ?: context
+            appContextRef = appContext
 
             val resolvedVibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val vibratorManager = appContext.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
@@ -86,7 +110,8 @@ object FeedbackManager {
                             vibrationEnabled = prefs[ThemeUtils.KEYBOARD_VIBRATION] ?: true,
                             vibrationIntensity = prefs[ThemeUtils.KEYBOARD_VIBRATION_INTENSITY] ?: 30,
                             soundEnabled = prefs[ThemeUtils.KEYBOARD_SOUND] ?: true,
-                            soundVolume = (prefs[ThemeUtils.KEYBOARD_SOUND_VOLUME] ?: 50) / 100f
+                            soundVolume = (prefs[ThemeUtils.KEYBOARD_SOUND_VOLUME] ?: 50) / 100f,
+                            soundProfile = ThemeUtils.getSoundProfile(prefs)
                         )
                     }
                     .distinctUntilChanged()
@@ -98,6 +123,13 @@ object FeedbackManager {
                         }
                         soundEnabled = cfg.soundEnabled
                         soundVolume = cfg.soundVolume
+                        soundProfile = cfg.soundProfile
+                        if (cfg.soundEnabled && KeyboardSoundSynthesizer.isCustomProfile(cfg.soundProfile)) {
+                            unloadUnusedProfiles(keepPrimary = cfg.soundProfile)
+                            preloadProfileAsync(appContext, cfg.soundProfile)
+                        } else {
+                            releaseSoundPool()
+                        }
                     }
             }
 
@@ -112,10 +144,170 @@ object FeedbackManager {
         }
     }
 
-    fun triggerFeedback(context: Context, type: HapticType = HapticType.KEY_CLICK) {
+    private fun getOrCreateSoundPool(): SoundPool {
+        soundPool?.let { return it }
+        synchronized(soundPoolLock) {
+            soundPool?.let { return it }
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            val created = SoundPool.Builder()
+                .setMaxStreams(6)
+                .setAudioAttributes(attrs)
+                .build()
+            created.setOnLoadCompleteListener { pool, sampleId, status ->
+                if (status == 0) {
+                    readySoundIds.add(sampleId)
+                    pendingPreviewPlays.remove(sampleId)?.let { pending ->
+                        pool.play(sampleId, pending.gain, pending.gain, 1, 0, pending.rate)
+                    }
+                } else {
+                    pendingPreviewPlays.remove(sampleId)
+                }
+            }
+            soundPool = created
+            return created
+        }
+    }
+
+    private fun soundKey(profileId: String, keyType: KeyboardSoundSynthesizer.KeySoundType): String =
+        "${profileId}_${keyType.name}"
+
+    private fun unloadUnusedProfiles(keepPrimary: String?, keepSecondary: String? = null) {
+        synchronized(soundPoolLock) {
+            val pool = soundPool ?: return
+            val iterator = loadedSoundIds.entries.iterator()
+            while (iterator.hasNext()) {
+                val (key, sampleId) = iterator.next()
+                val keepByPrimary = keepPrimary != null && key.startsWith("${keepPrimary}_")
+                val keepBySecondary = keepSecondary != null && key.startsWith("${keepSecondary}_")
+                if (!keepByPrimary && !keepBySecondary) {
+                    iterator.remove()
+                    readySoundIds.remove(sampleId)
+                    pendingPreviewPlays.remove(sampleId)
+                    try {
+                        pool.unload(sampleId)
+                    } catch (_: Exception) {}
+                }
+            }
+        }
+    }
+
+    private fun releaseSoundPool() {
+        synchronized(soundPoolLock) {
+            val pool = soundPool
+            soundPool = null
+            loadedSoundIds.clear()
+            readySoundIds.clear()
+            pendingPreviewPlays.clear()
+            loadingProfiles.clear()
+            try {
+                pool?.release()
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun preloadProfileAsync(
+        context: Context,
+        profileId: String,
+        previewKeyType: KeyboardSoundSynthesizer.KeySoundType? = null,
+        previewGain: Float = 0f
+    ) {
+        if (!KeyboardSoundSynthesizer.isCustomProfile(profileId)) return
+        val appCtx = context.applicationContext ?: context
+        val alreadyAllLoaded = KeyboardSoundSynthesizer.KeySoundType.entries.all {
+            loadedSoundIds.containsKey(soundKey(profileId, it))
+        }
+        if (alreadyAllLoaded) {
+            if (previewKeyType != null && previewGain > 0f) {
+                val sid = loadedSoundIds[soundKey(profileId, previewKeyType)]
+                val pool = soundPool
+                if (sid != null && pool != null) {
+                    if (readySoundIds.contains(sid)) {
+                        pool.play(sid, previewGain, previewGain, 1, 0, 1.0f)
+                    } else {
+                        pendingPreviewPlays[sid] = PendingPreview(previewGain, 1.0f)
+                    }
+                }
+            }
+            return
+        }
+        if (!loadingProfiles.add(profileId) && previewKeyType == null) return
+
+        managerScope.launch {
+            try {
+                val activeProfile = soundProfile
+                unloadUnusedProfiles(
+                    keepPrimary = profileId,
+                    keepSecondary = activeProfile.takeIf { soundEnabled && KeyboardSoundSynthesizer.isCustomProfile(it) }
+                )
+                val pool = getOrCreateSoundPool()
+                val cacheRoot = appCtx.cacheDir
+                for (keyType in KeyboardSoundSynthesizer.KeySoundType.entries) {
+                    val mapKey = soundKey(profileId, keyType)
+                    val existingId = loadedSoundIds[mapKey]
+                    val soundId = if (existingId != null) {
+                        existingId
+                    } else {
+                        val wavFile = KeyboardSoundSynthesizer.ensureWavFile(cacheRoot, profileId, keyType)
+                        if (wavFile != null && wavFile.exists()) {
+                            synchronized(soundPoolLock) {
+                                if (soundPool !== pool) {
+                                    0
+                                } else {
+                                    val loaded = pool.load(wavFile.absolutePath, 1)
+                                    if (loaded > 0) {
+                                        loadedSoundIds[mapKey] = loaded
+                                    }
+                                    loaded
+                                }
+                            }
+                        } else {
+                            0
+                        }
+                    }
+                    if (previewKeyType == keyType && previewGain > 0f && soundId > 0) {
+                        if (readySoundIds.contains(soundId)) {
+                            pool.play(soundId, previewGain, previewGain, 1, 0, 1.0f)
+                        } else {
+                            pendingPreviewPlays[soundId] = PendingPreview(previewGain, 1.0f)
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // Fallback seguro: si falla caché o audio, se usará el sonido del sistema
+            } finally {
+                loadingProfiles.remove(profileId)
+            }
+        }
+    }
+
+    private fun perceptualGain(volume: Float): Float {
+        val clamped = volume.coerceIn(0f, 1f)
+        if (clamped <= 0f) return 0f
+        return (0.14f + 0.86f * clamped.pow(1.45f)).coerceIn(0f, 1f)
+    }
+
+    internal fun systemSoundEffectFor(soundType: KeyboardSoundSynthesizer.KeySoundType): Int = when (soundType) {
+        KeyboardSoundSynthesizer.KeySoundType.SPACE -> AudioManager.FX_KEYPRESS_SPACEBAR
+        KeyboardSoundSynthesizer.KeySoundType.DELETE -> AudioManager.FX_KEYPRESS_DELETE
+        KeyboardSoundSynthesizer.KeySoundType.ENTER -> AudioManager.FX_KEYPRESS_RETURN
+        KeyboardSoundSynthesizer.KeySoundType.STANDARD -> AudioManager.FX_KEYPRESS_STANDARD
+    }
+
+    fun triggerFeedback(
+        context: Context,
+        type: HapticType = HapticType.KEY_CLICK,
+        soundType: KeyboardSoundSynthesizer.KeySoundType? = null
+    ) {
         if (!isInitialized) initialize(context)
         triggerVibration(context, type)
-        triggerSound(context)
+        val resolvedSoundType = soundType ?: when (type) {
+            HapticType.DELETE -> KeyboardSoundSynthesizer.KeySoundType.DELETE
+            else -> KeyboardSoundSynthesizer.KeySoundType.STANDARD
+        }
+        triggerSound(context, resolvedSoundType)
     }
 
     fun triggerVibration(context: Context, type: HapticType = HapticType.KEY_CLICK) {
@@ -197,10 +389,62 @@ object FeedbackManager {
         return VibrationEffect.createOneShot(duration, amplitude)
     }
 
-    fun triggerSound(context: Context) {
+    fun triggerSound(
+        context: Context,
+        soundType: KeyboardSoundSynthesizer.KeySoundType = KeyboardSoundSynthesizer.KeySoundType.STANDARD
+    ) {
         if (!isInitialized) initialize(context)
-        if (!soundEnabled) return
+        val volume = soundVolume
+        if (!soundEnabled || volume <= 0f) return
 
-        audioManager?.playSoundEffect(AudioManager.FX_KEYPRESS_STANDARD, soundVolume)
+        val am = audioManager
+        if (am != null && am.ringerMode != AudioManager.RINGER_MODE_NORMAL) {
+            return
+        }
+
+        val profile = soundProfile
+        if (!KeyboardSoundSynthesizer.isCustomProfile(profile)) {
+            am?.playSoundEffect(systemSoundEffectFor(soundType), volume)
+            return
+        }
+
+        val pool = soundPool
+        val sid = loadedSoundIds[soundKey(profile, soundType)]
+        if (pool != null && sid != null && readySoundIds.contains(sid)) {
+            val gain = perceptualGain(volume)
+            val rate = if (soundType == KeyboardSoundSynthesizer.KeySoundType.STANDARD) {
+                val idx = (pitchVariationCounter.getAndIncrement() and 0x7FFFFFFF) % pitchRates.size
+                pitchRates[idx]
+            } else {
+                1.0f
+            }
+            pool.play(sid, gain, gain, 1, 0, rate)
+        } else {
+            preloadProfileAsync(appContextRef ?: context, profile)
+            am?.playSoundEffect(systemSoundEffectFor(soundType), volume)
+        }
+    }
+
+    /**
+     * Reproduce una muestra del perfil seleccionado desde Ajustes.
+     */
+    fun previewSoundProfile(
+        context: Context,
+        profileId: String,
+        soundType: KeyboardSoundSynthesizer.KeySoundType = KeyboardSoundSynthesizer.KeySoundType.STANDARD
+    ) {
+        if (!isInitialized) initialize(context)
+        val previewVol = soundVolume.coerceAtLeast(0.55f)
+        if (!KeyboardSoundSynthesizer.isCustomProfile(profileId)) {
+            audioManager?.playSoundEffect(systemSoundEffectFor(soundType), previewVol)
+            return
+        }
+        val gain = perceptualGain(previewVol)
+        preloadProfileAsync(
+            context = appContextRef ?: context,
+            profileId = profileId,
+            previewKeyType = soundType,
+            previewGain = gain
+        )
     }
 }

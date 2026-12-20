@@ -210,13 +210,25 @@ class KeyboardRenderer(private val context: Context) {
             }
         }
 
-    private fun isColorLight(color: Int): Boolean {
-        val composite = if (Color.alpha(color) < 255) {
+    private fun compositeAgainstBase(color: Int): Int {
+        return if (Color.alpha(color) < 255) {
             ColorUtils.compositeColors(color, cachedAssumedBaseColor)
         } else {
             color
         }
-        return ColorUtils.calculateLuminance(composite) > 0.5
+    }
+
+    private fun isColorLight(color: Int): Boolean {
+        return ColorUtils.calculateLuminance(compositeAgainstBase(color)) > 0.5
+    }
+
+    private fun hasReadableContrast(foreground: Int, opaqueBackground: Int): Boolean {
+        val fg = if (Color.alpha(foreground) < 255) {
+            ColorUtils.compositeColors(foreground, opaqueBackground)
+        } else {
+            foreground
+        }
+        return ColorUtils.calculateContrast(fg, opaqueBackground) >= 3.0
     }
 
     fun clearCaches() {
@@ -679,24 +691,51 @@ class KeyboardRenderer(private val context: Context) {
             }
         }
 
+        val effectiveBgColor = compositeAgainstBase(
+            if (isFlatPress) ColorUtils.setAlphaComponent(activeBgColor, targetAlpha) else activeBgColor
+        )
         val isLightBg = when {
-            isFlatPress -> isColorLight(ColorUtils.setAlphaComponent(activeBgColor, targetAlpha))
-            pressed -> if (activeBgColor == colorPress) isLightPressBgCached else isColorLight(activeBgColor)
+            isFlatPress -> ColorUtils.calculateLuminance(effectiveBgColor) > 0.5
+            pressed -> if (activeBgColor == colorPress) isLightPressBgCached else ColorUtils.calculateLuminance(effectiveBgColor) > 0.5
             isShiftActive -> isLightShiftActiveBgCached
             key.type == KeyboardLayoutEngine.KeyType.SHIFT -> isLightShiftInactiveBgCached
-            individualColor != null -> isColorLight(individualColor)
+            individualColor != null -> ColorUtils.calculateLuminance(effectiveBgColor) > 0.5
             isSpecialKey -> isLightSpecBgCached
             else -> isLightFillBgCached
         }
         val isLightText = isLightTextCached
         val textColorCalculated = when {
-            isShiftActive && colorShiftActiveText != null -> colorShiftActiveText!!
-            isActionKey && colorSpecialText != null -> colorSpecialText!!
+            isShiftActive && colorShiftActiveText != null -> {
+                if (hasReadableContrast(colorShiftActiveText!!, effectiveBgColor)) colorShiftActiveText!!
+                else if (isLightBg) Color.BLACK else Color.WHITE
+            }
+            individualColor != null -> {
+                val shiftText = colorShiftActiveText
+                val specialText = colorSpecialText
+                if (individualColor != colorSpec) {
+                    when {
+                        shiftText != null && hasReadableContrast(shiftText, effectiveBgColor) -> shiftText
+                        specialText != null && hasReadableContrast(specialText, effectiveBgColor) -> specialText
+                        else -> if (isLightBg) Color.BLACK else Color.WHITE
+                    }
+                } else {
+                    when {
+                        specialText != null && hasReadableContrast(specialText, effectiveBgColor) -> specialText
+                        else -> if (isLightBg) Color.BLACK else Color.WHITE
+                    }
+                }
+            }
+            isActionKey && colorSpecialText != null -> {
+                if (hasReadableContrast(colorSpecialText!!, effectiveBgColor)) colorSpecialText!!
+                else if (isLightBg) Color.BLACK else Color.WHITE
+            }
             themeObj.id == "m3_dynamic" -> colorText
-            isKeyTextColorCustom -> if (isLightBg) Color.BLACK else colorText
-            isLightBg == isLightText -> if (isLightBg) Color.BLACK else Color.WHITE
-            isLightBg -> Color.BLACK
-            else -> colorText
+            isKeyTextColorCustom -> {
+                if (hasReadableContrast(colorText, effectiveBgColor)) colorText
+                else if (isLightBg) Color.BLACK else Color.WHITE
+            }
+            isLightBg != isLightText && hasReadableContrast(colorText, effectiveBgColor) -> colorText
+            else -> if (isLightBg) Color.BLACK else Color.WHITE
         }
 
         val contentAlpha = if (isFlatPress) PRESSED_FLAT_CONTENT_ALPHA else 255
@@ -704,8 +743,9 @@ class KeyboardRenderer(private val context: Context) {
         val iconTint = when {
             key.type == KeyboardLayoutEngine.KeyType.DELETE && pressed && themeObj.deletePressedIconColor != null -> colorDeletePressedIcon
             isFlatPress -> textColorCalculated
-            isShiftActive && colorShiftActiveText != null -> colorShiftActiveText!!
-            isActionKey && colorSpecialText != null -> colorSpecialText!!
+            isShiftActive && colorShiftActiveText != null -> textColorCalculated
+            individualColor != null -> textColorCalculated
+            isActionKey && colorSpecialText != null -> textColorCalculated
             themeObj.id == "m3_dynamic" -> {
                 when (key.type) {
                     KeyboardLayoutEngine.KeyType.EMOJI,
@@ -714,12 +754,13 @@ class KeyboardRenderer(private val context: Context) {
                     else -> textColorCalculated
                 }
             }
-            individualColor != null -> if (isLightBg) Color.BLACK else Color.WHITE
             isShiftActive -> if (isLightBg) Color.BLACK else Color.WHITE
-            isLightBg -> Color.BLACK
             key.type == KeyboardLayoutEngine.KeyType.EMOJI ||
                 key.type == KeyboardLayoutEngine.KeyType.FUNCTIONS ||
-                key.type == KeyboardLayoutEngine.KeyType.LANGUAGE -> colorIcon
+                key.type == KeyboardLayoutEngine.KeyType.LANGUAGE -> {
+                if (hasReadableContrast(colorIcon, effectiveBgColor)) colorIcon
+                else if (isLightBg) Color.BLACK else Color.WHITE
+            }
             else -> textColorCalculated
         }
 

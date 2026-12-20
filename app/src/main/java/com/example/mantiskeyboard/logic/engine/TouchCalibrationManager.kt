@@ -61,8 +61,16 @@ class TouchCalibrationManager(private val context: Context? = null) {
         return if (x < center) "${baseKey}_L" else "${baseKey}_R"
     }
 
-    init {
-        loadFromPrefs()
+    @Volatile
+    private var isLoaded: Boolean = false
+
+    fun ensureLoaded() {
+        if (isLoaded) return
+        synchronized(this) {
+            if (isLoaded) return
+            loadFromPrefs()
+            isLoaded = true
+        }
     }
 
     val offsetX: Float

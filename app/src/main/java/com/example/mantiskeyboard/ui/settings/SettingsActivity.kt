@@ -24,11 +24,13 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Assignment
@@ -68,6 +70,7 @@ import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
 import com.example.mantiskeyboard.data.repository.BackupManager
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.data.repository.ThemeUtils.enableMaxRefreshRate
+import com.example.mantiskeyboard.logic.managers.FeedbackManager
 import com.example.mantiskeyboard.service.KeyboardService
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -178,6 +181,7 @@ fun SettingsScreen(onBack: () -> Unit) {
     val dataStore = ThemeUtils.getDataStore(context)
     val prefs by dataStore.data.collectAsState(initial = null)
     val soundEnabled = prefs?.get(ThemeUtils.KEYBOARD_SOUND) ?: true
+    val soundProfile = prefs?.let { ThemeUtils.getSoundProfile(it) } ?: ThemeUtils.DEFAULT_SOUND_PROFILE
     val vibrationEnabled = prefs?.get(ThemeUtils.KEYBOARD_VIBRATION) ?: true
     val autoCorrectEnabled = prefs?.get(ThemeUtils.AUTO_CORRECT) ?: true
     val autoDeleteEnabled = prefs?.get(ThemeUtils.CLIPBOARD_AUTO_DELETE) ?: true
@@ -709,6 +713,43 @@ fun SettingsScreen(onBack: () -> Unit) {
                         context = context
                     )
                     SettingsGap()
+                    var showSoundProfileDialog by remember { mutableStateOf(false) }
+                    val soundProfileLabel = when (soundProfile) {
+                        ThemeUtils.SOUND_PROFILE_MECHANICAL_THOCK -> stringResource(R.string.sound_profile_mechanical_thock)
+                        ThemeUtils.SOUND_PROFILE_MECHANICAL_CLICKY -> stringResource(R.string.sound_profile_mechanical_clicky)
+                        ThemeUtils.SOUND_PROFILE_TYPEWRITER -> stringResource(R.string.sound_profile_typewriter)
+                        ThemeUtils.SOUND_PROFILE_SOFT_POP -> stringResource(R.string.sound_profile_soft_pop)
+                        ThemeUtils.SOUND_PROFILE_WATER_DROP -> stringResource(R.string.sound_profile_water_drop)
+                        else -> stringResource(R.string.sound_profile_system)
+                    }
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.setting_sound_profile), fontWeight = FontWeight.SemiBold) },
+                        supportingContent = { Text(soundProfileLabel) },
+                        leadingContent = {
+                            Icon(
+                                Icons.Default.GraphicEq,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        modifier = Modifier
+                            .alpha(if (soundEnabled) 1f else 0.38f)
+                            .clickable(enabled = soundEnabled) { showSoundProfileDialog = true }
+                    )
+                    if (showSoundProfileDialog) {
+                        SoundProfileDialog(
+                            selectedProfile = soundProfile,
+                            onSelectAndPreview = { selectedId ->
+                                FeedbackManager.previewSoundProfile(context, selectedId)
+                                scope.launch {
+                                    dataStore.edit { it[ThemeUtils.KEYBOARD_SOUND_PROFILE] = selectedId }
+                                }
+                            },
+                            onDismiss = { showSoundProfileDialog = false }
+                        )
+                    }
+                    SettingsGap()
                     SliderPreference(
                         title = stringResource(R.string.setting_sound_volume),
                         key = ThemeUtils.KEYBOARD_SOUND_VOLUME,
@@ -1214,6 +1255,110 @@ private fun RadioOptionDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) { Text(dismissLabel) }
+        }
+    )
+}
+
+@Composable
+private fun SoundProfileDialog(
+    selectedProfile: String,
+    onSelectAndPreview: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val options = listOf(
+        Triple(
+            ThemeUtils.SOUND_PROFILE_SYSTEM,
+            stringResource(R.string.sound_profile_system),
+            stringResource(R.string.sound_profile_system_desc)
+        ),
+        Triple(
+            ThemeUtils.SOUND_PROFILE_MECHANICAL_THOCK,
+            stringResource(R.string.sound_profile_mechanical_thock),
+            stringResource(R.string.sound_profile_mechanical_thock_desc)
+        ),
+        Triple(
+            ThemeUtils.SOUND_PROFILE_MECHANICAL_CLICKY,
+            stringResource(R.string.sound_profile_mechanical_clicky),
+            stringResource(R.string.sound_profile_mechanical_clicky_desc)
+        ),
+        Triple(
+            ThemeUtils.SOUND_PROFILE_TYPEWRITER,
+            stringResource(R.string.sound_profile_typewriter),
+            stringResource(R.string.sound_profile_typewriter_desc)
+        ),
+        Triple(
+            ThemeUtils.SOUND_PROFILE_SOFT_POP,
+            stringResource(R.string.sound_profile_soft_pop),
+            stringResource(R.string.sound_profile_soft_pop_desc)
+        ),
+        Triple(
+            ThemeUtils.SOUND_PROFILE_WATER_DROP,
+            stringResource(R.string.sound_profile_water_drop),
+            stringResource(R.string.sound_profile_water_drop_desc)
+        )
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.setting_sound_profile_dialog)) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .selectableGroup(),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                options.forEach { (id, title, desc) ->
+                    val isSelected = id == selectedProfile
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                if (isSelected) MaterialTheme.colorScheme.secondaryContainer
+                                else Color.Transparent
+                            )
+                            .selectable(
+                                selected = isSelected,
+                                role = Role.RadioButton,
+                                onClick = { onSelectAndPreview(id) }
+                            )
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(selected = isSelected, onClick = null)
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = if (isSelected) MaterialTheme.colorScheme.onSecondaryContainer
+                                else MaterialTheme.colorScheme.onSurface,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                            Text(
+                                text = desc,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isSelected) MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.78f)
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = null,
+                            tint = if (isSelected) MaterialTheme.colorScheme.onSecondaryContainer
+                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.btn_ok), fontWeight = FontWeight.Bold)
+            }
         }
     )
 }

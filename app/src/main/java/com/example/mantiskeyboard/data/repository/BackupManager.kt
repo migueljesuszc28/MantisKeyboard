@@ -74,6 +74,7 @@ object BackupManager {
         ThemeUtils.KEYBOARD_VIBRATION_INTENSITY.name,
         ThemeUtils.KEYBOARD_SOUND.name,
         ThemeUtils.KEYBOARD_SOUND_VOLUME.name,
+        ThemeUtils.KEYBOARD_SOUND_PROFILE.name,
         ThemeUtils.KEYBOARD_HEIGHT.name,
         ThemeUtils.KEYBOARD_KEY_SIZE.name,
         ThemeUtils.HEX_KEY_SIZE.name,

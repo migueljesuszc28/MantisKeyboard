@@ -161,4 +161,64 @@ class SpaceCursorSwipeTest {
 
         bitmap.recycle()
     }
+
+    @Test
+    fun swipeSpacebarWithStraySecondaryTouch_doesNotFireRandomKeys() {
+        val (view, spaceKey) = buildMeasuredKeyboardView()
+        val letterKey = view.allKeys.first { it.type == KeyboardLayoutEngine.KeyType.CHAR && it.value == "a" }
+        val typed = mutableListOf<String>()
+        val cursorMoves = mutableListOf<Int>()
+        view.listener = object : KeyboardView.Listener {
+            override fun onChar(text: String) { typed.add(text) }
+            override fun onDelete() {}
+            override fun onEnter() {}
+            override fun onLongPressSelect(char: String) {}
+            override fun onSymbolPageChange(page: String) {}
+            override fun onMoveCursor(direction: Int) { cursorMoves.add(direction) }
+        }
+
+        val p0 = MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER }
+        val p1 = MotionEvent.PointerProperties().apply { id = 1; toolType = MotionEvent.TOOL_TYPE_FINGER }
+        val c0Start = MotionEvent.PointerCoords().apply { x = spaceKey.cx; y = spaceKey.cy; pressure = 1f; size = 1f }
+        val c0Moved = MotionEvent.PointerCoords().apply { x = spaceKey.cx + 40f; y = spaceKey.cy; pressure = 1f; size = 1f }
+        val c1Letter = MotionEvent.PointerCoords().apply { x = letterKey.cx; y = letterKey.cy; pressure = 1f; size = 1f }
+
+        val evDown = MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_DOWN, 1, arrayOf(p0), arrayOf(c0Start), 0, 0, 1f, 1f, 0, 0, 0, 0)
+        val evMove = MotionEvent.obtain(0L, 20L, MotionEvent.ACTION_MOVE, 1, arrayOf(p0), arrayOf(c0Moved), 0, 0, 1f, 1f, 0, 0, 0, 0)
+        val evStrayDown = MotionEvent.obtain(0L, 30L, MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, arrayOf(p0, p1), arrayOf(c0Moved, c1Letter), 0, 0, 1f, 1f, 0, 0, 0, 0)
+        val evStrayUp = MotionEvent.obtain(0L, 45L, MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, arrayOf(p0, p1), arrayOf(c0Moved, c1Letter), 0, 0, 1f, 1f, 0, 0, 0, 0)
+        val evUp = MotionEvent.obtain(0L, 60L, MotionEvent.ACTION_UP, 1, arrayOf(p0), arrayOf(c0Moved), 0, 0, 1f, 1f, 0, 0, 0, 0)
+
+        view.onTouchEvent(evDown)
+        view.onTouchEvent(evMove)
+        view.onTouchEvent(evStrayDown)
+        view.onTouchEvent(evStrayUp)
+        view.onTouchEvent(evUp)
+        evDown.recycle(); evMove.recycle(); evStrayDown.recycle(); evStrayUp.recycle(); evUp.recycle()
+
+        assertTrue("Debe mover el cursor al deslizar en la barra espaciadora", cursorMoves.isNotEmpty())
+        assertTrue("Toques secundarios accidentales durante el deslizamiento del cursor no deben escribir teclas: $typed", typed.isEmpty())
+
+        // Luego escribir una letra normal debe funcionar limpiamente
+        val tapDown = MotionEvent.obtain(100L, 100L, MotionEvent.ACTION_DOWN, letterKey.cx, letterKey.cy, 0)
+        val tapUp = MotionEvent.obtain(100L, 130L, MotionEvent.ACTION_UP, letterKey.cx, letterKey.cy, 0)
+        view.onTouchEvent(tapDown)
+        view.onTouchEvent(tapUp)
+        tapDown.recycle(); tapUp.recycle()
+        assertEquals(listOf("a"), typed)
+    }
+
+    @Test
+    fun tapPeriodNextToSpacebarWithSmallKeyScale_hitsPeriodNotSpace() {
+        val engine = KeyboardLayoutEngine().apply {
+            layoutType = "qwerty"
+            qwertyKeyScale = 0.70f
+        }
+        val keys = engine.buildLayout(1080f, KeyboardLayoutEngine.LayoutMode.ALPHA, "basic", 0, shifted = false, capsLock = false)
+        val periodKey = keys.first { it.type == KeyboardLayoutEngine.KeyType.CHAR && it.value == "." }
+
+        // Tocar la zona interior izquierda visual de '.' no debe ser robado por el hitbox expandido de SPACE
+        val hit = engine.findKeyAt(periodKey.cx - periodKey.rx * 0.6f, periodKey.cy, keys)
+        assertEquals(".", hit?.value)
+    }
 }
