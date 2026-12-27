@@ -17,6 +17,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.Assignment
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
@@ -246,7 +248,7 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
     val isCredentialsSearchActive by viewModel.isCredentialsSearchActive.collectAsState()
     val editingClipboardItem by viewModel.editingClipboardItem.collectAsState()
     val isClipboardEditActive = currentView == "clipboard" && editingClipboardItem != null
-    val isFullPanel = currentView == "emoji" || currentView == "credentials" || currentView == "languages" || currentView == "clipboard" || currentView == "functions"
+    val isFullPanel = currentView == "emoji" || currentView == "credentials" || currentView == "languages" || currentView == "clipboard" || currentView == "functions" || currentView == "text_edit"
     val isInlineSearchOverlay = (currentView == "emoji" && isEmojiSearchActive) || (currentView == "credentials" && isCredentialsSearchActive)
     val isSearchActive = isInlineSearchOverlay || isClipboardEditActive
     val inlineSearchOverlayHeightState = animateDpAsState(
@@ -451,6 +453,8 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
             val resizeKeySizePercent by viewModel.resizeKeySizePercent.collectAsState()
             val resizeShowNumberRow by viewModel.resizeShowNumberRow.collectAsState()
             val isSplitMode by viewModel.isSplitMode.collectAsState()
+            val oneHandedMode by viewModel.oneHandedMode.collectAsState()
+            val isOneHandedActive = !isSplitMode && !isResizeMode && oneHandedMode != ThemeUtils.ONE_HANDED_OFF
 
             var dockedHostWidthPx by remember { mutableFloatStateOf(0f) }
             val fallbackMaxWidthDp = configuration.screenWidthDp.dp
@@ -502,9 +506,34 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                 contentAlignment = Alignment.BottomCenter
             ) {
 
+                val dockedCardHostModifier = Modifier
+                    .then(if (maxDockedWidth != Dp.Unspecified) Modifier.widthIn(max = maxDockedWidth) else Modifier.fillMaxWidth())
+                    .then(
+                        if (isResizeMode && maxResizeContainerHeightDp != Dp.Unspecified) {
+                            Modifier.height(maxResizeContainerHeightDp)
+                        } else {
+                            Modifier.wrapContentHeight()
+                        }
+                    )
+
+                Row(
+                    modifier = dockedCardHostModifier,
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    if (isOneHandedActive && oneHandedMode == ThemeUtils.ONE_HANDED_RIGHT) {
+                        OneHandedControlRail(
+                            isKeyboardOnRight = true,
+                            theme = keyboardTheme,
+                            bottomOffsetDp = effectiveBottomOffset + navBarBottomDp,
+                            onSwitchSide = { viewModel.switchOneHandedSide(context) },
+                            onExpand = { viewModel.exitOneHandedMode(context) },
+                            modifier = Modifier.weight(0.18f)
+                        )
+                    }
+
                 Box(
                     modifier = Modifier
-                        .then(if (maxDockedWidth != Dp.Unspecified) Modifier.widthIn(max = maxDockedWidth) else Modifier.fillMaxWidth())
+                        .then(if (isOneHandedActive) Modifier.weight(0.82f) else Modifier.fillMaxWidth())
                         .then(
                             if (isResizeMode && maxResizeContainerHeightDp != Dp.Unspecified) {
                                 Modifier.height(maxResizeContainerHeightDp)
@@ -767,7 +796,7 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                 }
 
                 CompositionLocalProvider(LocalAppBackdrop provides dockedOverlayBackdrop) {
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = isResizeMode,
                         enter = fadeIn(tween(140, easing = FastOutSlowInEasing)),
                         exit = ExitTransition.None,
@@ -784,9 +813,91 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                     }
                 }
             }
+
+                    if (isOneHandedActive && oneHandedMode == ThemeUtils.ONE_HANDED_LEFT) {
+                        OneHandedControlRail(
+                            isKeyboardOnRight = false,
+                            theme = keyboardTheme,
+                            bottomOffsetDp = effectiveBottomOffset + navBarBottomDp,
+                            onSwitchSide = { viewModel.switchOneHandedSide(context) },
+                            onExpand = { viewModel.exitOneHandedMode(context) },
+                            modifier = Modifier.weight(0.18f)
+                        )
+                    }
+                }
         }
     }
 }
+}
+
+@Composable
+private fun OneHandedControlRail(
+    isKeyboardOnRight: Boolean,
+    theme: KeyboardTheme,
+    bottomOffsetDp: Int,
+    onSwitchSide: () -> Unit,
+    onExpand: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val glassConfig = LocalGlassEffectConfig.current
+    val isDark = Color(theme.keyTextColor).luminance() > 0.5f
+    val iconTint = if (theme.id == "glass") {
+        if (isDark) Color.White else Color(0xFF1C1C1E)
+    } else {
+        Color(theme.keyboardIconTint)
+    }
+    val bgTint = if (theme.id == "glass") {
+        if (isDark) Color(0x992C2C2E) else Color(0xB3F2F2F7)
+    } else {
+        Color(theme.keyBackgroundColor).copy(alpha = 0.92f)
+    }
+
+    Column(
+        modifier = modifier
+            .padding(bottom = (bottomOffsetDp + 36).coerceAtLeast(36).dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        LiquidGlassSurfaceBox(
+            onClick = {
+                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                onExpand()
+            },
+            modifier = Modifier.size(42.dp),
+            config = glassConfig,
+            shape = androidx.compose.foundation.shape.CircleShape,
+            highlightAlpha = 0.3f,
+            pressScaleDp = 3.dp,
+            fallbackColor = bgTint
+        ) {
+            Icon(
+                imageVector = Icons.Default.OpenInFull,
+                contentDescription = keyboardStringResource(R.string.one_handed_expand),
+                tint = iconTint,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        LiquidGlassSurfaceBox(
+            onClick = {
+                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                onSwitchSide()
+            },
+            modifier = Modifier.size(42.dp),
+            config = glassConfig,
+            shape = androidx.compose.foundation.shape.CircleShape,
+            highlightAlpha = 0.3f,
+            pressScaleDp = 3.dp,
+            fallbackColor = bgTint
+        ) {
+            Icon(
+                imageVector = if (isKeyboardOnRight) Icons.AutoMirrored.Filled.ArrowBack else Icons.AutoMirrored.Filled.ArrowForward,
+                contentDescription = keyboardStringResource(R.string.one_handed_switch_side),
+                tint = iconTint,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
 }
 
 @Composable

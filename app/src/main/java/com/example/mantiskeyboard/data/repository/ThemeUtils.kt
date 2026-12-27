@@ -110,6 +110,11 @@ object ThemeUtils {
     val APP_THEME = stringPreferencesKey("app_theme")
     val APP_LANGUAGE = stringPreferencesKey("app_language")
     val KEYBOARD_THEME = stringPreferencesKey("keyboard_theme")
+    val AUTO_DAY_NIGHT_THEME_ENABLED = booleanPreferencesKey("auto_day_night_theme_enabled")
+    val DAY_THEME_ID = stringPreferencesKey("day_theme_id")
+    val NIGHT_THEME_ID = stringPreferencesKey("night_theme_id")
+    const val DEFAULT_DAY_THEME_ID = "light_minimal"
+    const val DEFAULT_NIGHT_THEME_ID = "dark_minimal"
     val CUSTOM_THEMES = stringPreferencesKey("custom_themes")
     
     val KEYBOARD_LANGUAGE = stringPreferencesKey("keyboard_language")
@@ -147,6 +152,7 @@ object ThemeUtils {
     }
     val CLIPBOARD_HISTORY = stringPreferencesKey("clipboard_history_json")
     val RECENT_EMOJIS = stringPreferencesKey("recent_emojis")
+    val RECENT_SYMBOLS = stringPreferencesKey("recent_symbols")
     
     val KEYBOARD_VIBRATION = booleanPreferencesKey("keyboard_vibration")
     val KEYBOARD_VIBRATION_INTENSITY = intPreferencesKey("keyboard_vibration_intensity")
@@ -247,6 +253,10 @@ object ThemeUtils {
     val AUTO_FLOATING_IN_MULTIWINDOW = booleanPreferencesKey("auto_floating_in_multiwindow")
     val AUTO_FLOATING_IN_LANDSCAPE = booleanPreferencesKey("auto_floating_in_landscape")
     val SPLIT_KEYBOARD_ENABLED = booleanPreferencesKey("split_keyboard_enabled")
+    val ONE_HANDED_MODE = stringPreferencesKey("one_handed_mode")
+    const val ONE_HANDED_OFF = "off"
+    const val ONE_HANDED_LEFT = "left"
+    const val ONE_HANDED_RIGHT = "right"
 
     // Quick Actions & Suggestions Bar Shortcuts Keys
     val FUNCTIONS_PANEL_ORDER = stringPreferencesKey("functions_panel_order")
@@ -428,9 +438,30 @@ object ThemeUtils {
         }
         .distinctUntilChanged()
 
+    private data class ThemePrefsSnapshot(
+        val manualThemeId: String,
+        val autoDayNightEnabled: Boolean,
+        val dayThemeId: String,
+        val nightThemeId: String,
+        val customThemesJson: String?
+    )
+
+    fun isSystemNightMode(context: Context): Boolean =
+        (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+
+    fun resolveEffectiveThemeId(prefs: Preferences, isNightMode: Boolean): String {
+        val autoEnabled = prefs[AUTO_DAY_NIGHT_THEME_ENABLED] ?: false
+        return if (autoEnabled) {
+            if (isNightMode) prefs[NIGHT_THEME_ID] ?: DEFAULT_NIGHT_THEME_ID
+            else prefs[DAY_THEME_ID] ?: DEFAULT_DAY_THEME_ID
+        } else {
+            prefs[KEYBOARD_THEME] ?: "default"
+        }
+    }
+
     fun getKeyboardThemeSync(context: Context): KeyboardTheme {
         val prefs = getPreferencesSync(context)
-        val themeId = prefs[KEYBOARD_THEME] ?: "default"
+        val themeId = resolveEffectiveThemeId(prefs, isSystemNightMode(context))
         return getThemeById(context, themeId, prefs)
     }
 
@@ -442,14 +473,24 @@ object ThemeUtils {
             }
             .map { prefs ->
                 cachedPrefs = prefs
-                val themeId = prefs[KEYBOARD_THEME] ?: "default"
-                val customJson = if (themeId.startsWith("custom_")) prefs[CUSTOM_THEMES] else null
-                themeId to customJson
+                val manualId = prefs[KEYBOARD_THEME] ?: "default"
+                val autoEnabled = prefs[AUTO_DAY_NIGHT_THEME_ENABLED] ?: false
+                val dayId = prefs[DAY_THEME_ID] ?: DEFAULT_DAY_THEME_ID
+                val nightId = prefs[NIGHT_THEME_ID] ?: DEFAULT_NIGHT_THEME_ID
+                val needsCustom = manualId.startsWith("custom_") ||
+                    (autoEnabled && (dayId.startsWith("custom_") || nightId.startsWith("custom_")))
+                val customJson = if (needsCustom) prefs[CUSTOM_THEMES] else null
+                ThemePrefsSnapshot(manualId, autoEnabled, dayId, nightId, customJson)
             }
             .distinctUntilChanged()
 
-        return combine(themeKeyFlow, themeRefreshTrigger) { (themeId, customJson), _ ->
-            getThemeById(appContext, themeId, customJson)
+        return combine(themeKeyFlow, themeRefreshTrigger) { snap, _ ->
+            val themeId = if (snap.autoDayNightEnabled) {
+                if (isSystemNightMode(appContext)) snap.nightThemeId else snap.dayThemeId
+            } else {
+                snap.manualThemeId
+            }
+            getThemeById(appContext, themeId, snap.customThemesJson)
         }
             .flowOn(Dispatchers.Default)
             .distinctUntilChanged()
@@ -1095,7 +1136,31 @@ object ThemeUtils {
     }
 
     suspend fun saveThemeSelection(context: Context, themeId: String) {
-        context.dataStore.edit { it[KEYBOARD_THEME] = themeId }
+        context.dataStore.edit {
+            it[KEYBOARD_THEME] = themeId
+            it[AUTO_DAY_NIGHT_THEME_ENABLED] = false
+        }
+    }
+
+    suspend fun saveAutoDayNightEnabled(context: Context, enabled: Boolean) {
+        context.dataStore.edit {
+            it[AUTO_DAY_NIGHT_THEME_ENABLED] = enabled
+        }
+        notifyDynamicColorsChanged()
+    }
+
+    suspend fun saveDayThemeId(context: Context, themeId: String) {
+        context.dataStore.edit {
+            it[DAY_THEME_ID] = themeId
+        }
+        notifyDynamicColorsChanged()
+    }
+
+    suspend fun saveNightThemeId(context: Context, themeId: String) {
+        context.dataStore.edit {
+            it[NIGHT_THEME_ID] = themeId
+        }
+        notifyDynamicColorsChanged()
     }
 
     suspend fun saveAppTheme(context: Context, theme: String) {

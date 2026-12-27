@@ -125,14 +125,43 @@ object WordSanitizer {
     }
 
     /**
+     * Comprueba si un token representa una dirección de correo electrónico completa.
+     */
+    fun isEmail(token: String): Boolean {
+        return token.contains('@') && EMAIL_REGEX.matches(token)
+    }
+
+    /**
+     * Comprueba si el texto contiene al menos una letra (descarta números puros,
+     * horas, fechas, montos o símbolos sin letras).
+     */
+    fun hasLetter(token: String): Boolean {
+        return token.any { it.isLetter() }
+    }
+
+    /**
+     * Determina si un token puede aprenderse automáticamente durante la escritura.
+     * Rechaza números, tokens con dígitos (códigos, horas, medidas) y URLs.
+     * Los correos electrónicos se gestionan por su propia ruta explícita.
+     */
+    fun isAutoLearnableWord(token: String): Boolean {
+        val trimmed = token.trim()
+        if (trimmed.length < 2) return false
+        if (!hasLetter(trimmed)) return false
+        if (trimmed.any { it.isDigit() }) return false
+        if (URL_REGEX.matches(trimmed) || EMAIL_REGEX.matches(trimmed)) return false
+        return true
+    }
+
+    /**
      * Determina si una palabra es inmune a la autocorrección (evita alterar acrónimos,
      * formatos especiales, números o hashtags/mentions).
      */
     fun isAutocorrectImmune(rawToken: String, cleanWord: String): Boolean {
         if (cleanWord.length < 2) return true
 
-        // 1. Mentions y Hashtags (@usuario, #tema)
-        if (rawToken.startsWith("@") || rawToken.startsWith("#")) return true
+        // 1. Mentions, Hashtags y correos (completos o en progreso con '@')
+        if (rawToken.startsWith("@") || rawToken.startsWith("#") || rawToken.contains('@')) return true
 
         // 2. Emails y URLs
         if (EMAIL_REGEX.matches(rawToken) || URL_REGEX.matches(rawToken)) return true

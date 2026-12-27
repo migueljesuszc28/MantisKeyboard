@@ -59,6 +59,7 @@ class UserDictionary(private val context: Context) {
     )
 
     fun loadUserDictionary() {
+        var purgedInvalidEntries = false
         rwLock.write {
             root.children.clear()
             userWordsMap.clear()
@@ -77,6 +78,11 @@ class UserDictionary(private val context: Context) {
                         val rawWord = parts[0].trim()
                         val word = rawWord.lowercase(Locale.ROOT)
                         if (word.isNotEmpty()) {
+                            if (!WordSanitizer.hasLetter(word)) {
+                                // Purgar números puros, horas, fechas o símbolos sin letras guardados previamente
+                                purgedInvalidEntries = true
+                                return@forEachIndexed
+                            }
                             val freq = parts.getOrNull(1)?.toIntOrNull() ?: 200
                             val timestamp = parts.getOrNull(2)?.toLongOrNull() ?: (baseTime + index * 1000L)
                             val count = parts.getOrNull(3)?.toIntOrNull() ?: 0
@@ -101,6 +107,9 @@ class UserDictionary(private val context: Context) {
                     }
                 }
             }
+        }
+        if (purgedInvalidEntries) {
+            saveUserDictionaryNow()
         }
         evictOldAutoLearnedWords()
     }
@@ -166,7 +175,7 @@ class UserDictionary(private val context: Context) {
     fun addUserWord(word: String, frequency: Int = 800, immediateSave: Boolean = true) {
         val trimmed = word.trim()
         val w = trimmed.lowercase(Locale.ROOT)
-        if (w.isEmpty()) return
+        if (w.isEmpty() || !WordSanitizer.hasLetter(w)) return
 
         rwLock.write {
             val existing = userWordsMap[w]
@@ -207,7 +216,7 @@ class UserDictionary(private val context: Context) {
 
     fun recordWordCount(word: String): Int {
         val lower = word.lowercase(Locale.ROOT).trim()
-        if (lower.isEmpty()) return 0
+        if (lower.isEmpty() || !WordSanitizer.hasLetter(lower)) return 0
         var shouldScheduleSave = false
         val newCount = rwLock.write {
             val count = (wordCounts[lower] ?: 0) + 1

@@ -1,6 +1,7 @@
 package com.example.mantiskeyboard.ui.keyboard.panels
 
 import android.animation.ValueAnimator
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -13,6 +14,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -89,16 +93,62 @@ import com.example.mantiskeyboard.ui.component.rememberInteractiveLayerBlock
 import com.example.mantiskeyboard.ui.component.wcagContrastRatio
 import com.example.mantiskeyboard.ui.keyboard.components.EmojiSearchBar
 import com.example.mantiskeyboard.ui.keyboard.components.KeyBouncePhysics
+import com.example.mantiskeyboard.ui.keyboard.components.LayoutRegistry
 import com.example.mantiskeyboard.ui.keyboard.components.LocalKeyBounceEnabled
 import com.example.mantiskeyboard.ui.keyboard.components.keyboardGlassButtonFallbackColor
 import com.example.mantiskeyboard.ui.keyboard.components.rememberKeyboardPanelIconColor
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
+import androidx.datastore.preferences.core.edit
+import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
+
+private enum class EmojiPanelTab { EMOJIS, KAOMOJIS, SYMBOLS }
+
+private const val RECENT_SYMBOLS_DELIMITER = "\u001F"
+private const val MAX_RECENT_SYMBOLS = 24
+
+private val KAOMOJI_CATEGORIES: List<Pair<Int, List<String>>> = listOf(
+    R.string.kaomoji_cat_happy to listOf(
+        "(◕‿◕)", "(⌒‿⌒)", "(◠‿◠)", "(*^▽^*)", "(ﾉ◕ヮ◕)ﾉ*:･ﾟ✧", "(≧▽≦)", "ヽ(^o^)丿", "(´▽`ʃ♡ƪ)"
+    ),
+    R.string.kaomoji_cat_love to listOf(
+        "(♥ω♥*)", "(｡♥‿♥｡)", "(づ￣ ³￣)づ", "(っ˘з(˘⌣˘ )", "( ˘ ³˘)♥", "(●♡∀♡)", "(✿ ♥‿♥)", "♡(˃͈ દ ˂͈ ༶ )"
+    ),
+    R.string.kaomoji_cat_sad to listOf(
+        "(╥﹏╥)", "(;´д｀)", "(ಥ﹏ಥ)", "(｡•́︿•̀｡)", "(っ- ‸ – ς)", "( T_T)", "(｡T ω T｡)", "(;_;)"
+    ),
+    R.string.kaomoji_cat_surprised to listOf(
+        "(⊙_⊙;)", "(°o°)", "(ﾟДﾟ)", "Σ(°△°|||)", "ヽ(°〇°)ﾉ", "(O_O;)", "(°ロ°)!", "(⊙_☉)"
+    ),
+    R.string.kaomoji_cat_angry to listOf(
+        "(╯°□°）╯︵ ┻━┻", "(╬ಠ益ಠ)", "(¬_¬)", "(ಠ_ಠ)", "(ง'̀-'́)ง", "(҂` ﾛ ´)凸", "(ノಠ益ಠ)ノ", "┻━┻ ︵ヽ(`Д´)ﾉ︵ ┻━┻"
+    ),
+    R.string.kaomoji_cat_classic to listOf(
+        "¯\\_(ツ)_/¯", "( ͡° ͜ʖ ͡°)", "ʕ•ᴥ•ʔ", "(づ｡◕‿‿◕｡)づ", "┬─┬ ノ( ゜-゜ノ)", "(☞ﾟヮﾟ)☞", "☜(ﾟヮﾟ☜)", "(•_•) ( •_•)>⌐■-■ (⌐■_■)"
+    )
+)
+
+private val SYMBOL_CATEGORIES: List<Pair<Int, List<String>>> = listOf(
+    R.string.symbol_cat_arrows to listOf(
+        "←", "→", "↑", "↓", "↔", "↕", "↖", "↗", "↘", "↙", "↵", "⇧", "⇥", "⇤", "⇒", "⇐", "⇔", "➔"
+    ),
+    R.string.symbol_cat_math to listOf(
+        "±", "×", "÷", "≠", "≈", "≤", "≥", "∞", "√", "π", "∑", "∆", "°", "‰", "½", "¼", "¾", "²", "³", "µ"
+    ),
+    R.string.symbol_cat_currency to listOf(
+        "$", "€", "£", "¥", "¢", "₿", "₹", "₩", "₽", "₺", "₱", "₫", "¤"
+    ),
+    R.string.symbol_cat_bullets to listOf(
+        "•", "·", "‣", "◦", "★", "☆", "✓", "✗", "✔", "✘", "♥", "♦", "♣", "♠", "©", "®", "™", "§", "¶", "†", "‡", "№", "…"
+    ),
+    R.string.symbol_cat_special to LayoutRegistry.symbolPages["special"].orEmpty().distinct(),
+    R.string.symbol_cat_extra to LayoutRegistry.symbolPages["extra"].orEmpty().distinct()
+)
 
 private val EmptyStringFlow = MutableStateFlow("")
 private val EmptyBooleanFlow = MutableStateFlow(false)
@@ -122,6 +172,8 @@ fun EmojiPanel(
     val stickyVariants by (viewModel?.stickyEmojiVariants ?: EmptyStringMapFlow).collectAsState()
     val emojiList by (viewModel?.filteredEmojiList ?: EmptyEmojiGridFlow).collectAsState()
     var isEmojiLongPressActive by remember { mutableStateOf(false) }
+    var activeTab by remember { mutableStateOf(EmojiPanelTab.EMOJIS) }
+    var recentSymbols by remember { mutableStateOf<List<String>>(emptyList()) }
 
     val parentBackdrop = LocalAppBackdrop.current
     val scrollBackdrop = rememberLayerBackdrop()
@@ -186,16 +238,21 @@ fun EmojiPanel(
     LaunchedEffect(Unit) {
         val list = withContext(Dispatchers.IO) {
             EmojiProvider.initialize(context.applicationContext)
-            if (viewModel == null || viewModel.recentEmojis.value.isEmpty()) {
-                ThemeUtils.ensureTransientDataMigrated(context)
-                val json = ThemeUtils.getTransientDataStore(context).data.map { it[ThemeUtils.RECENT_EMOJIS] ?: "" }.first()
-                json.split(",").filter { it.isNotEmpty() }
+            ThemeUtils.ensureTransientDataMigrated(context)
+            val transientPrefs = ThemeUtils.getTransientDataStore(context).data.first()
+            val savedSymbols = (transientPrefs[ThemeUtils.RECENT_SYMBOLS] ?: "")
+                .split(RECENT_SYMBOLS_DELIMITER)
+                .filter { it.isNotEmpty() }
+            val savedEmojis = if (viewModel == null || viewModel.recentEmojis.value.isEmpty()) {
+                (transientPrefs[ThemeUtils.RECENT_EMOJIS] ?: "").split(",").filter { it.isNotEmpty() }
             } else {
                 null
             }
+            savedEmojis to savedSymbols
         }
-        if (list != null) {
-            viewModel?.updateRecentEmojis(list)
+        recentSymbols = list.second
+        if (list.first != null) {
+            viewModel?.updateRecentEmojis(list.first!!)
         } else {
             viewModel?.ensureEmojiListPopulated()
         }
@@ -203,9 +260,14 @@ fun EmojiPanel(
 
     LaunchedEffect(isEmojiSearchActive, effectiveInlineSearch) {
         isEmojiLongPressActive = false
+        if (effectiveInlineSearch) {
+            activeTab = EmojiPanelTab.EMOJIS
+        }
     }
 
     val gridState = rememberLazyGridState()
+    val kaomojiGridState = rememberLazyGridState()
+    val symbolsGridState = rememberLazyGridState()
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val animationsEnabled = LocalInspectionMode.current || ValueAnimator.areAnimatorsEnabled()
@@ -291,93 +353,274 @@ fun EmojiPanel(
                         if (glassConfig.globalEnabled) Modifier.layerBackdrop(scrollBackdrop) else Modifier
                     )
             ) {
-                val topPadding = 52.dp
-                val bottomPadding = if (effectiveInlineSearch) 8.dp else (70 + bottomOffset + navBarBottomDp).dp
-                val hostView = LocalView.current
-                val viewConfiguration = LocalViewConfiguration.current
-                val keyboardService = context as? KeyboardService
-                val sharedTrianglePath = remember { Path() }
-                val variationIndicatorColor = remember(theme.keyTextColor) {
-                    Color(theme.keyTextColor).copy(alpha = 0.3f)
-                }
-                LazyVerticalGrid(
-                    state = gridState,
-                    columns = GridCells.Adaptive(minSize = 44.dp),
-                    userScrollEnabled = !isEmojiLongPressActive,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            alpha = gridTransitionAlpha.value
-                            translationY = gridTransitionOffsetY.value
-                        },
-                    contentPadding = PaddingValues(top = topPadding, bottom = bottomPadding)
-                ) {
-                    items(
-                        items = emojiList,
-                        key = { item ->
-                            when(item) {
-                                is EmojiProvider.EmojiGridItem.Header -> "header_${item.name}"
-                                is EmojiProvider.EmojiGridItem.Emoji -> "${item.category}_${item.code}"
-                            }
-                        },
-                        span = { item -> GridItemSpan(if (item is EmojiProvider.EmojiGridItem.Header) maxLineSpan else 1) },
-                        contentType = { item -> if (item is EmojiProvider.EmojiGridItem.Header) "header" else "emoji" }
-                    ) { item ->
-                        when (item) {
-                            is EmojiProvider.EmojiGridItem.Header -> EmojiHeader(name = item.name, theme = theme)
-                            is EmojiProvider.EmojiGridItem.Emoji -> {
-                                val stickyVariant = stickyVariants[item.canonical]
-                                val displayEmoji = if (item.category == "Recientes") {
-                                    stickyVariant ?: item.code
-                                } else {
-                                    stickyVariant ?: item.canonical
-                                }
-                                EmojiItem(
-                                    canonical = item.canonical,
-                                    displayEmoji = displayEmoji,
-                                    longPressTimeoutMs = longPressTimeoutMs,
-                                    onLongPressActiveChange = { active -> isEmojiLongPressActive = active },
-                                    onEmojiSelected = { finalEmoji ->
-                                        viewModel?.saveRecentEmoji(context, finalEmoji)
-                                        onEmojiSelected(finalEmoji)
-                                    },
-                                    theme = theme,
-                                    context = context,
-                                    hostView = hostView,
-                                    service = keyboardService,
-                                    scope = scope,
-                                    viewConfiguration = viewConfiguration,
-                                    trianglePath = sharedTrianglePath,
-                                    indicatorColor = variationIndicatorColor
-                                )
-                            }
+                CompositionLocalProvider(LocalAppBackdrop provides parentBackdrop) {
+                    val showModeTabs = !effectiveInlineSearch && searchQuery.isEmpty()
+                    val topPadding = 52.dp
+                    val bottomPadding = if (effectiveInlineSearch) 8.dp else (70 + bottomOffset + navBarBottomDp).dp
+                    val hostView = LocalView.current
+                    val viewConfiguration = LocalViewConfiguration.current
+                    val keyboardService = context as? KeyboardService
+                    val sharedTrianglePath = remember { Path() }
+                    val variationIndicatorColor = remember(theme.keyTextColor) {
+                        Color(theme.keyTextColor).copy(alpha = 0.3f)
+                    }
+                    val tileBgColor = remember(theme, isDark) {
+                        val keyBg = Color(theme.keyBackgroundColor)
+                        if (keyBg != Color.Transparent && keyBg.alpha > 0.08f) {
+                            keyBg.copy(alpha = keyBg.alpha.coerceAtMost(0.85f))
+                        } else {
+                            if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.07f)
                         }
                     }
-                }
 
-                AnimatedVisibility(
-                    visible = searchQuery.isNotEmpty() && emojiList.isEmpty(),
-                    enter = fadeIn(tween(160, easing = FastOutSlowInEasing)) +
-                        scaleIn(initialScale = 0.94f, animationSpec = tween(160, easing = FastOutSlowInEasing)),
-                    exit = fadeOut(tween(110)) + scaleOut(targetScale = 0.94f, animationSpec = tween(110))
-                ) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                imageVector = Icons.Default.SearchOff,
-                                contentDescription = null,
-                                modifier = Modifier.size(48.dp),
-                                tint = Color(theme.keyTextColor)
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = keyboardStringResource(R.string.emoji_no_results),
-                                color = Color(theme.keyTextColor),
-                                style = MaterialTheme.typography.bodyMedium
-                            )
+                    val displayedTab = if (showModeTabs) activeTab else EmojiPanelTab.EMOJIS
+                    AnimatedContent(
+                        targetState = displayedTab,
+                        modifier = Modifier.fillMaxSize(),
+                        transitionSpec = {
+                            if (!animationsEnabled) {
+                                fadeIn(snap()) togetherWith fadeOut(snap())
+                            } else {
+                                val movingForward = targetState.ordinal > initialState.ordinal
+                                val enterOffset: (Int) -> Int = { width ->
+                                    val shift = (width * 0.14f).roundToInt()
+                                    if (movingForward) shift else -shift
+                                }
+                                val exitOffset: (Int) -> Int = { width ->
+                                    val shift = (width * 0.14f).roundToInt()
+                                    if (movingForward) -shift else shift
+                                }
+                                (slideInHorizontally(
+                                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                                    initialOffsetX = enterOffset
+                                ) + fadeIn(
+                                    animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
+                                ) + scaleIn(
+                                    initialScale = 0.96f,
+                                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                                )) togetherWith (slideOutHorizontally(
+                                    animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+                                    targetOffsetX = exitOffset
+                                ) + fadeOut(
+                                    animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing)
+                                ) + scaleOut(
+                                    targetScale = 0.96f,
+                                    animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing)
+                                ))
+                            }
+                        },
+                        label = "emoji_panel_tab_transition"
+                    ) { tab ->
+                        when (tab) {
+                            EmojiPanelTab.KAOMOJIS -> {
+                            LazyVerticalGrid(
+                                state = kaomojiGridState,
+                                columns = GridCells.Adaptive(minSize = 110.dp),
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(
+                                    start = 8.dp,
+                                    end = 8.dp,
+                                    top = topPadding,
+                                    bottom = bottomPadding
+                                ),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                KAOMOJI_CATEGORIES.forEach { (titleRes, itemsList) ->
+                                    item(
+                                        key = "kaomoji_hdr_$titleRes",
+                                        span = { GridItemSpan(maxLineSpan) }
+                                    ) {
+                                        EmojiHeader(name = keyboardStringResource(titleRes), theme = theme)
+                                    }
+                                    items(itemsList, key = { "kao_${titleRes}_$it" }) { kaomoji ->
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(40.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(tileBgColor)
+                                                .clickable {
+                                                    FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                                    onEmojiSelected(kaomoji)
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = kaomoji,
+                                                color = Color(theme.keyTextColor),
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(horizontal = 6.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                            EmojiPanelTab.SYMBOLS -> {
+                            val onSymbolPick: (String) -> Unit = { sym ->
+                                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                onEmojiSelected(sym)
+                                val updated = (listOf(sym) + recentSymbols.filterNot { it == sym }).take(MAX_RECENT_SYMBOLS)
+                                recentSymbols = updated
+                                scope.launch(Dispatchers.IO) {
+                                    ThemeUtils.getTransientDataStore(context).edit { prefs ->
+                                        prefs[ThemeUtils.RECENT_SYMBOLS] = updated.joinToString(RECENT_SYMBOLS_DELIMITER)
+                                    }
+                                }
+                            }
+                            LazyVerticalGrid(
+                                state = symbolsGridState,
+                                columns = GridCells.Adaptive(minSize = 46.dp),
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(
+                                    start = 8.dp,
+                                    end = 8.dp,
+                                    top = topPadding,
+                                    bottom = bottomPadding
+                                ),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                if (recentSymbols.isNotEmpty()) {
+                                    item(
+                                        key = "sym_hdr_recent",
+                                        span = { GridItemSpan(maxLineSpan) }
+                                    ) {
+                                        EmojiHeader(name = keyboardStringResource(R.string.symbol_cat_recent), theme = theme)
+                                    }
+                                    items(recentSymbols, key = { "sym_recent_$it" }) { sym ->
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(42.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(tileBgColor)
+                                                .clickable { onSymbolPick(sym) },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = sym,
+                                                color = Color(theme.keyTextColor),
+                                                fontSize = 18.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+                                    }
+                                }
+                                SYMBOL_CATEGORIES.forEach { (titleRes, symbols) ->
+                                    item(
+                                        key = "sym_hdr_$titleRes",
+                                        span = { GridItemSpan(maxLineSpan) }
+                                    ) {
+                                        EmojiHeader(name = keyboardStringResource(titleRes), theme = theme)
+                                    }
+                                    items(symbols, key = { "sym_${titleRes}_$it" }) { sym ->
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(42.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(tileBgColor)
+                                                .clickable { onSymbolPick(sym) },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = sym,
+                                                color = Color(theme.keyTextColor),
+                                                fontSize = 18.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                            EmojiPanelTab.EMOJIS -> {
+                        LazyVerticalGrid(
+                            state = gridState,
+                            columns = GridCells.Adaptive(minSize = 44.dp),
+                            userScrollEnabled = !isEmojiLongPressActive,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    alpha = gridTransitionAlpha.value
+                                    translationY = gridTransitionOffsetY.value
+                                },
+                            contentPadding = PaddingValues(top = topPadding, bottom = bottomPadding)
+                        ) {
+                            items(
+                                items = emojiList,
+                                key = { item ->
+                                    when(item) {
+                                        is EmojiProvider.EmojiGridItem.Header -> "header_${item.name}"
+                                        is EmojiProvider.EmojiGridItem.Emoji -> "${item.category}_${item.code}"
+                                    }
+                                },
+                                span = { item -> GridItemSpan(if (item is EmojiProvider.EmojiGridItem.Header) maxLineSpan else 1) },
+                                contentType = { item -> if (item is EmojiProvider.EmojiGridItem.Header) "header" else "emoji" }
+                            ) { item ->
+                                when (item) {
+                                    is EmojiProvider.EmojiGridItem.Header -> EmojiHeader(name = item.name, theme = theme)
+                                    is EmojiProvider.EmojiGridItem.Emoji -> {
+                                        val stickyVariant = stickyVariants[item.canonical]
+                                        val displayEmoji = if (item.category == "Recientes") {
+                                            stickyVariant ?: item.code
+                                        } else {
+                                            stickyVariant ?: item.canonical
+                                        }
+                                        EmojiItem(
+                                            canonical = item.canonical,
+                                            displayEmoji = displayEmoji,
+                                            longPressTimeoutMs = longPressTimeoutMs,
+                                            onLongPressActiveChange = { active -> isEmojiLongPressActive = active },
+                                            onEmojiSelected = { finalEmoji ->
+                                                viewModel?.saveRecentEmoji(context, finalEmoji)
+                                                onEmojiSelected(finalEmoji)
+                                            },
+                                            theme = theme,
+                                            context = context,
+                                            hostView = hostView,
+                                            service = keyboardService,
+                                            scope = scope,
+                                            viewConfiguration = viewConfiguration,
+                                            trianglePath = sharedTrianglePath,
+                                            indicatorColor = variationIndicatorColor
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = searchQuery.isNotEmpty() && emojiList.isEmpty(),
+                            enter = fadeIn(tween(160, easing = FastOutSlowInEasing)) +
+                                scaleIn(initialScale = 0.94f, animationSpec = tween(160, easing = FastOutSlowInEasing)),
+                            exit = fadeOut(tween(110)) + scaleOut(targetScale = 0.94f, animationSpec = tween(110))
+                        ) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Icon(
+                                        imageVector = Icons.Default.SearchOff,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(48.dp),
+                                        tint = Color(theme.keyTextColor)
+                                    )
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Text(
+                                        text = keyboardStringResource(R.string.emoji_no_results),
+                                        color = Color(theme.keyTextColor),
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
+                            }
+                        }
                         }
                     }
                 }
+            }
             }
 
             if (!effectiveInlineSearch) {
@@ -397,25 +640,33 @@ fun EmojiPanel(
                 }
             }
 
-            Box(
+            Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .height(58.dp)
                     .background(topShadowMaskBrush)
-            )
-
-            if (viewModel != null) {
-                EmojiSearchBar(
-                    viewModel = viewModel,
-                    theme = theme,
-                    query = searchQuery,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(start = 8.dp, end = 8.dp, top = 4.dp),
-                    glassConfig = glassConfig,
-                    showBackButton = effectiveInlineSearch
-                )
+                    .padding(start = 8.dp, end = 8.dp, top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (viewModel != null) {
+                    EmojiSearchBar(
+                        viewModel = viewModel,
+                        theme = theme,
+                        query = searchQuery,
+                        modifier = Modifier.weight(1f),
+                        glassConfig = glassConfig,
+                        showBackButton = effectiveInlineSearch
+                    )
+                }
+                if (!effectiveInlineSearch && searchQuery.isEmpty()) {
+                    EmojiModeSwitcher(
+                        activeTab = activeTab,
+                        onTabSelected = { activeTab = it },
+                        theme = theme,
+                        glassConfig = glassConfig
+                    )
+                }
             }
 
             if (searchQuery.isEmpty() && !effectiveInlineSearch) {
@@ -434,100 +685,127 @@ fun EmojiPanel(
 
                     Spacer(modifier = Modifier.width(6.dp))
 
-                    EmojiCategoryTabs(
+                    Box(
                         modifier = Modifier.weight(1f),
-                        selectedTabIndex = selectedCategoryTabIndex,
-                        onCategoryClick = { categoryName ->
-                            viewModel?.commitPendingRecentEmojis()
-                            val updatedList = viewModel?.filteredEmojiList?.value ?: emojiList
-                            val index = updatedList.indexOfFirst { it is EmojiProvider.EmojiGridItem.Header && it.name == categoryName }
-                            if (index >= 0) {
-                                val targetCategoryIndex = (updatedList[index] as? EmojiProvider.EmojiGridItem.Header)?.categoryIndex
-                                    ?: EmojiProvider.categoriesFlow.value.indexOfFirst { it.name == categoryName }.coerceAtLeast(0)
-                                val token = ++categoryScrollToken
-                                pendingCategoryIndex = targetCategoryIndex
-                                pinnedCategoryIndex = null
-                                isProgrammaticScroll = true
-                                categoryScrollJob?.cancel()
-                                categoryScrollJob = scope.launch {
-                                    try {
-                                        val visibleItems = gridState.layoutInfo.visibleItemsInfo
-                                        val currentAnchor = visibleItems.firstOrNull { item ->
-                                            item.offset.y + (item.size.height / 2) >= 0
-                                        }?.index ?: gridState.firstVisibleItemIndex
-                                        val distance = kotlin.math.abs(currentAnchor - index)
+                        contentAlignment = Alignment.Center
+                    ) {
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = activeTab == EmojiPanelTab.EMOJIS,
+                            enter = if (animationsEnabled) {
+                                fadeIn(tween(durationMillis = 190, easing = FastOutSlowInEasing)) +
+                                    scaleIn(
+                                        initialScale = 0.94f,
+                                        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
+                                    )
+                            } else {
+                                fadeIn(snap())
+                            },
+                            exit = if (animationsEnabled) {
+                                fadeOut(tween(durationMillis = 140, easing = FastOutSlowInEasing)) +
+                                    scaleOut(
+                                        targetScale = 0.94f,
+                                        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing)
+                                    )
+                            } else {
+                                fadeOut(snap())
+                            }
+                        ) {
+                            EmojiCategoryTabs(
+                                modifier = Modifier.fillMaxWidth(),
+                            selectedTabIndex = selectedCategoryTabIndex,
+                            onCategoryClick = { categoryName ->
+                                viewModel?.commitPendingRecentEmojis()
+                                val updatedList = viewModel?.filteredEmojiList?.value ?: emojiList
+                                val index = updatedList.indexOfFirst { it is EmojiProvider.EmojiGridItem.Header && it.name == categoryName }
+                                if (index >= 0) {
+                                    val targetCategoryIndex = (updatedList[index] as? EmojiProvider.EmojiGridItem.Header)?.categoryIndex
+                                        ?: EmojiProvider.categoriesFlow.value.indexOfFirst { it.name == categoryName }.coerceAtLeast(0)
+                                    val token = ++categoryScrollToken
+                                    pendingCategoryIndex = targetCategoryIndex
+                                    pinnedCategoryIndex = null
+                                    isProgrammaticScroll = true
+                                    categoryScrollJob?.cancel()
+                                    categoryScrollJob = scope.launch {
+                                        try {
+                                            val visibleItems = gridState.layoutInfo.visibleItemsInfo
+                                            val currentAnchor = visibleItems.firstOrNull { item ->
+                                                item.offset.y + (item.size.height / 2) >= 0
+                                            }?.index ?: gridState.firstVisibleItemIndex
+                                            val distance = kotlin.math.abs(currentAnchor - index)
 
-                                        if (!animationsEnabled) {
-                                            gridTransitionAlpha.snapTo(1f)
-                                            gridTransitionOffsetY.snapTo(0f)
-                                            gridState.scrollToItem(index)
-                                        } else if (distance <= 56) {
-                                            if (gridTransitionAlpha.value < 1f || gridTransitionOffsetY.value != 0f) {
+                                            if (!animationsEnabled) {
+                                                gridTransitionAlpha.snapTo(1f)
+                                                gridTransitionOffsetY.snapTo(0f)
+                                                gridState.scrollToItem(index)
+                                            } else if (distance <= 56) {
+                                                if (gridTransitionAlpha.value < 1f || gridTransitionOffsetY.value != 0f) {
+                                                    coroutineScope {
+                                                        launch {
+                                                            gridTransitionAlpha.animateTo(
+                                                                targetValue = 1f,
+                                                                animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing)
+                                                            )
+                                                        }
+                                                        launch {
+                                                            gridTransitionOffsetY.animateTo(
+                                                                targetValue = 0f,
+                                                                animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                gridState.animateScrollToItem(index)
+                                            } else {
+                                                val direction = if (index > currentAnchor) 1f else -1f
+                                                val shiftPx = with(density) { 10.dp.toPx() }
+                                                coroutineScope {
+                                                    launch {
+                                                        gridTransitionAlpha.animateTo(
+                                                            targetValue = 0f,
+                                                            animationSpec = tween(durationMillis = 85, easing = FastOutSlowInEasing)
+                                                        )
+                                                    }
+                                                    launch {
+                                                        gridTransitionOffsetY.animateTo(
+                                                            targetValue = -direction * shiftPx,
+                                                            animationSpec = tween(durationMillis = 85, easing = FastOutSlowInEasing)
+                                                        )
+                                                    }
+                                                }
+                                                gridState.scrollToItem(index)
+                                                gridTransitionOffsetY.snapTo(direction * shiftPx * 1.2f)
                                                 coroutineScope {
                                                     launch {
                                                         gridTransitionAlpha.animateTo(
                                                             targetValue = 1f,
-                                                            animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing)
+                                                            animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing)
                                                         )
                                                     }
                                                     launch {
                                                         gridTransitionOffsetY.animateTo(
                                                             targetValue = 0f,
-                                                            animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing)
+                                                            animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing)
                                                         )
                                                     }
                                                 }
                                             }
-                                            gridState.animateScrollToItem(index)
-                                        } else {
-                                            val direction = if (index > currentAnchor) 1f else -1f
-                                            val shiftPx = with(density) { 10.dp.toPx() }
-                                            coroutineScope {
-                                                launch {
-                                                    gridTransitionAlpha.animateTo(
-                                                        targetValue = 0f,
-                                                        animationSpec = tween(durationMillis = 85, easing = FastOutSlowInEasing)
-                                                    )
+                                        } finally {
+                                            if (categoryScrollToken == token) {
+                                                isProgrammaticScroll = false
+                                                pendingCategoryIndex = null
+                                                if (!gridState.canScrollForward && currentCategoryIndex != targetCategoryIndex) {
+                                                    pinnedCategoryIndex = targetCategoryIndex
                                                 }
-                                                launch {
-                                                    gridTransitionOffsetY.animateTo(
-                                                        targetValue = -direction * shiftPx,
-                                                        animationSpec = tween(durationMillis = 85, easing = FastOutSlowInEasing)
-                                                    )
-                                                }
-                                            }
-                                            gridState.scrollToItem(index)
-                                            gridTransitionOffsetY.snapTo(direction * shiftPx * 1.2f)
-                                            coroutineScope {
-                                                launch {
-                                                    gridTransitionAlpha.animateTo(
-                                                        targetValue = 1f,
-                                                        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing)
-                                                    )
-                                                }
-                                                launch {
-                                                    gridTransitionOffsetY.animateTo(
-                                                        targetValue = 0f,
-                                                        animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    } finally {
-                                        if (categoryScrollToken == token) {
-                                            isProgrammaticScroll = false
-                                            pendingCategoryIndex = null
-                                            if (!gridState.canScrollForward && currentCategoryIndex != targetCategoryIndex) {
-                                                pinnedCategoryIndex = targetCategoryIndex
                                             }
                                         }
                                     }
                                 }
-                            }
-                        },
-                        theme = theme,
-                        glassConfig = glassConfig
-                    )
+                            },
+                            theme = theme,
+                            glassConfig = glassConfig
+                        )
+                        }
+                    }
 
                     Spacer(modifier = Modifier.width(6.dp))
 
@@ -539,6 +817,174 @@ fun EmojiPanel(
                         theme = theme,
                         glassConfig = glassConfig
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmojiModeSwitcher(
+    activeTab: EmojiPanelTab,
+    onTabSelected: (EmojiPanelTab) -> Unit,
+    theme: KeyboardTheme,
+    glassConfig: GlassEffectConfig = LocalGlassEffectConfig.current
+) {
+    val context = LocalContext.current
+    val capsuleShape = remember { CircleShape }
+    val selectedPillBg = remember(theme) {
+        val accent = theme.individualKeyColors["ENTER"] ?: theme.keyShiftActiveColor ?: theme.keyBackgroundSpecialColor
+        Color(accent).copy(alpha = 1f)
+    }
+    val selectedIconColor = remember(theme, selectedPillBg) {
+        if (wcagContrastRatio(Color.White, selectedPillBg) >= 3.0f) {
+            Color.White
+        } else {
+            Color(0xFF1A1A1A)
+        }
+    }
+    val unselectedIconColor = rememberKeyboardPanelIconColor(theme = theme, glassConfig = glassConfig).copy(alpha = 0.85f)
+    val animationsEnabled = LocalInspectionMode.current || ValueAnimator.areAnimatorsEnabled()
+    val animationScope = rememberCoroutineScope()
+    val interactiveHighlight = remember(animationScope) {
+        InteractiveHighlight(
+            animationScope = animationScope,
+            sheenAlpha = 0.10f,
+            spotAlpha = 0.22f,
+            stopOnConsumed = false,
+            pressProgressAnimationSpec = spring(0.75f, 650f, 0.001f),
+        )
+    }
+    val capsuleLayerBlock = rememberInteractiveLayerBlock(
+        interactiveHighlight = interactiveHighlight,
+        pressScaleDp = 1.5.dp,
+        applyTranslation = false,
+    )
+
+    val modeButtons: List<Triple<EmojiPanelTab, Any, String>> = listOf(
+        Triple(EmojiPanelTab.EMOJIS, R.drawable.ic_emoji, keyboardStringResource(R.string.emoji_tab_emojis)),
+        Triple(EmojiPanelTab.KAOMOJIS, R.drawable.ic_kaomoji, keyboardStringResource(R.string.emoji_tab_kaomojis)),
+        Triple(EmojiPanelTab.SYMBOLS, Icons.Default.EmojiSymbols, keyboardStringResource(R.string.emoji_tab_symbols))
+    )
+
+    val animatedIndex by animateFloatAsState(
+        targetValue = activeTab.ordinal.toFloat(),
+        animationSpec = if (animationsEnabled) {
+            spring(dampingRatio = 0.84f, stiffness = 620f)
+        } else {
+            snap()
+        },
+        label = "emoji_mode_pill_index"
+    )
+
+    val slotWidth = 36.dp
+    val horizontalPadding = 4.dp
+    val pillWidth = 34.dp
+    val pillHeight = 34.dp
+    val density = LocalDensity.current
+    val slotWidthPx = with(density) { slotWidth.toPx() }
+    val pillWidthPx = with(density) { pillWidth.toPx() }
+
+    Surface(
+        modifier = Modifier
+            .height(42.dp)
+            .width(slotWidth * modeButtons.size + horizontalPadding * 2)
+            .liquidGlassSurface(
+                config = glassConfig,
+                shape = capsuleShape,
+                highlightAlpha = 0.3f,
+                layerBlock = capsuleLayerBlock,
+                fallbackColor = keyboardGlassButtonFallbackColor(theme, glassConfig),
+            )
+            .then(interactiveHighlight.gestureModifier),
+        color = Color.Transparent,
+        shape = capsuleShape,
+        shadowElevation = 0.dp
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clip(capsuleShape)
+                    .then(interactiveHighlight.modifier)
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = horizontalPadding),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Box(
+                    modifier = Modifier
+                        .graphicsLayer {
+                            translationX = animatedIndex * slotWidthPx + (slotWidthPx - pillWidthPx) / 2f
+                        }
+                        .size(width = pillWidth, height = pillHeight)
+                        .background(color = selectedPillBg, shape = CircleShape)
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    modeButtons.forEach { (tab, icon, label) ->
+                        val isSelected = activeTab == tab
+                        val iconTint by animateColorAsState(
+                            targetValue = if (isSelected) selectedIconColor else unselectedIconColor,
+                            animationSpec = if (animationsEnabled) tween(durationMillis = 170) else snap(),
+                            label = "emoji_mode_icon_tint"
+                        )
+                        val iconScale by animateFloatAsState(
+                            targetValue = if (isSelected) 1.06f else 0.94f,
+                            animationSpec = if (animationsEnabled) {
+                                spring(dampingRatio = 0.78f, stiffness = 520f)
+                            } else {
+                                snap()
+                            },
+                            label = "emoji_mode_icon_scale"
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(slotWidth)
+                                .fillMaxHeight()
+                                .semantics {
+                                    selected = isSelected
+                                    contentDescription = label
+                                }
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    role = Role.Tab
+                                ) {
+                                    if (!isSelected) {
+                                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                        onTabSelected(tab)
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val iconModifier = Modifier
+                                .size(20.dp)
+                                .graphicsLayer {
+                                    scaleX = iconScale
+                                    scaleY = iconScale
+                                }
+                            when (icon) {
+                                is Int -> Icon(
+                                    painter = painterResource(id = icon),
+                                    contentDescription = label,
+                                    tint = iconTint,
+                                    modifier = iconModifier
+                                )
+                                is ImageVector -> Icon(
+                                    imageVector = icon,
+                                    contentDescription = label,
+                                    tint = iconTint,
+                                    modifier = iconModifier
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

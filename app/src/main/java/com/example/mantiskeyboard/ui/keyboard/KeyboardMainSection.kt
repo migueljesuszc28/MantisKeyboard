@@ -36,6 +36,7 @@ import com.example.mantiskeyboard.logic.managers.FeedbackManager
 import com.example.mantiskeyboard.logic.managers.KeyboardSoundSynthesizer
 import com.example.mantiskeyboard.ui.keyboard.panels.CredentialsPanel
 import com.example.mantiskeyboard.ui.keyboard.panels.LanguagePanel
+import com.example.mantiskeyboard.ui.keyboard.panels.TextEditPanel
 import com.example.mantiskeyboard.service.KeyboardService
 import com.example.mantiskeyboard.ui.keyboard.panels.ClipboardPanel
 import com.example.mantiskeyboard.ui.keyboard.panels.EmojiPanel
@@ -158,6 +159,15 @@ fun KeyboardMainSection(
                     }
                     currentViewModel.onDeleteWord()
                 }
+            }
+            override fun onDeleteSwipeStart() {
+                if (!currentIsResizeMode && currentKeyboardVisible.value) currentViewModel.onDeleteSwipeStart()
+            }
+            override fun onDeleteSwipeUndoStep() {
+                if (!currentIsResizeMode && currentKeyboardVisible.value) currentViewModel.onDeleteSwipeUndoStep()
+            }
+            override fun onDeleteSwipeEnd() {
+                if (!currentIsResizeMode && currentKeyboardVisible.value) currentViewModel.onDeleteSwipeEnd()
             }
             override fun onEnter() {
                 if (!currentIsResizeMode && currentKeyboardVisible.value) currentViewModel.onEnter()
@@ -436,6 +446,13 @@ fun BoxScope.PanelsSection(
                 )
             }
             "languages" -> LanguagePanel(
+                onBack = { viewModel.setCurrentView("keyboard") },
+                theme = theme,
+                viewModel = viewModel,
+                bottomOffset = bottomOffset,
+                navBarBottomDp = navBarBottomDp
+            )
+            "text_edit" -> TextEditPanel(
                 onBack = { viewModel.setCurrentView("keyboard") },
                 theme = theme,
                 viewModel = viewModel,

@@ -1,0 +1,43 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+
+    <!-- Paréntesis izquierdo '(' -->
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:pathData="M5.2,6.5C2.6,9.5 2.6,14.5 5.2,17.5" />
+
+    <!-- Ojo izquierdo '^' -->
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M7.2,11.6L8.6,9.4L10.0,11.6" />
+
+    <!-- Sonrisa central '‿' -->
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:pathData="M10.2,14.4C11.1,15.8 12.9,15.8 13.8,14.4" />
+
+    <!-- Ojo derecho '^' -->
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M14.0,11.6L15.4,9.4L16.8,11.6" />
+
+    <!-- Paréntesis derecho ')' -->
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:pathData="M18.8,6.5C21.4,9.5 21.4,14.5 18.8,17.5" />
+</vector>

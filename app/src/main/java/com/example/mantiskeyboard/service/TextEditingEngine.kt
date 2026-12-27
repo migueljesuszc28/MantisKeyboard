@@ -9,7 +9,9 @@ import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
+import com.example.mantiskeyboard.data.repository.TextShortcutsManager
 import com.example.mantiskeyboard.logic.engine.PredictionEngine
+import com.example.mantiskeyboard.logic.engine.QuickMathEvaluator
 import com.example.mantiskeyboard.logic.engine.TouchPoint
 import com.example.mantiskeyboard.logic.engine.WordSanitizer
 import com.example.mantiskeyboard.logic.managers.FeedbackManager
@@ -31,7 +33,6 @@ class TextEditingEngine(
 
     companion object {
         private const val TAG = "TextEditingEngine"
-        private val EMAIL_REGEX = Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
         private val charBreakIterator: ThreadLocal<BreakIterator> = ThreadLocal.withInitial {
             BreakIterator.getCharacterInstance()
         }
@@ -40,23 +41,24 @@ class TextEditingEngine(
             action: Int,
             keyCode: Int,
             downTime: Long,
-            eventTime: Long = downTime
+            eventTime: Long = downTime,
+            metaState: Int = 0
         ): KeyEvent = KeyEvent(
             downTime,
             eventTime,
             action,
             keyCode,
             0,
-            0,
+            metaState,
             KeyCharacterMap.VIRTUAL_KEYBOARD,
             0,
             KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE
         )
 
-        fun sendSoftDownUpKeyEvents(ic: InputConnection, keyCode: Int): Boolean {
+        fun sendSoftDownUpKeyEvents(ic: InputConnection, keyCode: Int, metaState: Int = 0): Boolean {
             val downTime = SystemClock.uptimeMillis()
             val downSent = try {
-                ic.sendKeyEvent(createSoftKeyboardKeyEvent(KeyEvent.ACTION_DOWN, keyCode, downTime, downTime))
+                ic.sendKeyEvent(createSoftKeyboardKeyEvent(KeyEvent.ACTION_DOWN, keyCode, downTime, downTime, metaState))
             } catch (t: Throwable) {
                 Log.w(TAG, "sendKeyEvent(DOWN, $keyCode) failed", t)
                 false
@@ -64,11 +66,66 @@ class TextEditingEngine(
             if (!downSent) return false
             val upTime = SystemClock.uptimeMillis()
             return try {
-                ic.sendKeyEvent(createSoftKeyboardKeyEvent(KeyEvent.ACTION_UP, keyCode, downTime, upTime))
+                ic.sendKeyEvent(createSoftKeyboardKeyEvent(KeyEvent.ACTION_UP, keyCode, downTime, upTime, metaState))
             } catch (t: Throwable) {
                 Log.w(TAG, "sendKeyEvent(UP, $keyCode) failed", t)
                 false
             }
+        }
+    }
+
+    fun moveCursorDirection(ic: InputConnection, dx: Int, dy: Int, extendSelection: Boolean): Boolean {
+        val keyCode = when {
+            dx < 0 -> KeyEvent.KEYCODE_DPAD_LEFT
+            dx > 0 -> KeyEvent.KEYCODE_DPAD_RIGHT
+            dy < 0 -> KeyEvent.KEYCODE_DPAD_UP
+            dy > 0 -> KeyEvent.KEYCODE_DPAD_DOWN
+            else -> return false
+        }
+        return sendNavigationKeyWithOptionalShift(ic, keyCode, extendSelection)
+    }
+
+    fun moveCursorLineEdge(ic: InputConnection, toEnd: Boolean, extendSelection: Boolean): Boolean {
+        val keyCode = if (toEnd) KeyEvent.KEYCODE_MOVE_END else KeyEvent.KEYCODE_MOVE_HOME
+        return sendNavigationKeyWithOptionalShift(ic, keyCode, extendSelection)
+    }
+
+    private fun sendNavigationKeyWithOptionalShift(
+        ic: InputConnection,
+        keyCode: Int,
+        extendSelection: Boolean
+    ): Boolean {
+        return if (extendSelection) {
+            val now = SystemClock.uptimeMillis()
+            val shiftMeta = KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
+            try {
+                ic.sendKeyEvent(createSoftKeyboardKeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SHIFT_LEFT, now, now, shiftMeta))
+                val sent = sendSoftDownUpKeyEvents(ic, keyCode, shiftMeta)
+                ic.sendKeyEvent(createSoftKeyboardKeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SHIFT_LEFT, now, SystemClock.uptimeMillis(), 0))
+                sent
+            } catch (t: Throwable) {
+                Log.w(TAG, "sendNavigationKeyWithOptionalShift($keyCode) failed", t)
+                false
+            }
+        } else {
+            sendSoftDownUpKeyEvents(ic, keyCode)
+        }
+    }
+
+    fun performContextAction(ic: InputConnection, contextMenuActionId: Int): Boolean {
+        val handled = try {
+            ic.performContextMenuAction(contextMenuActionId)
+        } catch (t: Throwable) {
+            Log.w(TAG, "performContextMenuAction($contextMenuActionId) failed", t)
+            false
+        }
+        if (handled) return true
+        // Fallback Ctrl+Z / Ctrl+Y para editores que manejan Undo/Redo por atajo de teclado
+        val ctrlMeta = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
+        return when (contextMenuActionId) {
+            android.R.id.undo -> sendSoftDownUpKeyEvents(ic, KeyEvent.KEYCODE_Z, ctrlMeta)
+            android.R.id.redo -> sendSoftDownUpKeyEvents(ic, KeyEvent.KEYCODE_Y, ctrlMeta)
+            else -> false
         }
     }
 
@@ -259,6 +316,7 @@ class TextEditingEngine(
         autoCorrectForField: Boolean,
         doubleSpacePeriod: Boolean,
         allowPersonalizedLearning: Boolean,
+        allowEmailLearning: Boolean = allowPersonalizedLearning,
         currentWordTouchPoints: CopyOnWriteArrayList<TouchPoint>,
         symbolsTypedCount: Int,
         onSymbolsTypedCountChanged: (Int) -> Unit,
@@ -339,7 +397,9 @@ class TextEditingEngine(
             val currentClean = WordSanitizer.sanitizeToken(rawActiveToken).cleanWord
             val isSkippableToken = currentClean.isEmpty() ||
                 (currentClean.length == 1 && !currentClean[0].isLetter()) ||
-                (currentClean.length >= 2 && WordSanitizer.isAutocorrectImmune(rawActiveToken, currentClean))
+                (currentClean.length >= 2 && WordSanitizer.isAutocorrectImmune(rawActiveToken, currentClean)) ||
+                TextShortcutsManager.hasTrigger(rawActiveToken) ||
+                QuickMathEvaluator.evaluate(rawActiveToken) != null
             val textAfter = if (!isSkippableToken) {
                 cachedTextAfter ?: (safeGetTextAfterCursor(ic, 1)?.toString() ?: "").also { cachedTextAfter = it }
             } else ""
@@ -422,16 +482,17 @@ class TextEditingEngine(
             val (prev1Clean, prev2Clean) = WordSanitizer.extractPreviousContext(beforeNow, hasActiveCurrentToken = true)
 
             val touchSnapshot = ArrayList(currentWordTouchPoints)
-            val isEmail = rawActiveToken.contains('@') && EMAIL_REGEX.matches(rawActiveToken)
+            val isEmail = WordSanitizer.isEmail(rawActiveToken)
             val shouldLearn = allowPersonalizedLearning
-            if (currentClean.isNotEmpty() || isEmail) {
+            val shouldLearnEmail = isEmail && allowEmailLearning
+            if (currentClean.isNotEmpty() || shouldLearnEmail) {
                 dispatchLearning {
                     if (currentClean.isNotEmpty() && touchSnapshot.isNotEmpty()) {
                         predictionEngine.registerConfirmedWordTouch(touchSnapshot, currentClean)
                     }
-                    if (isEmail) {
+                    if (shouldLearnEmail) {
                         predictionEngine.addUserWord(rawActiveToken)
-                    } else if (currentClean.isNotEmpty() && shouldLearn) {
+                    } else if (!isEmail && currentClean.isNotEmpty() && shouldLearn) {
                         predictionEngine.learnFromInput(currentClean, prev1Clean, prev2Clean)
                     }
                 }
@@ -599,6 +660,22 @@ class TextEditingEngine(
         onDeleteFeedbackFallback: (() -> Unit)? = null,
         onStateUpdated: () -> Unit
     ): Boolean {
+        return handleDeleteWordReturningDeleted(
+            ic = ic,
+            keyboardView = keyboardView,
+            currentWordTouchPoints = currentWordTouchPoints,
+            onDeleteFeedbackFallback = onDeleteFeedbackFallback,
+            onStateUpdated = onStateUpdated
+        ).first
+    }
+
+    fun handleDeleteWordReturningDeleted(
+        ic: InputConnection,
+        keyboardView: KeyboardView?,
+        currentWordTouchPoints: CopyOnWriteArrayList<TouchPoint>,
+        onDeleteFeedbackFallback: (() -> Unit)? = null,
+        onStateUpdated: () -> Unit
+    ): Pair<Boolean, String?> {
         lastAutoCorrection = null
         lastUndoneCorrection = null
         lastSwipedWord = null
@@ -608,18 +685,19 @@ class TextEditingEngine(
         val wordSurrounding = safeGetSurroundingOrNull(ic, 80, 0)
         val selectedText: CharSequence? = wordSurrounding?.selected ?: safeGetSelectedText(ic)
         if (!selectedText.isNullOrEmpty()) {
+            val deletedSelected = selectedText.toString()
             triggerDeleteFeedback(keyboardView, onDeleteFeedbackFallback)
             val committed = safeCommitText(ic, "")
             if (!committed) {
                 Log.w(TAG, "handleDeleteWord(selection) failed: commitText returned false")
-                return false
+                return false to null
             }
             onStateUpdated()
-            return true
+            return true to deletedSelected
         }
 
         val textBefore = wordSurrounding?.before ?: safeGetTextBeforeCursor(ic, 80)?.toString() ?: ""
-        if (textBefore.isEmpty()) return true
+        if (textBefore.isEmpty()) return true to null
 
         var idx = textBefore.length
         if (textBefore[idx - 1] == '\n') {
@@ -647,21 +725,26 @@ class TextEditingEngine(
         }
 
         val deleteLen = (textBefore.length - idx).coerceAtLeast(calculateLastGraphemeLength(textBefore))
-        if (deleteLen <= 0) return true
+        if (deleteLen <= 0) return true to null
+        val deletedSubstring = textBefore.substring((textBefore.length - deleteLen).coerceAtLeast(0))
 
         triggerDeleteFeedback(keyboardView, onDeleteFeedbackFallback)
         val deleted = safeDeleteSurroundingText(ic, deleteLen, 0)
         if (!deleted) {
             Log.w(TAG, "handleDeleteWord failed: deleteSurroundingText returned false")
-            return false
+            return false to null
         }
         onStateUpdated()
-        return true
+        return true to deletedSubstring
     }
 
-    fun replaceLastWord(newWord: String, ic: InputConnection): Boolean {
+    fun replaceLastWord(
+        newWord: String,
+        ic: InputConnection,
+        preserveEdgePunctuation: Boolean = true
+    ): Boolean {
         return withBatchEdit(ic) {
-            replaceLastWordInternal(newWord, ic)
+            replaceLastWordInternal(newWord, ic, preserveEdgePunctuation = preserveEdgePunctuation)
         }
     }
 
@@ -669,7 +752,8 @@ class TextEditingEngine(
         newWord: String,
         ic: InputConnection,
         knownBefore: String? = null,
-        knownAfter: String? = null
+        knownAfter: String? = null,
+        preserveEdgePunctuation: Boolean = true
     ): Boolean {
         val surrounding = if (knownBefore == null && knownAfter == null) {
             safeGetSurroundingOrNull(ic, 50, 30)
@@ -687,9 +771,11 @@ class TextEditingEngine(
 
         if (beforeStr.isNotEmpty() && !beforeStr.last().isWhitespace()) {
             val lastToken = beforeStr.split(" ", "\n", "\t").last()
-            val sanitized = WordSanitizer.sanitizeToken(lastToken)
-            leadingPunctuation = sanitized.leadingPunctuation
-            trailingPunctuation = sanitized.trailingPunctuation
+            if (preserveEdgePunctuation) {
+                val sanitized = WordSanitizer.sanitizeToken(lastToken)
+                leadingPunctuation = sanitized.leadingPunctuation
+                trailingPunctuation = sanitized.trailingPunctuation
+            }
             val deleteLen = calculateGraphemeLengthInChars(lastToken)
             safeDeleteSurroundingText(ic, deleteLen, afterWordLen)
         } else if (beforeStr.isNotEmpty() && lastSwipedWord != null && beforeStr.endsWith("${lastSwipedWord} ")) {
@@ -734,6 +820,7 @@ class TextEditingEngine(
         ic: InputConnection,
         editorInfo: EditorInfo?,
         allowPersonalizedLearning: Boolean,
+        allowEmailLearning: Boolean = allowPersonalizedLearning,
         autoCorrect: Boolean = false,
         autoCorrectForField: Boolean = true,
         currentWordTouchPoints: CopyOnWriteArrayList<TouchPoint>? = null,
@@ -754,7 +841,7 @@ class TextEditingEngine(
             val currentClean = WordSanitizer.sanitizeToken(rawOriginalToken).cleanWord
             val (prev1Clean, prev2Clean) = WordSanitizer.extractPreviousContext(before, hasActiveCurrentToken = true)
 
-            if (autoCorrect && autoCorrectForField) {
+            if (autoCorrect && autoCorrectForField && !TextShortcutsManager.hasTrigger(rawOriginalToken) && QuickMathEvaluator.evaluate(rawOriginalToken) == null) {
                 val textAfter = cachedTextAfter ?: (safeGetTextAfterCursor(ic, 1)?.toString() ?: "").also { cachedTextAfter = it }
                 val isMidWord = textAfter.firstOrNull()?.isLetterOrDigit() == true
                 if (!isMidWord && rawOriginalToken != lastUndoneCorrection && !(currentClean.isNotEmpty() && currentClean == lastUndoneCorrection)) {
@@ -838,16 +925,17 @@ class TextEditingEngine(
             }
         } else if (pendingLearnToken != null) {
             val (rawOriginalToken, currentClean, prevPair) = pendingLearnToken
-            val isEmail = rawOriginalToken.contains('@') && EMAIL_REGEX.matches(rawOriginalToken)
+            val isEmail = WordSanitizer.isEmail(rawOriginalToken)
             val shouldLearn = allowPersonalizedLearning
-            if (currentClean.isNotEmpty() || isEmail) {
+            val shouldLearnEmail = isEmail && allowEmailLearning
+            if (currentClean.isNotEmpty() || shouldLearnEmail) {
                 dispatchLearning {
                     if (currentClean.isNotEmpty() && touchSnapshot.isNotEmpty()) {
                         predictionEngine.registerConfirmedWordTouch(touchSnapshot, currentClean)
                     }
-                    if (isEmail) {
+                    if (shouldLearnEmail) {
                         predictionEngine.addUserWord(rawOriginalToken)
-                    } else if (currentClean.isNotEmpty() && shouldLearn) {
+                    } else if (!isEmail && currentClean.isNotEmpty() && shouldLearn) {
                         predictionEngine.learnFromInput(currentClean, prevPair.first, prevPair.second)
                     }
                 }

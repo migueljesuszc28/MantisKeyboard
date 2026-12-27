@@ -1285,4 +1285,69 @@ class PredictionEngineTest {
         val hexEnye = predictionEngine.getSuggestions("nino", limit = 5).map { it.text.lowercase() }
         assertTrue("En Hexagonal 'nino' debe sugerir 'niño': $hexEnye", hexEnye.contains("niño"))
     }
+
+    @Test
+    fun testEmailSuggestionsAreNotPrematureAndRespectFieldContext() {
+        val email = "miguel98@gmail.com"
+        predictionEngine.addUserWord(email)
+        try {
+            // En campo normal: 1, 2 y 3 caracteres NO deben sugerir el correo
+            assertFalse(
+                "No debe sugerir correo con 1 letra en campo normal",
+                predictionEngine.getSuggestions("m", limit = 10, isEmailField = false).any { it.text.equals(email, ignoreCase = true) }
+            )
+            assertFalse(
+                "No debe sugerir correo con 2 letras en campo normal",
+                predictionEngine.getSuggestions("mi", limit = 10, isEmailField = false).any { it.text.equals(email, ignoreCase = true) }
+            )
+            assertFalse(
+                "No debe sugerir correo con 3 letras en campo normal",
+                predictionEngine.getSuggestions("mig", limit = 10, isEmailField = false).any { it.text.equals(email, ignoreCase = true) }
+            )
+
+            // En campo normal: con 4+ letras o con '@' SÍ debe sugerirse y sin capitalizar
+            val normalFourChars = predictionEngine.getSuggestions("Migu", limit = 10, isEmailField = false)
+            assertTrue(
+                "Debe sugerir correo a partir de 4 caracteres en campo normal: ${normalFourChars.map { it.text }}",
+                normalFourChars.any { it.text == email }
+            )
+            val normalWithAt = predictionEngine.getSuggestions("miguel98@", limit = 10, isEmailField = false)
+            assertTrue(
+                "Debe sugerir correo al escribir '@': ${normalWithAt.map { it.text }}",
+                normalWithAt.any { it.text == email }
+            )
+
+            // En campo de tipo email: 1 y 2 letras no, pero 3 letras SÍ
+            assertFalse(
+                "No debe sugerir correo con 1 letra incluso en campo email",
+                predictionEngine.getSuggestions("m", limit = 10, isEmailField = true).any { it.text.equals(email, ignoreCase = true) }
+            )
+            assertFalse(
+                "No debe sugerir correo con 2 letras incluso en campo email",
+                predictionEngine.getSuggestions("mi", limit = 10, isEmailField = true).any { it.text.equals(email, ignoreCase = true) }
+            )
+            val emailFieldThreeChars = predictionEngine.getSuggestions("Mig", limit = 10, isEmailField = true)
+            assertTrue(
+                "Debe sugerir correo a partir de 3 caracteres en campo email sin capitalizar: ${emailFieldThreeChars.map { it.text }}",
+                emailFieldThreeChars.any { it.text == email }
+            )
+        } finally {
+            predictionEngine.removeUserWord(email)
+        }
+    }
+
+    @Test
+    fun testLearnFromInputRejectsNumbersAndDigitTokens() {
+        val forbiddenTokens = listOf("2026", "100", "10:30", "1.500", "12/05/2026", "555-1234", "5pm", "100km", "abc123")
+        for (token in forbiddenTokens) {
+            repeat(3) {
+                predictionEngine.learnFromInput(token, prev1 = "hola")
+            }
+            predictionEngine.learnFromInput(token, prev1 = "hola", boostImmediate = true)
+            assertFalse(
+                "learnFromInput no debe guardar '$token' en el diccionario personal",
+                predictionEngine.getUserWords().any { it.equals(token, ignoreCase = true) }
+            )
+        }
+    }
 }

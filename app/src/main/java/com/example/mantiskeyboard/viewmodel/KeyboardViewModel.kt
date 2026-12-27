@@ -29,12 +29,50 @@ import kotlinx.coroutines.withContext
 import java.text.BreakIterator
 import javax.inject.Inject
 
+sealed class TextEditCommand {
+    data class MoveCursor(val dx: Int, val dy: Int, val extendSelection: Boolean) : TextEditCommand()
+    data class MoveLineEdge(val toEnd: Boolean, val extendSelection: Boolean) : TextEditCommand()
+    object SelectAll : TextEditCommand()
+    object Copy : TextEditCommand()
+    object Cut : TextEditCommand()
+    object Paste : TextEditCommand()
+    object Undo : TextEditCommand()
+    object Redo : TextEditCommand()
+    object DeleteBackward : TextEditCommand()
+}
+
 @HiltViewModel
 class KeyboardViewModel @Inject constructor() : ViewModel() {
 
     // --- Estado de la UI ---
     private val _suggestions = MutableStateFlow<List<String>>(emptyList())
     val suggestions: StateFlow<List<String>> = _suggestions.asStateFlow()
+
+    private val _undoDeletedText = MutableStateFlow<String?>(null)
+    val undoDeletedText: StateFlow<String?> = _undoDeletedText.asStateFlow()
+
+    fun setUndoDeletedText(text: String?) {
+        _undoDeletedText.value = text?.takeIf { it.isNotEmpty() }
+    }
+
+    fun clearUndoDeletedText() {
+        if (_undoDeletedText.value != null) {
+            _undoDeletedText.value = null
+        }
+    }
+
+    private val _inlineSuggestionViews = MutableStateFlow<List<android.view.View>>(emptyList())
+    val inlineSuggestionViews: StateFlow<List<android.view.View>> = _inlineSuggestionViews.asStateFlow()
+
+    fun updateInlineSuggestionViews(views: List<android.view.View>) {
+        _inlineSuggestionViews.value = views
+    }
+
+    fun clearInlineSuggestionViews() {
+        if (_inlineSuggestionViews.value.isNotEmpty()) {
+            _inlineSuggestionViews.value = emptyList()
+        }
+    }
 
     private val _clipboardHistory = MutableStateFlow<List<ClipboardItem>>(emptyList())
     val clipboardHistory: StateFlow<List<ClipboardItem>> = _clipboardHistory.asStateFlow()
@@ -138,6 +176,14 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     private val _isSplitMode = MutableStateFlow(false)
     val isSplitMode: StateFlow<Boolean> = _isSplitMode.asStateFlow()
 
+    // --- Estado Modo Una Mano ("off", "left", "right") ---
+    private val _oneHandedMode = MutableStateFlow(ThemeUtils.ONE_HANDED_OFF)
+    val oneHandedMode: StateFlow<String> = _oneHandedMode.asStateFlow()
+
+    // --- Estado Modo Incógnito Manual ---
+    private val _isIncognitoMode = MutableStateFlow(false)
+    val isIncognitoMode: StateFlow<Boolean> = _isIncognitoMode.asStateFlow()
+
     // --- Estado Tipo de Distribución (Hexagonal / QWERTY) ---
     private val _layoutType = MutableStateFlow(ThemeUtils.DEFAULT_LAYOUT_TYPE)
     val layoutType: StateFlow<String> = _layoutType.asStateFlow()
@@ -221,6 +267,11 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         data class UpdateClipboardItem(val oldItem: ClipboardItem, val newText: String) : Action()
         object DeleteBackward : Action()
         object DeleteWordBackward : Action()
+        object DeleteSwipeStart : Action()
+        object DeleteSwipeUndoStep : Action()
+        object DeleteSwipeEnd : Action()
+        data class RestoreDeletedText(val text: String) : Action()
+        data class PerformTextEdit(val command: TextEditCommand) : Action()
         object InsertNewLine : Action()
         data class ReplaceLastWord(val newWord: String, val isLiteralFallback: Boolean = false) : Action()
         data class DeleteLearnedWord(val word: String) : Action()
@@ -252,6 +303,7 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
             _floatingOffsetY.value = prefs[ThemeUtils.FLOATING_KEYBOARD_Y] ?: 0f
             _floatingScale.value = prefs[ThemeUtils.FLOATING_KEYBOARD_SCALE] ?: 0.85f
             _isSplitMode.value = prefs[ThemeUtils.SPLIT_KEYBOARD_ENABLED] ?: false
+            _oneHandedMode.value = prefs[ThemeUtils.ONE_HANDED_MODE] ?: ThemeUtils.ONE_HANDED_OFF
             syncPersistedLayoutType(ThemeUtils.getLayoutType(prefs))
             _panelQuickActions.value = QuickActionId.parsePanelOrder(prefs[ThemeUtils.FUNCTIONS_PANEL_ORDER])
             _barQuickActions.value = QuickActionId.parseBarSlots(prefs[ThemeUtils.SUGGESTIONS_BAR_SHORTCUTS])
@@ -312,11 +364,15 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
 
     fun setFloatingMode(enabled: Boolean, context: Context? = null) {
         _isFloatingMode.value = enabled
+        if (enabled && _oneHandedMode.value != ThemeUtils.ONE_HANDED_OFF) {
+            _oneHandedMode.value = ThemeUtils.ONE_HANDED_OFF
+        }
         val appContext = context?.applicationContext
         if (appContext != null) {
             viewModelScope.launch(Dispatchers.IO) {
                 ThemeUtils.getDataStore(appContext).edit { prefs ->
                     prefs[ThemeUtils.FLOATING_KEYBOARD_ENABLED] = enabled
+                    if (enabled) prefs[ThemeUtils.ONE_HANDED_MODE] = ThemeUtils.ONE_HANDED_OFF
                 }
             }
         }
@@ -332,13 +388,73 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     fun toggleSplitMode(context: Context) {
         val newState = !_isSplitMode.value
         _isSplitMode.value = newState
+        if (newState && _oneHandedMode.value != ThemeUtils.ONE_HANDED_OFF) {
+            _oneHandedMode.value = ThemeUtils.ONE_HANDED_OFF
+        }
         val appContext = context.applicationContext
         viewModelScope.launch(Dispatchers.IO) {
             ThemeUtils.getDataStore(appContext).edit { prefs ->
                 prefs[ThemeUtils.SPLIT_KEYBOARD_ENABLED] = newState
+                if (newState) prefs[ThemeUtils.ONE_HANDED_MODE] = ThemeUtils.ONE_HANDED_OFF
             }
         }
         setCurrentView("keyboard")
+    }
+
+    fun toggleOneHandedMode(context: Context) {
+        val nextMode = if (_oneHandedMode.value == ThemeUtils.ONE_HANDED_OFF) {
+            ThemeUtils.ONE_HANDED_RIGHT
+        } else {
+            ThemeUtils.ONE_HANDED_OFF
+        }
+        setOneHandedMode(nextMode, context)
+        setCurrentView("keyboard")
+    }
+
+    fun switchOneHandedSide(context: Context) {
+        val nextMode = if (_oneHandedMode.value == ThemeUtils.ONE_HANDED_LEFT) {
+            ThemeUtils.ONE_HANDED_RIGHT
+        } else {
+            ThemeUtils.ONE_HANDED_LEFT
+        }
+        setOneHandedMode(nextMode, context)
+    }
+
+    fun exitOneHandedMode(context: Context) {
+        setOneHandedMode(ThemeUtils.ONE_HANDED_OFF, context)
+    }
+
+    private fun setOneHandedMode(mode: String, context: Context) {
+        _oneHandedMode.value = mode
+        val turningOn = mode != ThemeUtils.ONE_HANDED_OFF
+        if (turningOn) {
+            if (_isFloatingMode.value) {
+                _isFloatingMode.value = false
+                onActionRequested?.invoke(Action.ToggleFloatingMode(false))
+            }
+            if (_isSplitMode.value) {
+                _isSplitMode.value = false
+            }
+        }
+        val appContext = context.applicationContext
+        viewModelScope.launch(Dispatchers.IO) {
+            ThemeUtils.getDataStore(appContext).edit { prefs ->
+                prefs[ThemeUtils.ONE_HANDED_MODE] = mode
+                if (turningOn) {
+                    prefs[ThemeUtils.FLOATING_KEYBOARD_ENABLED] = false
+                    prefs[ThemeUtils.SPLIT_KEYBOARD_ENABLED] = false
+                }
+            }
+        }
+    }
+
+    fun toggleIncognitoMode() {
+        _isIncognitoMode.value = !_isIncognitoMode.value
+        setCurrentView("keyboard")
+    }
+
+    fun onTextEditCommand(command: TextEditCommand) {
+        onActionRequested?.invoke(Action.PerformTextEdit(command))
     }
 
     fun toggleLayoutType(context: Context) {
@@ -688,6 +804,7 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
             updateCredentialsSearchQuery(_credentialsSearchQuery.value + text)
         } else if (_currentView.value == "keyboard") {
             clearStaleCaptureIfOnKeyboard()
+            clearUndoDeletedText()
             onActionRequested?.invoke(Action.InsertText(text))
         }
     }
@@ -720,8 +837,34 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
             }
         } else if (_currentView.value == "keyboard") {
             clearStaleCaptureIfOnKeyboard()
+            clearUndoDeletedText()
             onActionRequested?.invoke(Action.DeleteBackward)
         }
+    }
+
+    fun onDeleteSwipeStart() {
+        if (_currentView.value == "keyboard" && !isSearchModeActive()) {
+            clearUndoDeletedText()
+            onActionRequested?.invoke(Action.DeleteSwipeStart)
+        }
+    }
+
+    fun onDeleteSwipeUndoStep() {
+        if (_currentView.value == "keyboard" && !isSearchModeActive()) {
+            onActionRequested?.invoke(Action.DeleteSwipeUndoStep)
+        }
+    }
+
+    fun onDeleteSwipeEnd() {
+        if (_currentView.value == "keyboard" && !isSearchModeActive()) {
+            onActionRequested?.invoke(Action.DeleteSwipeEnd)
+        }
+    }
+
+    fun restoreUndoDeletedText() {
+        val text = _undoDeletedText.value ?: return
+        _undoDeletedText.value = null
+        onActionRequested?.invoke(Action.RestoreDeletedText(text))
     }
 
     fun onDeleteWord() {

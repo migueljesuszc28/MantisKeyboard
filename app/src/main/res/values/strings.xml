@@ -123,6 +123,17 @@
     <string name="backup_import_success">Copia de seguridad restaurada correctamente.</string>
     <string name="backup_import_failed">Error al restaurar la copia de seguridad.</string>
     <string name="backup_invalid_file">Archivo no válido. Solo se permiten archivos .mantisdata</string>
+    <string name="backup_encrypt_dialog_title">Proteger copia de seguridad</string>
+    <string name="backup_encrypt_dialog_desc">Puedes cifrar tu respaldo con contraseña (AES-256). Recomendado si guardas contraseñas. Déjalo vacío para exportar sin contraseña.</string>
+    <string name="backup_password_label">Contraseña (opcional)</string>
+    <string name="backup_password_confirm_label">Confirmar contraseña</string>
+    <string name="backup_password_mismatch">Las contraseñas no coinciden</string>
+    <string name="backup_decrypt_dialog_title">Copia de seguridad cifrada</string>
+    <string name="backup_decrypt_dialog_desc">Introduce la contraseña con la que protegiste este archivo .mantisdata.</string>
+    <string name="backup_decrypt_password_label">Contraseña</string>
+    <string name="backup_wrong_password">Contraseña incorrecta. Inténtalo de nuevo.</string>
+    <string name="backup_btn_continue">Continuar</string>
+    <string name="backup_btn_restore">Restaurar</string>
 
     <!-- Redimensionado de teclado -->
     <string name="fn_resize">Cambiar tamaño</string>
@@ -377,6 +388,25 @@
     <string name="word_placeholder">Ej: Hexagonal</string>
     <string name="error_word_empty">La palabra no puede estar vacía</string>
     <string name="error_word_exists">Esta palabra ya existe</string>
+    <string name="error_word_invalid">La palabra debe contener al menos una letra</string>
+    <string name="dict_tab_words">Palabras</string>
+    <string name="dict_tab_shortcuts">Atajos</string>
+    <string name="shortcuts_card_title">Atajos de texto</string>
+    <string name="shortcuts_card_summary">Escribe una abreviatura (ej. @@) para expandir una frase completa</string>
+    <string name="shortcuts_empty_title">Sin atajos de texto</string>
+    <string name="shortcuts_empty_summary">Crea abreviaturas rápidas como @@ para tu correo o dir para tu dirección.</string>
+    <string name="add_shortcut_desc">Añadir atajo</string>
+    <string name="add_shortcut_dialog_title">Nuevo atajo de texto</string>
+    <string name="edit_shortcut_dialog_title">Editar atajo de texto</string>
+    <string name="shortcut_trigger_label">Abreviatura (disparador)</string>
+    <string name="shortcut_trigger_placeholder">Ej: @@, dir, saludo</string>
+    <string name="shortcut_expansion_label">Texto expandido</string>
+    <string name="shortcut_expansion_placeholder">Ej: usuario@correo.com</string>
+    <string name="error_shortcut_trigger_empty">La abreviatura no puede estar vacía</string>
+    <string name="error_shortcut_trigger_spaces">La abreviatura no puede contener espacios</string>
+    <string name="error_shortcut_expansion_empty">El texto expandido no puede estar vacío</string>
+    <string name="delete_all_shortcuts_title">¿Borrar todos los atajos?</string>
+    <string name="delete_all_shortcuts_message">Esta acción eliminará todos tus atajos de texto. No se puede deshacer.</string>
 
     <!-- Efecto Liquid Glass (LiquidGlassSettingsActivity) -->
     <string name="glass_live_preview">Previsualización en Vivo</string>
@@ -435,8 +465,68 @@
     <string name="toast_image_copied_use_paste">Imagen copiada al portapapeles. Usa Pegar.</string>
     <string name="toast_image_insert_failed">No se pudo insertar la imagen en esta aplicación</string>
     <string name="dismiss_clipboard_suggestion">Omitir sugerencia</string>
+    <string name="undo_delete_action">Deshacer</string>
     <string name="clip_copied_image">Imagen copiada</string>
     <string name="clip_screenshot">Captura de pantalla</string>
+
+    <!-- Panel de Edición de Texto, Incógnito y Una Mano -->
+    <string name="panel_title_text_edit">Edición de texto</string>
+    <string name="fn_text_edit">Edición</string>
+    <string name="fn_incognito">Incógnito</string>
+    <string name="fn_incognito_active">Incógnito activo</string>
+    <string name="fn_one_handed">Una mano</string>
+    <string name="fn_one_handed_exit">Teclado completo</string>
+    <string name="one_handed_switch_side">Cambiar de lado</string>
+    <string name="one_handed_expand">Expandir teclado</string>
+    <string name="incognito_active_desc">Modo incógnito activo (toca para desactivar)</string>
+    <string name="text_edit_select">Seleccionar</string>
+    <string name="text_edit_select_all">Todo</string>
+    <string name="text_edit_copy">Copiar</string>
+    <string name="text_edit_cut">Cortar</string>
+    <string name="text_edit_paste">Pegar</string>
+    <string name="text_edit_home">Inicio</string>
+    <string name="text_edit_end">Fin</string>
+    <string name="text_edit_undo">Deshacer</string>
+    <string name="text_edit_redo">Rehacer</string>
+
+    <!-- Tema Automático Día / Noche -->
+    <string name="theme_auto_day_night_title">Tema automático Día / Noche</string>
+    <string name="theme_auto_day_night_summary">Cambia automáticamente el tema del teclado según el modo claro u oscuro del sistema</string>
+    <string name="theme_day_label">Tema de día</string>
+    <string name="theme_night_label">Tema de noche</string>
+    <string name="theme_pick_day_title">Elegir tema de día</string>
+    <string name="theme_pick_night_title">Elegir tema de noche</string>
+
+    <!-- Pestañas de Kaomojis y Símbolos (EmojiPanel) -->
+    <string name="emoji_tab_emojis">Emojis</string>
+    <string name="emoji_tab_kaomojis">Kaomojis</string>
+    <string name="emoji_tab_symbols">Símbolos</string>
+    <string name="kaomoji_cat_happy">Alegría</string>
+    <string name="kaomoji_cat_love">Amor</string>
+    <string name="kaomoji_cat_sad">Tristeza</string>
+    <string name="kaomoji_cat_surprised">Sorpresa</string>
+    <string name="kaomoji_cat_angry">Enojo</string>
+    <string name="kaomoji_cat_classic">Clásicos</string>
+    <string name="symbol_cat_recent">Recientes</string>
+    <string name="symbol_cat_arrows">Flechas</string>
+    <string name="symbol_cat_math">Matemáticas</string>
+    <string name="symbol_cat_currency">Monedas</string>
+    <string name="symbol_cat_bullets">Viñetas y signos</string>
+    <string name="symbol_cat_special">Especiales</string>
+    <string name="symbol_cat_extra">Extras</string>
+
+    <!-- Accesibilidad TalkBack (KeyboardView) -->
+    <string name="a11y_key_space">Espacio</string>
+    <string name="a11y_key_delete">Borrar</string>
+    <string name="a11y_key_shift">Mayúsculas</string>
+    <string name="a11y_key_caps_lock">Bloqueo de mayúsculas</string>
+    <string name="a11y_key_enter">Intro</string>
+    <string name="a11y_key_symbols">Símbolos</string>
+    <string name="a11y_key_letters">Letras</string>
+    <string name="a11y_key_emoji">Emojis</string>
+    <string name="a11y_key_clipboard">Portapapeles</string>
+    <string name="a11y_key_functions">Funciones</string>
+    <string name="a11y_key_language">Cambiar idioma</string>
 
     <!-- Protección en segundo plano y Batería -->
     <string name="step_battery_title">Evitar cierre en segundo plano</string>

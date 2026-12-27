@@ -9,6 +9,9 @@ import androidx.compose.material.icons.automirrored.outlined.CallSplit
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.OpenWith
+import androidx.compose.material.icons.filled.StayCurrentPortrait
+import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.FitScreen
 import androidx.compose.material.icons.outlined.Palette
@@ -75,6 +78,9 @@ enum class QuickActionId(val key: String) {
     LAYOUT_TOGGLE("layout_toggle"),
     FLOATING_MODE("floating_mode"),
     SPLIT_MODE("split_mode"),
+    ONE_HANDED("one_handed"),
+    TEXT_EDIT("text_edit"),
+    INCOGNITO("incognito"),
     RESIZE("resize");
 
     companion object {
@@ -172,7 +178,9 @@ fun QuickActionId.resolveVisuals(
     currentLocale: String,
     isQwerty: Boolean,
     isFloatingMode: Boolean,
-    isSplitMode: Boolean
+    isSplitMode: Boolean,
+    isOneHandedMode: Boolean = false,
+    isIncognitoMode: Boolean = false
 ): QuickActionVisuals {
     val context = LocalContext.current
     return when (this) {
@@ -218,6 +226,26 @@ fun QuickActionId.resolveVisuals(
                 context.getKeyboardString(R.string.split_keyboard_unsplit, currentLocale)
             } else {
                 context.getKeyboardString(R.string.fn_split_keyboard, currentLocale)
+            }
+        )
+        QuickActionId.ONE_HANDED -> QuickActionVisuals(
+            icon = QuickActionIcon.Vector(Icons.Default.StayCurrentPortrait),
+            label = if (isOneHandedMode) {
+                context.getKeyboardString(R.string.fn_one_handed_exit, currentLocale)
+            } else {
+                context.getKeyboardString(R.string.fn_one_handed, currentLocale)
+            }
+        )
+        QuickActionId.TEXT_EDIT -> QuickActionVisuals(
+            icon = QuickActionIcon.Vector(Icons.Default.TextFields),
+            label = context.getKeyboardString(R.string.fn_text_edit, currentLocale)
+        )
+        QuickActionId.INCOGNITO -> QuickActionVisuals(
+            icon = QuickActionIcon.Vector(Icons.Default.VisibilityOff),
+            label = if (isIncognitoMode) {
+                context.getKeyboardString(R.string.fn_incognito_active, currentLocale)
+            } else {
+                context.getKeyboardString(R.string.fn_incognito, currentLocale)
             }
         )
         QuickActionId.RESIZE -> QuickActionVisuals(
@@ -270,6 +298,15 @@ fun QuickActionId.execute(
         }
         QuickActionId.SPLIT_MODE -> {
             viewModel?.toggleSplitMode(context)
+        }
+        QuickActionId.ONE_HANDED -> {
+            viewModel?.toggleOneHandedMode(context)
+        }
+        QuickActionId.TEXT_EDIT -> {
+            viewModel?.setCurrentView("text_edit", context)
+        }
+        QuickActionId.INCOGNITO -> {
+            viewModel?.toggleIncognitoMode()
         }
         QuickActionId.RESIZE -> {
             viewModel?.startResizeMode(context)

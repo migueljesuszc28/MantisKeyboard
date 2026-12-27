@@ -16,9 +16,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -122,6 +120,13 @@ fun FunctionsPanel(
 
     val isSplitFlow = remember(viewModel) { viewModel?.isSplitMode ?: MutableStateFlow(false) }
     val isSplitMode by isSplitFlow.collectAsState()
+
+    val oneHandedFlow = remember(viewModel) { viewModel?.oneHandedMode ?: MutableStateFlow(ThemeUtils.ONE_HANDED_OFF) }
+    val oneHandedMode by oneHandedFlow.collectAsState()
+    val isOneHandedMode = oneHandedMode != ThemeUtils.ONE_HANDED_OFF
+
+    val incognitoFlow = remember(viewModel) { viewModel?.isIncognitoMode ?: MutableStateFlow(false) }
+    val isIncognitoMode by incognitoFlow.collectAsState()
 
     val panelOrderFlow = remember(viewModel) {
         viewModel?.panelQuickActions ?: MutableStateFlow(QuickActionId.DEFAULT_PANEL_ORDER)
@@ -377,7 +382,9 @@ fun FunctionsPanel(
                             currentLocale = currentLocale,
                             isQwerty = isQwerty,
                             isFloatingMode = isFloatingMode,
-                            isSplitMode = isSplitMode
+                            isSplitMode = isSplitMode,
+                            isOneHandedMode = isOneHandedMode,
+                            isIncognitoMode = isIncognitoMode
                         )
                         val isBeingDragged = draggedAction == actionId
                         val isInSuggestionsBar = isDragging && actionId in barQuickActions
@@ -430,10 +437,6 @@ fun FunctionsPanel(
                         .fillMaxWidth()
                         .height(totalBottomHazeHeight)
                         .background(bottomShadowMaskBrush)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { /* Absorbe toques */ }
                 )
             }
 
@@ -542,7 +545,9 @@ fun FunctionsPanel(
                     currentLocale = currentLocale,
                     isQwerty = isQwerty,
                     isFloatingMode = isFloatingMode,
-                    isSplitMode = isSplitMode
+                    isSplitMode = isSplitMode,
+                    isOneHandedMode = isOneHandedMode,
+                    isIncognitoMode = isIncognitoMode
                 )
                 val activeDragScaleState: State<Float> = animateFloatAsState(
                     targetValue = if (hoveredBarSlot != null) 0.92f else 1.12f,

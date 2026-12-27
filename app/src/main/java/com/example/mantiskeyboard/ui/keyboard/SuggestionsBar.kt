@@ -13,12 +13,16 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import android.view.ViewGroup
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Assignment
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Extension
@@ -36,6 +40,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
 import com.example.mantiskeyboard.ui.keyboard.components.LocalKeyboardLocale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -153,11 +158,13 @@ fun SuggestionsBarSection(viewModel: KeyboardViewModel, theme: KeyboardTheme) {
                         behindColor = behindColor
                     )
 
+                    val isIncognitoMode by viewModel.isIncognitoMode.collectAsState()
+
                     Row(
                         modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Botón Izquierdo: Funciones (aislado de recomposiciones por tecla)
+                        // Botón Izquierdo: Funciones (o indicador rápido de Incógnito al lado)
                         LiquidGlassSurfaceBox(
                             onClick = {
                                 FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
@@ -176,6 +183,29 @@ fun SuggestionsBarSection(viewModel: KeyboardViewModel, theme: KeyboardTheme) {
                                 tint = sideIconTint,
                                 modifier = Modifier.size(21.dp)
                             )
+                        }
+
+                        if (isIncognitoMode) {
+                            Spacer(modifier = Modifier.width(4.dp))
+                            LiquidGlassSurfaceBox(
+                                onClick = {
+                                    FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                    viewModel.toggleIncognitoMode()
+                                },
+                                modifier = Modifier.size(34.dp),
+                                config = glassConfig,
+                                shape = CircleShape,
+                                highlightAlpha = 0.3f,
+                                pressScaleDp = 3.dp,
+                                fallbackColor = Color(theme.individualKeyColors["ENTER"] ?: theme.keyBackgroundSpecialColor)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.VisibilityOff,
+                                    contentDescription = keyboardStringResource(R.string.incognito_active_desc),
+                                    tint = sideIconTint,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
 
                         // Sección Central: colecta suggestions/clipboard/shortcuts/voz de forma aislada
@@ -212,6 +242,7 @@ fun SuggestionsBarSection(viewModel: KeyboardViewModel, theme: KeyboardTheme) {
                         "functions" -> keyboardStringResource(R.string.panel_title_functions)
                         "credentials" -> keyboardStringResource(R.string.panel_title_credentials)
                         "languages" -> keyboardStringResource(R.string.panel_title_languages)
+                        "text_edit" -> keyboardStringResource(R.string.panel_title_text_edit)
                         else -> view
                     }
                     PanelHeader(
@@ -258,6 +289,9 @@ private fun SuggestionsBarCenterContent(
     val barQuickActions by viewModel.barQuickActions.collectAsState()
     val isFloatingMode by viewModel.isFloatingMode.collectAsState()
     val isSplitMode by viewModel.isSplitMode.collectAsState()
+    val oneHandedMode by viewModel.oneHandedMode.collectAsState()
+    val isOneHandedMode = oneHandedMode != com.example.mantiskeyboard.data.repository.ThemeUtils.ONE_HANDED_OFF
+    val isIncognitoMode by viewModel.isIncognitoMode.collectAsState()
     val layoutType by viewModel.layoutType.collectAsState()
     val isQwerty = layoutType == "qwerty"
 
@@ -265,9 +299,13 @@ private fun SuggestionsBarCenterContent(
     val partialVoiceResultFlow = remember(service) { service?.voiceRecognitionHelper?.partialResult ?: EmptyVoiceStringFlow }
     val isListening by isListeningFlow.collectAsState()
     val partialVoiceResult by partialVoiceResultFlow.collectAsState()
+    val undoDeletedText by viewModel.undoDeletedText.collectAsState()
+    val inlineSuggestionViews by viewModel.inlineSuggestionViews.collectAsState()
 
     val centerMode = when {
         isListening -> SuggestionsCenterMode.VOICE
+        inlineSuggestionViews.isNotEmpty() -> SuggestionsCenterMode.AUTOFILL_INLINE
+        !undoDeletedText.isNullOrEmpty() -> SuggestionsCenterMode.UNDO_DELETE
         suggestions.firstOrNull()?.startsWith("CLIPBOARD:") == true -> SuggestionsCenterMode.CLIPBOARD_CHIP
         suggestions.isNotEmpty() -> SuggestionsCenterMode.CANDIDATES
         else -> SuggestionsCenterMode.SHORTCUTS
@@ -366,6 +404,54 @@ private fun SuggestionsBarCenterContent(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
+                            }
+                        }
+                    }
+                    SuggestionsCenterMode.AUTOFILL_INLINE -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            inlineSuggestionViews.forEachIndexed { idx, inlineView ->
+                                key(System.identityHashCode(inlineView), idx) {
+                                    AndroidView(
+                                        factory = {
+                                            (inlineView.parent as? ViewGroup)?.removeView(inlineView)
+                                            inlineView
+                                        },
+                                        modifier = Modifier.height(36.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    SuggestionsCenterMode.UNDO_DELETE -> {
+                        val preview = undoDeletedText.orEmpty().trim().replace('\n', ' ')
+                        val undoLabel = keyboardStringResource(R.string.undo_delete_action)
+                        val chipText = if (preview.isNotEmpty()) "$undoLabel: \"$preview\"" else undoLabel
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            UndoDeletedChip(
+                                text = chipText,
+                                theme = theme,
+                                modifier = Modifier.weight(2.4f)
+                            ) {
+                                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                viewModel.restoreUndoDeletedText()
+                            }
+                            DismissClipboardCapsule(
+                                theme = theme,
+                                contentDescription = keyboardStringResource(R.string.dismiss_clipboard_suggestion),
+                                modifier = Modifier.weight(0.6f)
+                            ) {
+                                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                viewModel.clearUndoDeletedText()
                             }
                         }
                     }
@@ -485,7 +571,9 @@ private fun SuggestionsBarCenterContent(
                                         currentLocale = currentLocale,
                                         isQwerty = isQwerty,
                                         isFloatingMode = isFloatingMode,
-                                        isSplitMode = isSplitMode
+                                        isSplitMode = isSplitMode,
+                                        isOneHandedMode = isOneHandedMode,
+                                        isIncognitoMode = isIncognitoMode
                                     )
                                     ShortcutIconCapsule(
                                         icon = visuals.icon,
@@ -607,9 +695,63 @@ private enum class SuggestionsBarMode {
 
 private enum class SuggestionsCenterMode {
     VOICE,
+    AUTOFILL_INLINE,
+    UNDO_DELETE,
     CLIPBOARD_CHIP,
     CANDIDATES,
     SHORTCUTS
+}
+
+@Composable
+private fun UndoDeletedChip(
+    text: String,
+    theme: KeyboardTheme,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val shape = remember { RoundedCornerShape(18.dp) }
+    val baseColor = Color(theme.keyBackgroundColor)
+    val bgColor = if (baseColor.alpha == 0f || baseColor == Color.Transparent) {
+        Color.Transparent
+    } else {
+        baseColor.copy(alpha = (baseColor.alpha * theme.keysOpacity * 0.90f).coerceIn(0f, 1f))
+    }
+    val contentColor = Color(theme.keyTextColor)
+    val accentColor = Color(theme.individualKeyColors["ENTER"] ?: theme.keyboardIconTint)
+    val borderStroke = rememberKeyBorderStroke(theme)
+
+    Surface(
+        modifier = modifier
+            .height(34.dp)
+            .bounceClick(onClick = onClick),
+        color = bgColor,
+        shape = shape,
+        border = borderStroke
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.Undo,
+                contentDescription = null,
+                tint = if (accentColor.alpha > 0.2f) accentColor else contentColor,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = text,
+                color = contentColor,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
 }
 
 /**

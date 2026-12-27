@@ -3,6 +3,7 @@
     xmlns:android="http://schemas.android.com/apk/res/android"
     android:settingsActivity="com.example.mantiskeyboard.ui.settings.SettingsActivity"
     android:isDefault="false"
+    android:supportsInlineSuggestions="true"
     android:supportsSwitchingToNextInputMethod="true">
 
     <subtype

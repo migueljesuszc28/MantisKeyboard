@@ -1,8 +1,11 @@
 package com.example.mantiskeyboard.viewmodel
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.mantiskeyboard.R
+import com.example.mantiskeyboard.data.model.TextShortcut
+import com.example.mantiskeyboard.data.repository.TextShortcutsManager
 import com.example.mantiskeyboard.logic.engine.PredictionEngine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,24 +19,43 @@ enum class UserDictionarySortType {
     DATE_ADDED_ASC
 }
 
+enum class UserDictionaryTab {
+    WORDS,
+    SHORTCUTS
+}
+
 data class UserDictionaryUiState(
+    val selectedTab: UserDictionaryTab = UserDictionaryTab.WORDS,
     val entries: List<PredictionEngine.UserWordEntry> = emptyList(),
     val words: List<String> = emptyList(),
     val filteredWords: List<String> = emptyList(),
+    val shortcuts: List<TextShortcut> = emptyList(),
+    val filteredShortcuts: List<TextShortcut> = emptyList(),
     val searchQuery: String = "",
     val sortType: UserDictionarySortType = UserDictionarySortType.ALPHABETICAL,
     val isLoading: Boolean = true,
     val isAddDialogOpen: Boolean = false,
-    val newWordErrorResId: Int? = null
+    val newWordErrorResId: Int? = null,
+    val isShortcutDialogOpen: Boolean = false,
+    val editingShortcut: TextShortcut? = null,
+    val shortcutErrorResId: Int? = null
 )
 
-class UserDictionaryViewModel(private val engine: PredictionEngine) : ViewModel() {
+class UserDictionaryViewModel(
+    private val engine: PredictionEngine,
+    private val appContext: Context? = null
+) : ViewModel() {
 
     private val _uiState = MutableStateFlow(UserDictionaryUiState())
     val uiState: StateFlow<UserDictionaryUiState> = _uiState.asStateFlow()
 
     init {
         loadWords()
+        loadShortcuts()
+    }
+
+    fun selectTab(tab: UserDictionaryTab) {
+        _uiState.update { it.copy(selectedTab = tab) }
     }
 
     private fun loadWords(showLoading: Boolean = true) {
@@ -45,9 +67,22 @@ class UserDictionaryViewModel(private val engine: PredictionEngine) : ViewModel(
                 val sortedWords = sortEntries(entries, state.sortType)
                 state.copy(
                     entries = entries,
-                    words = sortedWords, 
+                    words = sortedWords,
                     filteredWords = filterWords(sortedWords, state.searchQuery),
-                    isLoading = false 
+                    isLoading = false
+                )
+            }
+        }
+    }
+
+    private fun loadShortcuts() {
+        val ctx = appContext ?: return
+        viewModelScope.launch {
+            val loaded = TextShortcutsManager.getAllShortcuts(ctx)
+            _uiState.update { state ->
+                state.copy(
+                    shortcuts = loaded,
+                    filteredShortcuts = filterShortcuts(loaded, state.searchQuery)
                 )
             }
         }
@@ -73,10 +108,11 @@ class UserDictionaryViewModel(private val engine: PredictionEngine) : ViewModel(
     }
 
     fun onSearchQueryChange(query: String) {
-        _uiState.update { 
+        _uiState.update {
             it.copy(
                 searchQuery = query,
-                filteredWords = filterWords(it.words, query)
+                filteredWords = filterWords(it.words, query),
+                filteredShortcuts = filterShortcuts(it.shortcuts, query)
             )
         }
     }
@@ -85,6 +121,10 @@ class UserDictionaryViewModel(private val engine: PredictionEngine) : ViewModel(
         val trimmed = word.trim()
         if (trimmed.isEmpty()) {
             _uiState.update { it.copy(newWordErrorResId = R.string.error_word_empty) }
+            return
+        }
+        if (!com.example.mantiskeyboard.logic.engine.WordSanitizer.hasLetter(trimmed)) {
+            _uiState.update { it.copy(newWordErrorResId = R.string.error_word_invalid) }
             return
         }
         if (_uiState.value.words.any { it.equals(trimmed, ignoreCase = true) }) {
@@ -117,8 +157,85 @@ class UserDictionaryViewModel(private val engine: PredictionEngine) : ViewModel(
         _uiState.update { it.copy(isAddDialogOpen = open, newWordErrorResId = null) }
     }
 
+    fun openShortcutDialog(editing: TextShortcut? = null) {
+        _uiState.update {
+            it.copy(
+                isShortcutDialogOpen = true,
+                editingShortcut = editing,
+                shortcutErrorResId = null
+            )
+        }
+    }
+
+    fun closeShortcutDialog() {
+        _uiState.update {
+            it.copy(
+                isShortcutDialogOpen = false,
+                editingShortcut = null,
+                shortcutErrorResId = null
+            )
+        }
+    }
+
+    fun saveShortcut(trigger: String, expansion: String) {
+        val ctx = appContext ?: return
+        val cleanTrigger = trigger.trim()
+        val cleanExpansion = expansion.trim()
+        when {
+            cleanTrigger.isEmpty() -> {
+                _uiState.update { it.copy(shortcutErrorResId = R.string.error_shortcut_trigger_empty) }
+                return
+            }
+            cleanTrigger.any { it.isWhitespace() } -> {
+                _uiState.update { it.copy(shortcutErrorResId = R.string.error_shortcut_trigger_spaces) }
+                return
+            }
+            cleanExpansion.isEmpty() -> {
+                _uiState.update { it.copy(shortcutErrorResId = R.string.error_shortcut_expansion_empty) }
+                return
+            }
+        }
+
+        val editing = _uiState.value.editingShortcut
+        val item = if (editing != null) {
+            editing.copy(trigger = cleanTrigger, expansion = cleanExpansion)
+        } else {
+            TextShortcut(trigger = cleanTrigger, expansion = cleanExpansion)
+        }
+
+        viewModelScope.launch {
+            TextShortcutsManager.saveShortcut(ctx, item)
+            loadShortcuts()
+            closeShortcutDialog()
+        }
+    }
+
+    fun removeShortcut(id: String) {
+        val ctx = appContext ?: return
+        viewModelScope.launch {
+            TextShortcutsManager.deleteShortcut(ctx, id)
+            loadShortcuts()
+        }
+    }
+
+    fun clearAllShortcuts() {
+        val ctx = appContext ?: return
+        viewModelScope.launch {
+            TextShortcutsManager.clearAllShortcuts(ctx)
+            loadShortcuts()
+        }
+    }
+
     private fun filterWords(words: List<String>, query: String): List<String> {
         if (query.isEmpty()) return words
         return words.filter { it.contains(query, ignoreCase = true) }
+    }
+
+    private fun filterShortcuts(shortcuts: List<TextShortcut>, query: String): List<TextShortcut> {
+        if (query.isEmpty()) return shortcuts
+        return shortcuts.filter {
+            it.trigger.contains(query, ignoreCase = true) ||
+                it.expansion.contains(query, ignoreCase = true)
+        }
     }
 }

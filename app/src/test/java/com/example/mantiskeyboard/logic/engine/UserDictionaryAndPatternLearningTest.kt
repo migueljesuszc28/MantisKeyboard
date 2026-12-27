@@ -123,4 +123,43 @@ class UserDictionaryAndPatternLearningTest {
         val mantisEntryRepeated = repeatedPred.firstOrNull { it.first == "Mantis" }
         assertTrue("Repeated user bigram (3x) should surpass binary bigram scale (>90): ${mantisEntryRepeated?.second}", (mantisEntryRepeated?.second ?: 0.0) > 90.0)
     }
+
+    @Test
+    fun userDictionary_rejectsAndPurgesNumericEntriesWhilePreservingEmailsAndWords() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val file = File(context.filesDir, "user_dict.txt")
+        val now = System.currentTimeMillis()
+        file.writeText(
+            listOf(
+                "2026|175|$now|3",
+                "100|110|$now|2",
+                "10:30|110|$now|2",
+                "1.500|0|$now|1",
+                "miguel98@gmail.com|380|$now|1",
+                "MantisKey|380|$now|1"
+            ).joinToString("\n")
+        )
+
+        val dict = UserDictionary(context)
+        dict.loadUserDictionary()
+
+        assertFalse("Pure number '2026' must be purged on load", dict.contains("2026"))
+        assertFalse("Pure number '100' must be purged on load", dict.contains("100"))
+        assertFalse("Time token '10:30' must be purged on load", dict.contains("10:30"))
+        assertEquals("Pending number '1.500' must be purged on load", 0, dict.getWordCount("1.500"))
+        assertTrue("Email with digits must be preserved", dict.contains("miguel98@gmail.com"))
+        assertTrue("Valid word must be preserved", dict.contains("mantiskey"))
+
+        // Attempting to add or count pure numbers directly must be ignored
+        dict.addUserWord("9999", frequency = 380, immediateSave = true)
+        assertEquals(0, dict.recordWordCount("12345"))
+        assertFalse(dict.contains("9999"))
+        assertFalse(dict.contains("12345"))
+
+        // Disk file should have been rewritten without purged numeric entries
+        val persistedText = file.readText()
+        assertFalse("Purged numbers should not remain in user_dict.txt", persistedText.contains("2026|"))
+        assertFalse("Purged numbers should not remain in user_dict.txt", persistedText.contains("10:30|"))
+        assertTrue("Valid email should remain persisted", persistedText.contains("miguel98@gmail.com|"))
+    }
 }

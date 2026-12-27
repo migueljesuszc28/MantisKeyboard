@@ -6,20 +6,29 @@ import android.graphics.*
 import android.view.animation.DecelerateInterpolator
 import android.os.SystemClock
 import java.util.Locale
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.AttributeSet
 import android.util.Log
 import android.view.Choreographer
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.accessibility.AccessibilityEvent
 import android.view.inputmethod.EditorInfo
+import android.widget.Button
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.withSave
 import androidx.core.graphics.withTranslation
+import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
+import androidx.customview.widget.ExploreByTouchHelper
 import androidx.datastore.preferences.core.Preferences
+import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.repository.KeyboardTheme
 import com.example.mantiskeyboard.data.repository.ThemeUtils
+import com.example.mantiskeyboard.data.repository.ThemeUtils.getKeyboardString
 import com.example.mantiskeyboard.logic.managers.FeedbackManager
 import com.example.mantiskeyboard.logic.managers.KeyboardSoundSynthesizer
 import kotlinx.coroutines.*
@@ -32,11 +41,13 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         layoutType = ThemeUtils.DEFAULT_LAYOUT_TYPE
     }
     private val renderer = KeyboardRenderer(context)
+    private val accessibilityHelper = KeyboardAccessibilityHelper(this)
 
     init {
         isClickable = true
         isFocusable = false
         isFocusableInTouchMode = false
+        ViewCompat.setAccessibilityDelegate(this, accessibilityHelper)
     }
 
     interface Listener {
@@ -44,6 +55,9 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         fun onCharWithPoint(text: String, x: Float, y: Float) {}
         fun onDelete()
         fun onDeleteWord() {}
+        fun onDeleteSwipeStart() {}
+        fun onDeleteSwipeUndoStep() {}
+        fun onDeleteSwipeEnd() {}
         fun onEnter()
         fun onLongPressSelect(char: String)
         fun onSymbolPageChange(page: String)
@@ -926,6 +940,7 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         if (layoutMode == KeyboardLayoutEngine.LayoutMode.ALPHA) {
             listener?.onLayoutUpdated(getKeyCenters())
         }
+        accessibilityHelper.invalidateRoot()
         layoutGeneration++
     }
 
@@ -1895,12 +1910,16 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
                             cancelDeleteRepeat()
                             cancelKeyLongPress()
                             lastDeleteSwipeX = primaryX
+                            listener?.onDeleteSwipeStart()
                             listener?.onDeleteWord()
                         } else if (isSwipeDeletingWord) {
-                            val stepDist = (pressedKey?.rx ?: 50f) * 1.3f
+                            val stepDist = (pressedKey?.rx ?: 50f) * 1.25f
                             if (lastDeleteSwipeX - primaryX >= stepDist) {
                                 lastDeleteSwipeX = primaryX
                                 listener?.onDeleteWord()
+                            } else if (primaryX - lastDeleteSwipeX >= stepDist) {
+                                lastDeleteSwipeX = primaryX
+                                listener?.onDeleteSwipeUndoStep()
                             }
                         }
                     } else if (pressedKey?.type == KeyboardLayoutEngine.KeyType.CHAR && !longPressStarted && !isScrollingCursor && !longPressTriggered) {
@@ -1977,7 +1996,7 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
                 }
                 for (i in 0 until e.pointerCount) {
                     val pid = e.getPointerId(i)
-                    if (pid == primaryPointerId && (longPressStarted || isScrollingCursor || (pressedKey?.type == KeyboardLayoutEngine.KeyType.SPACE && spacebarCursorControlEnabled) || isSwipeDeletingWord || longPressTriggered || isGestureActive || canPrimaryStartGesture || (pressedKey?.value == "n" && nSwipeEnyeEnabled))) continue
+                    if (pid == primaryPointerId && (longPressStarted || isScrollingCursor || (pressedKey?.type == KeyboardLayoutEngine.KeyType.SPACE && spacebarCursorControlEnabled) || pressedKey?.type == KeyboardLayoutEngine.KeyType.DELETE || isSwipeDeletingWord || longPressTriggered || isGestureActive || canPrimaryStartGesture || (pressedKey?.value == "n" && nSwipeEnyeEnabled))) continue
                     val px = e.getX(i); val py = e.getY(i)
                     val oldHit = activePointers[pid]
                     val initialHit = initialPointerKeys[pid]
@@ -2082,6 +2101,7 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
                             keyPreviewManager.dismissPreviewForPointer(pointerId, immediate = false)
                         } else if (isSwipeDeletingWord) {
                             isSwipeDeletingWord = false
+                            listener?.onDeleteSwipeEnd()
                         } else {
                             if (!longPressTriggered) { fireKey(hit, touchX, touchY); performClick() }
                             keyPreviewManager.dismissPreviewForPointer(pointerId, immediate = false)
@@ -2146,6 +2166,7 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
             }
             MotionEvent.ACTION_CANCEL -> {
                 val hadGesture = isGestureActive || isDissolvingTrail
+                val wasSwipeDeleting = isSwipeDeletingWord
                 for (i in keys.indices) {
                     val k = keys[i]
                     val wasActive = k.isPressed || k.currentScale != 1.0f || k.flatReleaseUntilUptimeMs != 0L
@@ -2157,6 +2178,9 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
                 }
                 if (animatingKeys.isNotEmpty()) scheduleSpringFrame()
                 clearTransientTouchState(dismissPopups = true)
+                if (wasSwipeDeleting) {
+                    listener?.onDeleteSwipeEnd()
+                }
                 if (hadGesture) {
                     invalidate()
                 } else {
@@ -2343,4 +2367,109 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
     }
     private fun cancelDeleteRepeat() { deleteRepeatRunnable?.let { handler.removeCallbacks(it) }; deleteRepeatRunnable = null }
     override fun performClick(): Boolean { super.performClick(); return true }
+
+    override fun dispatchHoverEvent(event: MotionEvent): Boolean {
+        if (accessibilityHelper.dispatchHoverEvent(event)) return true
+        return super.dispatchHoverEvent(event)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (accessibilityHelper.dispatchKeyEvent(event)) return true
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
+        super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+        accessibilityHelper.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+    }
+
+    private fun describeKeyForAccessibility(key: KeyboardLayoutEngine.Key): String {
+        val locale = language.ifEmpty { "es" }
+        return when (key.type) {
+            KeyboardLayoutEngine.KeyType.SPACE -> context.getKeyboardString(R.string.a11y_key_space, locale)
+            KeyboardLayoutEngine.KeyType.DELETE -> context.getKeyboardString(R.string.a11y_key_delete, locale)
+            KeyboardLayoutEngine.KeyType.SHIFT -> if (capsLock) {
+                context.getKeyboardString(R.string.a11y_key_caps_lock, locale)
+            } else {
+                context.getKeyboardString(R.string.a11y_key_shift, locale)
+            }
+            KeyboardLayoutEngine.KeyType.ENTER -> context.getKeyboardString(R.string.a11y_key_enter, locale)
+            KeyboardLayoutEngine.KeyType.TOGGLE -> if (layoutMode == KeyboardLayoutEngine.LayoutMode.ALPHA) {
+                context.getKeyboardString(R.string.a11y_key_symbols, locale)
+            } else {
+                context.getKeyboardString(R.string.a11y_key_letters, locale)
+            }
+            KeyboardLayoutEngine.KeyType.SYMBOL_PAGE,
+            KeyboardLayoutEngine.KeyType.FONT_PAGE -> key.display.ifBlank {
+                context.getKeyboardString(R.string.a11y_key_symbols, locale)
+            }
+            KeyboardLayoutEngine.KeyType.EMOJI -> context.getKeyboardString(R.string.a11y_key_emoji, locale)
+            KeyboardLayoutEngine.KeyType.CLIPBOARD -> context.getKeyboardString(R.string.a11y_key_clipboard, locale)
+            KeyboardLayoutEngine.KeyType.FUNCTIONS -> context.getKeyboardString(R.string.a11y_key_functions, locale)
+            KeyboardLayoutEngine.KeyType.LANGUAGE -> context.getKeyboardString(R.string.a11y_key_language, locale)
+            KeyboardLayoutEngine.KeyType.CHAR -> {
+                val base = key.value.ifBlank { key.display }
+                if (shifted && base.length == 1 && base[0].isLetter()) {
+                    base.uppercase(Locale.forLanguageTag(locale))
+                } else {
+                    base
+                }
+            }
+        }
+    }
+
+    private inner class KeyboardAccessibilityHelper(host: KeyboardView) : ExploreByTouchHelper(host) {
+        override fun getVirtualViewAt(x: Float, y: Float): Int {
+            val hit = hitTest(x, y) ?: return INVALID_ID
+            val index = keys.indexOf(hit)
+            return if (index >= 0) index else INVALID_ID
+        }
+
+        override fun getVisibleVirtualViews(virtualViewIds: MutableList<Int>) {
+            for (i in keys.indices) {
+                virtualViewIds.add(i)
+            }
+        }
+
+        override fun onPopulateNodeForVirtualView(virtualViewId: Int, node: AccessibilityNodeInfoCompat) {
+            val key = keys.getOrNull(virtualViewId)
+            if (key == null) {
+                node.contentDescription = ""
+                node.setBoundsInParent(Rect(0, 0, 1, 1))
+                return
+            }
+            val left = (key.cx - key.rx).toInt().coerceAtLeast(0)
+            val top = (key.cy - key.ry).toInt().coerceAtLeast(0)
+            val right = (key.cx + key.rx).toInt().coerceAtLeast(left + 1)
+            val bottom = (key.cy + key.ry).toInt().coerceAtLeast(top + 1)
+
+            node.className = Button::class.java.name
+            node.contentDescription = describeKeyForAccessibility(key)
+            node.setBoundsInParent(Rect(left, top, right, bottom))
+            node.addAction(AccessibilityNodeInfoCompat.ACTION_CLICK)
+        }
+
+        override fun onPerformActionForVirtualView(
+            virtualViewId: Int,
+            action: Int,
+            arguments: Bundle?
+        ): Boolean {
+            if (action != AccessibilityNodeInfoCompat.ACTION_CLICK) return false
+            val key = keys.getOrNull(virtualViewId) ?: return false
+            if (key.type == KeyboardLayoutEngine.KeyType.DELETE || key.isHalfRight) {
+                listener?.onDelete()
+            } else {
+                val soundType = when (key.type) {
+                    KeyboardLayoutEngine.KeyType.SPACE -> KeyboardSoundSynthesizer.KeySoundType.SPACE
+                    KeyboardLayoutEngine.KeyType.ENTER -> KeyboardSoundSynthesizer.KeySoundType.ENTER
+                    else -> KeyboardSoundSynthesizer.KeySoundType.STANDARD
+                }
+                triggerVibration()
+                triggerSound(soundType)
+                fireKey(key)
+            }
+            sendEventForVirtualView(virtualViewId, AccessibilityEvent.TYPE_VIEW_CLICKED)
+            return true
+        }
+    }
 }

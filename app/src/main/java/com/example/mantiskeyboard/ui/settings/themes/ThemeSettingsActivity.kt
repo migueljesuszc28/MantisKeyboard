@@ -30,11 +30,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -134,9 +137,13 @@ fun ThemeSettingsScreen(
     val allThemesFlow = remember(context) { ThemeUtils.getAllThemesFlow(context) }
     val prefs by prefsFlow.collectAsState(initial = initialPrefs)
     val isHexagonal = ThemeUtils.getLayoutType(prefs) != ThemeUtils.LAYOUT_QWERTY
+    val autoDayNightEnabled = prefs[ThemeUtils.AUTO_DAY_NIGHT_THEME_ENABLED] ?: false
+    val dayThemeId = prefs[ThemeUtils.DAY_THEME_ID] ?: ThemeUtils.DEFAULT_DAY_THEME_ID
+    val nightThemeId = prefs[ThemeUtils.NIGHT_THEME_ID] ?: ThemeUtils.DEFAULT_NIGHT_THEME_ID
     val currentTheme by keyboardThemeFlow.collectAsState(initial = initialTheme)
     val themes by allThemesFlow.collectAsState(initial = initialThemes)
     var showDeleteDialog by remember { mutableStateOf<KeyboardTheme?>(null) }
+    var pickingDayNightSlot by remember { mutableStateOf<String?>(null) } // "day" | "night"
     var isPredefinedExpanded by rememberSaveable { mutableStateOf(true) }
 
     val systemThemes = remember(themes) { themes.filter { !it.id.startsWith("custom_") } }
@@ -267,6 +274,128 @@ fun ThemeSettingsScreen(
                 }
             }
 
+            // Tema Automático Día / Noche
+            item {
+                val dayTheme = remember(themes, dayThemeId) {
+                    themes.find { it.id == dayThemeId } ?: themes.firstOrNull()
+                }
+                val nightTheme = remember(themes, nightThemeId) {
+                    themes.find { it.id == nightThemeId } ?: themes.firstOrNull()
+                }
+                SettingsCardContainer {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                scope.launch { ThemeUtils.saveAutoDayNightEnabled(context, !autoDayNightEnabled) }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.BrightnessAuto,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.theme_auto_day_night_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = stringResource(R.string.theme_auto_day_night_summary),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Switch(
+                            checked = autoDayNightEnabled,
+                            onCheckedChange = { checked ->
+                                scope.launch { ThemeUtils.saveAutoDayNightEnabled(context, checked) }
+                            }
+                        )
+                    }
+
+                    AnimatedVisibility(visible = autoDayNightEnabled) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            SettingsGap()
+                            if (dayTheme != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { pickingDayNightSlot = "day" }
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    ThemePaletteSwatch(
+                                        theme = dayTheme,
+                                        isHexagonal = isHexagonal
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = stringResource(R.string.theme_day_label),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = getLocalizedThemeName(dayTheme),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Default.LightMode,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            SettingsGap()
+                            if (nightTheme != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { pickingDayNightSlot = "night" }
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    ThemePaletteSwatch(
+                                        theme = nightTheme,
+                                        isHexagonal = isHexagonal
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = stringResource(R.string.theme_night_label),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = getLocalizedThemeName(nightTheme),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Default.DarkMode,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+
             // Temas Predeterminados (con botón Liquid Glass para recoger/ampliar)
             item {
                 PredefinedThemesHeader(
@@ -346,6 +475,72 @@ fun ThemeSettingsScreen(
         }
         }
     }
+    }
+
+    pickingDayNightSlot?.let { slot ->
+        val isDaySlot = slot == "day"
+        val selectedId = if (isDaySlot) dayThemeId else nightThemeId
+        AlertDialog(
+            onDismissRequest = { pickingDayNightSlot = null },
+            title = {
+                Text(
+                    stringResource(if (isDaySlot) R.string.theme_pick_day_title else R.string.theme_pick_night_title),
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 360.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    items(themes.size, key = { themes[it].id }) { idx ->
+                        val item = themes[idx]
+                        val isPicked = item.id == selectedId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    scope.launch {
+                                        if (isDaySlot) {
+                                            ThemeUtils.saveDayThemeId(context, item.id)
+                                        } else {
+                                            ThemeUtils.saveNightThemeId(context, item.id)
+                                        }
+                                        pickingDayNightSlot = null
+                                    }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ThemePaletteSwatch(
+                                theme = item,
+                                isHexagonal = isHexagonal
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = getLocalizedThemeName(item),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (isPicked) FontWeight.Bold else FontWeight.Normal,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (isPicked) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { pickingDayNightSlot = null }) {
+                    Text(stringResource(R.string.btn_cancel))
+                }
+            }
+        )
     }
 
     // Diálogo de eliminación

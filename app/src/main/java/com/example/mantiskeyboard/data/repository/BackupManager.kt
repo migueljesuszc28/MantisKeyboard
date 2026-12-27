@@ -21,9 +21,20 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import java.io.*
+import java.security.SecureRandom
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import javax.crypto.AEADBadTagException
+import javax.crypto.Cipher
+import javax.crypto.CipherOutputStream
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
+
+class BackupPasswordRequiredException : IOException("Se requiere contraseña para restaurar esta copia cifrada")
+class BackupWrongPasswordException : IOException("Contraseña incorrecta o archivo de respaldo dañado")
 
 data class BackupExportSummary(
     val credentialsCount: Int,
@@ -53,14 +64,53 @@ object BackupManager {
     private const val PREFERENCES_ENTRY = "preferences.json"
     private const val USER_DICT_ENTRY = "user_dict.txt"
     private const val LEARNED_NGRAMS_ENTRY = "learned_ngrams.json"
+    private const val TEXT_SHORTCUTS_ENTRY = TextShortcutsManager.SHORTCUTS_FILENAME
     private const val MAX_ENTRY_BYTES = 32L * 1024L * 1024L
     private const val MAX_TOTAL_BYTES = 128L * 1024L * 1024L
     private const val MAX_BACKUP_ENTRIES = 2048
+    private val ENCRYPTED_MAGIC = "MANTISENC1".toByteArray(Charsets.US_ASCII)
+    private const val SALT_BYTES = 16
+    private const val IV_BYTES = 12
+    private const val GCM_TAG_BITS = 128
+    private const val PBKDF2_ITERATIONS = 120_000
+
+    private fun deriveBackupKey(password: String, salt: ByteArray): SecretKeySpec {
+        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        val spec = PBEKeySpec(password.toCharArray(), salt, PBKDF2_ITERATIONS, 256)
+        return try {
+            SecretKeySpec(factory.generateSecret(spec).encoded, "AES")
+        } finally {
+            spec.clearPassword()
+        }
+    }
+
+    private fun matchesMagic(bytes: ByteArray, readLen: Int): Boolean {
+        if (readLen < ENCRYPTED_MAGIC.size) return false
+        for (i in ENCRYPTED_MAGIC.indices) {
+            if (bytes[i] != ENCRYPTED_MAGIC[i]) return false
+        }
+        return true
+    }
+
+    fun isEncryptedBackup(context: Context, uri: Uri): Boolean {
+        return try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                val header = ByteArray(ENCRYPTED_MAGIC.size)
+                val read = input.read(header)
+                matchesMagic(header, read)
+            } ?: false
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     private val ALLOWED_PREFERENCE_KEYS = setOf(
         ThemeUtils.APP_THEME.name,
         ThemeUtils.APP_LANGUAGE.name,
         ThemeUtils.KEYBOARD_THEME.name,
+        ThemeUtils.AUTO_DAY_NIGHT_THEME_ENABLED.name,
+        ThemeUtils.DAY_THEME_ID.name,
+        ThemeUtils.NIGHT_THEME_ID.name,
         ThemeUtils.CUSTOM_THEMES.name,
         ThemeUtils.KEYBOARD_LANGUAGE.name,
         ThemeUtils.SECONDARY_LANGUAGE.name,
@@ -70,6 +120,7 @@ object BackupManager {
         ThemeUtils.NUMBER_ROW_MODE.name,
         ThemeUtils.CLIPBOARD_HISTORY.name,
         ThemeUtils.RECENT_EMOJIS.name,
+        ThemeUtils.RECENT_SYMBOLS.name,
         ThemeUtils.KEYBOARD_VIBRATION.name,
         ThemeUtils.KEYBOARD_VIBRATION_INTENSITY.name,
         ThemeUtils.KEYBOARD_SOUND.name,
@@ -118,6 +169,7 @@ object BackupManager {
         ThemeUtils.AUTO_FLOATING_IN_MULTIWINDOW.name,
         ThemeUtils.AUTO_FLOATING_IN_LANDSCAPE.name,
         ThemeUtils.SPLIT_KEYBOARD_ENABLED.name,
+        ThemeUtils.ONE_HANDED_MODE.name,
         ThemeUtils.FUNCTIONS_PANEL_ORDER.name,
         ThemeUtils.SUGGESTIONS_BAR_SHORTCUTS.name,
         "require_biometric_keyboard"
@@ -170,7 +222,11 @@ object BackupManager {
         }
     }
 
-    suspend fun exportBackup(context: Context, destinationUri: Uri): Result<BackupExportSummary> = withContext(Dispatchers.IO) {
+    suspend fun exportBackup(
+        context: Context,
+        destinationUri: Uri,
+        password: String? = null
+    ): Result<BackupExportSummary> = withContext(Dispatchers.IO) {
         try {
             var credentialsCount = 0
             var fontsCount = 0
@@ -179,10 +235,27 @@ object BackupManager {
             var hasUserDict = false
             var hasLearnedNgrams = false
 
-            val outputStream = context.contentResolver.openOutputStream(destinationUri)
+            val rawOutputStream = context.contentResolver.openOutputStream(destinationUri)
                 ?: return@withContext Result.failure(IOException("No se pudo abrir el stream de salida para exportar"))
 
-            ZipOutputStream(BufferedOutputStream(outputStream)).use { zipOut ->
+            val bufferedOut = BufferedOutputStream(rawOutputStream)
+            val targetStream: OutputStream = if (!password.isNullOrEmpty()) {
+                val random = SecureRandom()
+                val salt = ByteArray(SALT_BYTES).also { random.nextBytes(it) }
+                val iv = ByteArray(IV_BYTES).also { random.nextBytes(it) }
+                val key = deriveBackupKey(password, salt)
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+                    init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+                }
+                bufferedOut.write(ENCRYPTED_MAGIC)
+                bufferedOut.write(salt)
+                bufferedOut.write(iv)
+                CipherOutputStream(bufferedOut, cipher)
+            } else {
+                bufferedOut
+            }
+
+            ZipOutputStream(targetStream).use { zipOut ->
                 // 1. Exportar Credenciales
                 try {
                     val credentials = CredentialsManager.getAllCredentials(context)
@@ -311,6 +384,17 @@ object BackupManager {
                 } catch (e: Exception) {
                     Log.e(TAG, "Error exportando learned_ngrams.json", e)
                 }
+
+                try {
+                    val shortcutsFile = File(context.filesDir, TEXT_SHORTCUTS_ENTRY)
+                    if (shortcutsFile.exists() && shortcutsFile.isFile) {
+                        zipOut.putNextEntry(ZipEntry(TEXT_SHORTCUTS_ENTRY))
+                        shortcutsFile.inputStream().use { input -> input.copyTo(zipOut) }
+                        zipOut.closeEntry()
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error exportando text_shortcuts.json", e)
+                }
             }
 
             Result.success(
@@ -356,20 +440,80 @@ object BackupManager {
         }
         return try {
             context.contentResolver.openInputStream(uri)?.use { input ->
-                val header = ByteArray(4)
+                val header = ByteArray(ENCRYPTED_MAGIC.size)
                 val read = input.read(header)
-                read == 4 &&
+                val isZip = read >= 4 &&
                     header[0] == 0x50.toByte() &&
                     header[1] == 0x4B.toByte() &&
                     header[2] == 0x03.toByte() &&
                     header[3] == 0x04.toByte()
+                isZip || matchesMagic(header, read)
             } ?: false
         } catch (_: Exception) {
             false
         }
     }
 
-    suspend fun importBackup(context: Context, sourceUri: Uri): Result<BackupImportSummary> = withContext(Dispatchers.IO) {
+    private fun readExact(input: InputStream, size: Int): ByteArray {
+        val buf = ByteArray(size)
+        var offset = 0
+        while (offset < size) {
+            val read = input.read(buf, offset, size - offset)
+            if (read == -1) throw IOException("Archivo de respaldo cifrado truncado")
+            offset += read
+        }
+        return buf
+    }
+
+    private fun decryptToTempZip(context: Context, encryptedStream: InputStream, password: String): File {
+        val salt = readExact(encryptedStream, SALT_BYTES)
+        val iv = readExact(encryptedStream, IV_BYTES)
+        val key = deriveBackupKey(password, salt)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+        }
+        val tempZip = File.createTempFile("mantis_restore_", ".zip", context.cacheDir)
+        var succeeded = false
+        try {
+            FileOutputStream(tempZip).use { out ->
+                val buffer = ByteArray(8192)
+                var totalRead = 0L
+                while (true) {
+                    val read = encryptedStream.read(buffer)
+                    if (read == -1) break
+                    totalRead += read
+                    if (totalRead > MAX_TOTAL_BYTES) {
+                        throw IOException("El archivo cifrado excede el tamaño máximo permitido")
+                    }
+                    val decryptedChunk = cipher.update(buffer, 0, read)
+                    if (decryptedChunk != null && decryptedChunk.isNotEmpty()) {
+                        out.write(decryptedChunk)
+                    }
+                }
+                val finalChunk = try {
+                    cipher.doFinal()
+                } catch (_: AEADBadTagException) {
+                    throw BackupWrongPasswordException()
+                }
+                if (finalChunk != null && finalChunk.isNotEmpty()) {
+                    out.write(finalChunk)
+                }
+            }
+            succeeded = true
+            return tempZip
+        } finally {
+            if (!succeeded) {
+                tempZip.delete()
+            }
+        }
+    }
+
+    suspend fun importBackup(
+        context: Context,
+        sourceUri: Uri,
+        password: String? = null
+    ): Result<BackupImportSummary> = withContext(Dispatchers.IO) {
+        var decryptedTempZip: File? = null
         try {
             if (!isMantisDataFile(context, sourceUri)) {
                 return@withContext Result.failure(IllegalArgumentException("El archivo seleccionado no tiene la extensión .mantisdata"))
@@ -381,20 +525,42 @@ object BackupManager {
             var preferencesRestored = false
             var userDictRestored = false
             var ngramsRestored = false
+            var shortcutsRestored = false
 
             var credentialsFailed = false
             var themesFailed = false
             var prefsFailed = false
 
-            val inputStream = context.contentResolver.openInputStream(sourceUri)
+            val rawInputStream = context.contentResolver.openInputStream(sourceUri)
                 ?: return@withContext Result.failure(IOException("No se pudo abrir el stream de lectura de la copia de seguridad"))
+
+            val zipSourceStream: InputStream = rawInputStream.let { raw ->
+                val pushback = PushbackInputStream(BufferedInputStream(raw), ENCRYPTED_MAGIC.size)
+                val header = ByteArray(ENCRYPTED_MAGIC.size)
+                val read = pushback.read(header)
+                if (matchesMagic(header, read)) {
+                    if (password.isNullOrEmpty()) {
+                        pushback.close()
+                        return@withContext Result.failure(BackupPasswordRequiredException())
+                    }
+                    decryptedTempZip = pushback.use { stream ->
+                        decryptToTempZip(context, stream, password)
+                    }
+                    BufferedInputStream(FileInputStream(decryptedTempZip))
+                } else {
+                    if (read > 0) {
+                        pushback.unread(header, 0, read)
+                    }
+                    pushback
+                }
+            }
 
             // 1. Primera pasada: streaming directo a disco para binarios/diccionarios y buffering acotado para JSON
             val byteEntries = mutableMapOf<String, ByteArray>()
             var totalUncompressedBytes = 0L
             var entryCount = 0
 
-            ZipInputStream(BufferedInputStream(inputStream)).use { zipIn ->
+            ZipInputStream(zipSourceStream).use { zipIn ->
                 var entry = zipIn.nextEntry
                 while (entry != null) {
                     entryCount++
@@ -433,6 +599,10 @@ object BackupManager {
                             val destFile = File(context.filesDir, LEARNED_NGRAMS_ENTRY)
                             totalUncompressedBytes += copyBoundedToFile(zipIn, destFile, remaining)
                             ngramsRestored = true
+                        } else if (entryName == TEXT_SHORTCUTS_ENTRY) {
+                            val destFile = File(context.filesDir, TEXT_SHORTCUTS_ENTRY)
+                            totalUncompressedBytes += copyBoundedToFile(zipIn, destFile, remaining)
+                            shortcutsRestored = true
                         } else if (entryName == CREDENTIALS_ENTRY || entryName == CUSTOM_THEMES_ENTRY || entryName == PREFERENCES_ENTRY) {
                             val bytes = readBoundedEntryBytes(zipIn, remaining)
                             totalUncompressedBytes += bytes.size
@@ -499,6 +669,7 @@ object BackupManager {
 
                                 if (keyName == ThemeUtils.CLIPBOARD_HISTORY.name ||
                                     keyName == ThemeUtils.RECENT_EMOJIS.name ||
+                                    keyName == ThemeUtils.RECENT_SYMBOLS.name ||
                                     keyName.startsWith("sticky_emoji_")
                                 ) {
                                     if (element is JsonPrimitive) {
@@ -569,6 +740,14 @@ object BackupManager {
                 }
             }
 
+            if (shortcutsRestored) {
+                try {
+                    TextShortcutsManager.reloadFromDisk(context)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error recargando atajos de texto tras restaurar", e)
+                }
+            }
+
             ThemeUtils.notifyDynamicColorsChanged()
 
             Result.success(
@@ -584,6 +763,8 @@ object BackupManager {
         } catch (e: Exception) {
             Log.e(TAG, "Error durante importación de backup", e)
             Result.failure(e)
+        } finally {
+            decryptedTempZip?.delete()
         }
     }
 }

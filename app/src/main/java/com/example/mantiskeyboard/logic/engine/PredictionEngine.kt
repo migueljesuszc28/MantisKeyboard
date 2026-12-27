@@ -29,11 +29,30 @@ class PredictionEngine(private val context: Context) {
 
         // Pesos de scoring
         private const val USER_WORD_BOOST = 1.65
+        private const val NON_EMAIL_FIELD_EMAIL_SCORE_FACTOR = 0.55
         private const val EXACT_PREFIX_BOOST = 1.0
         private const val EXACT_MATCH_BOOST = 10.0
         private const val ACCENT_MATCH_BOOST = 10.0
         private const val LEARNED_WORD_BOOST_STEP = 0.05
         private const val LEARNED_WORD_BOOST_CAP = 10
+
+        internal fun shouldSuggestEmail(
+            emailLower: String,
+            targetLower: String,
+            isEmailField: Boolean
+        ): Boolean {
+            if (targetLower.isEmpty()) return false
+            if (targetLower.contains('@')) return true
+            val atIdx = emailLower.indexOf('@')
+            if (atIdx < 2) return false
+            if (!isEmailField && atIdx < 3) return false
+            val minChars = if (isEmailField) {
+                minOf(3, atIdx)
+            } else {
+                minOf(4, atIdx)
+            }
+            return targetLower.length >= minChars
+        }
 
         fun normalizeCharFast(ch: Char): Char {
             return when (ch) {
@@ -692,7 +711,8 @@ class PredictionEngine(private val context: Context) {
         previousWord: String? = null,
         prev2: String? = null,
         touchPoints: List<TouchPoint> = emptyList(),
-        limit: Int = 5
+        limit: Int = 5,
+        isEmailField: Boolean = false
     ): List<Suggestion> {
         if (!isBaseLoaded) return emptyList()
 
@@ -713,7 +733,8 @@ class PredictionEngine(private val context: Context) {
         } else ""
 
         val storeLimit = maxOf(limit, 15)
-        val cacheKey = "curr:${lowPrefix}_p1:${normPrev1}_p2:${normPrev2}_tp:${tpHash}_langs:${langsKey}_lim:$storeLimit"
+        val emailFlag = if (isEmailField) "1" else "0"
+        val cacheKey = "curr:${lowPrefix}_p1:${normPrev1}_p2:${normPrev2}_tp:${tpHash}_langs:${langsKey}_em:${emailFlag}_lim:$storeLimit"
         predictionCache.get(cacheKey)?.let { cached ->
             return cached.take(limit).map { it.copy(text = matchCase(sanitized.cleanWord, it.text)) }
         }
@@ -766,14 +787,14 @@ class PredictionEngine(private val context: Context) {
         }
 
         if (lowPrefix.isNotEmpty()) {
-            val lexicalKey = "$lowPrefix|$langsKey"
+            val lexicalKey = "$lowPrefix|$langsKey|$emailFlag"
             val cachedLexical = lexicalCache.get(lexicalKey)
             if (cachedLexical != null) {
                 result.addAll(cachedLexical)
             } else {
                 val lexicalCandidates = mutableListOf<Suggestion>()
                 // 2. Coincidencias de prefijo (tolerante a tildes iniciales e intermedias)
-                findPrefixMatches(lowPrefix, lexicalCandidates)
+                findPrefixMatches(lowPrefix, lexicalCandidates, isEmailField = isEmailField)
 
                 // 3. Corrección fuzzy (Damerau-Levenshtein incremental en Trie)
                 val fuzzyMaxDist = when {
@@ -943,14 +964,18 @@ class PredictionEngine(private val context: Context) {
         fun toList(): List<Suggestion> = heap.toList()
     }
 
-    private fun findPrefixMatches(prefix: String, result: MutableList<Suggestion>) {
+    private fun findPrefixMatches(
+        prefix: String,
+        result: MutableList<Suggestion>,
+        isEmailField: Boolean = false
+    ) {
         val prefixLower = prefix.lowercase(Locale.ROOT)
         val targetNorm = stripAccents(prefixLower)
         val userTypedAccents = prefixLower != targetNorm
 
         val userCollector = TopKCollector(TOP_K_LIMIT, maxVisitedNodes = 2000)
         userDictionary.readLock { root ->
-            searchPrefixInUserTrie(root, "", prefixLower, targetNorm, userTypedAccents, userCollector)
+            searchPrefixInUserTrie(root, "", prefixLower, targetNorm, userTypedAccents, isEmailField, userCollector)
         }
         result.addAll(userCollector.toList())
 
@@ -972,6 +997,7 @@ class PredictionEngine(private val context: Context) {
         targetLower: String,
         targetNorm: String,
         userTypedAccents: Boolean,
+        isEmailField: Boolean,
         collector: TopKCollector
     ) {
         if (!collector.canVisitMore()) return
@@ -983,11 +1009,11 @@ class PredictionEngine(private val context: Context) {
                 val charNorm = normalizeCharFast(char)
                 val matches = if (userTypedAccents) char == expectedChar else charNorm == expectedNorm
                 if (matches) {
-                    searchPrefixInUserTrie(child, currentWord + char, targetLower, targetNorm, userTypedAccents, collector)
+                    searchPrefixInUserTrie(child, currentWord + char, targetLower, targetNorm, userTypedAccents, isEmailField, collector)
                 }
             }
         } else {
-            collectAllFromNodeBfs(node, currentWord, targetLower, collector)
+            collectAllFromNodeBfs(node, currentWord, targetLower, isEmailField, collector)
         }
     }
 
@@ -995,9 +1021,11 @@ class PredictionEngine(private val context: Context) {
         startNode: UserDictionary.TrieNode,
         startWord: String,
         target: String,
+        isEmailField: Boolean,
         collector: TopKCollector
     ) {
         val targetLower = target.lowercase(Locale.ROOT)
+        val targetHasAt = targetLower.contains('@')
         val queue = ArrayDeque<Pair<UserDictionary.TrieNode, String>>()
         queue.addLast(startNode to startWord)
 
@@ -1007,27 +1035,37 @@ class PredictionEngine(private val context: Context) {
 
             if (node.isWord) {
                 val wordLower = word.lowercase(Locale.ROOT)
-                val isExact = wordLower == targetLower
-                val isAccentMatch = !isExact && stripAccents(wordLower) == stripAccents(targetLower)
-                val learnCount = userDictionary.getWordCount(wordLower)
+                val isEmailEntry = wordLower.contains('@')
+                if (isEmailEntry && !shouldSuggestEmail(wordLower, targetLower, isEmailField)) {
+                    // Correo demasiado prematuro para el prefijo actual: omitir sin cortar el subárbol
+                } else {
+                    val isExact = wordLower == targetLower
+                    val isAccentMatch = !isExact && stripAccents(wordLower) == stripAccents(targetLower)
+                    val learnCount = userDictionary.getWordCount(wordLower)
 
-                val userBoost = if (node.isUserWord) USER_WORD_BOOST else 1.0
-                val exactBoost = when {
-                    isExact -> EXACT_MATCH_BOOST
-                    isAccentMatch -> ACCENT_MATCH_BOOST
-                    else -> EXACT_PREFIX_BOOST
+                    val userBoost = if (node.isUserWord) USER_WORD_BOOST else 1.0
+                    val exactBoost = when {
+                        isExact -> EXACT_MATCH_BOOST
+                        isAccentMatch -> ACCENT_MATCH_BOOST
+                        else -> EXACT_PREFIX_BOOST
+                    }
+                    val learnedBoost = 1.0 + min(learnCount * LEARNED_WORD_BOOST_STEP, LEARNED_WORD_BOOST_CAP.toDouble())
+                    val emailFactor = if (isEmailEntry && !isEmailField && !targetHasAt && !isExact) {
+                        NON_EMAIL_FIELD_EMAIL_SCORE_FACTOR
+                    } else {
+                        1.0
+                    }
+
+                    val score = node.frequency * userBoost * exactBoost * learnedBoost * emailFactor
+                    val displayWord = node.originalWord ?: word
+
+                    collector.add(Suggestion(
+                        text = displayWord,
+                        score = score,
+                        isCorrection = isAccentMatch,
+                        confidence = if (isExact || isAccentMatch) 0.95f else 0.85f
+                    ))
                 }
-                val learnedBoost = 1.0 + min(learnCount * LEARNED_WORD_BOOST_STEP, LEARNED_WORD_BOOST_CAP.toDouble())
-
-                val score = node.frequency * userBoost * exactBoost * learnedBoost
-                val displayWord = node.originalWord ?: word
-
-                collector.add(Suggestion(
-                    text = displayWord,
-                    score = score,
-                    isCorrection = isAccentMatch,
-                    confidence = if (isExact || isAccentMatch) 0.95f else 0.85f
-                ))
             }
 
             node.children.forEach { (char, child) ->
@@ -1212,18 +1250,21 @@ class PredictionEngine(private val context: Context) {
         val m = target.length
 
         if (node.isWord && currentWord.length >= 2) {
-            val totalDist = prevRow[m]
-            if (totalDist > 0.01 && totalDist <= maxDist) {
-                val proximityBonus = 1.0 / (1.0 + totalDist)
-                val userBoost = if (node.isUserWord) USER_WORD_BOOST else 1.0
-                val score = node.frequency * proximityBonus * proximityBonus * userBoost
+            val isEmailEntry = currentWord.contains('@')
+            if (!isEmailEntry || target.contains('@')) {
+                val totalDist = prevRow[m]
+                if (totalDist > 0.01 && totalDist <= maxDist) {
+                    val proximityBonus = 1.0 / (1.0 + totalDist)
+                    val userBoost = if (node.isUserWord) USER_WORD_BOOST else 1.0
+                    val score = node.frequency * proximityBonus * proximityBonus * userBoost
 
-                collector.add(Suggestion(
-                    text = node.originalWord ?: currentWord,
-                    score = score,
-                    isCorrection = true,
-                    confidence = proximityBonus.toFloat()
-                ))
+                    collector.add(Suggestion(
+                        text = node.originalWord ?: currentWord,
+                        score = score,
+                        isCorrection = true,
+                        confidence = proximityBonus.toFloat()
+                    ))
+                }
             }
         }
 
@@ -1802,6 +1843,7 @@ class PredictionEngine(private val context: Context) {
 
     private fun matchCase(input: String, suggestion: String): String {
         if (input.isEmpty() || suggestion.isEmpty()) return suggestion
+        if (suggestion.contains('@')) return suggestion
         val isAllUpper = input.length > 1 && input.all { it.isUpperCase() }
         val isFirstUpper = input[0].isUpperCase()
         return when {
@@ -1871,7 +1913,7 @@ class PredictionEngine(private val context: Context) {
         val sanitized = WordSanitizer.sanitizeToken(word)
         val trimmed = sanitized.cleanWord.trim()
         val w = trimmed.lowercase(Locale.ROOT)
-        if (w.length < 2) return
+        if (!WordSanitizer.isAutoLearnableWord(trimmed)) return
 
         // Solo sustituir por la versión con tilde cuando la forma escrita NO existe como palabra válida sin tilde
         // y NO es un par diacrítico (así "cancion" -> "canción", pero "esta", "paso", "el", "que" se aprenden tal cual fueron usados).

@@ -39,6 +39,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.example.mantiskeyboard.R
+import com.example.mantiskeyboard.data.model.TextShortcut
 import com.example.mantiskeyboard.data.repository.ThemeUtils.enableMaxRefreshRate
 import com.example.mantiskeyboard.di.KeyboardModule
 import com.example.mantiskeyboard.logic.engine.PredictionEngine
@@ -47,6 +48,7 @@ import com.example.mantiskeyboard.ui.component.LiquidGlassIconButton
 import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.example.mantiskeyboard.ui.theme.MantisKeyboardTheme
+import com.example.mantiskeyboard.viewmodel.UserDictionaryTab
 import com.example.mantiskeyboard.viewmodel.UserDictionaryViewModel
 import dagger.hilt.android.EntryPointAccessors
 
@@ -71,7 +73,7 @@ class UserDictionaryActivity : ComponentActivity() {
                     factory = object : ViewModelProvider.Factory {
                         @Suppress("UNCHECKED_CAST")
                         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                            return UserDictionaryViewModel(engine) as T
+                            return UserDictionaryViewModel(engine, applicationContext) as T
                         }
                     }
                 )
@@ -169,68 +171,72 @@ fun UserDictionaryScreen(
                             }
                         },
                         actions = {
-                            if (uiState.words.isNotEmpty()) {
-                                var showSortMenu by remember { mutableStateOf(false) }
-                                Box {
-                                    LiquidGlassIconButton(
-                                        onClick = { showSortMenu = true },
-                                        interactionSource = sortInteraction,
-                                        shape = sortShape,
-                                        modifier = Modifier.size(48.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.AutoMirrored.Filled.Sort,
-                                            contentDescription = stringResource(R.string.sort_words_desc)
-                                        )
+                            val isWordsTab = uiState.selectedTab == UserDictionaryTab.WORDS
+                            val hasCurrentItems = if (isWordsTab) uiState.words.isNotEmpty() else uiState.shortcuts.isNotEmpty()
+                            if (hasCurrentItems) {
+                                if (isWordsTab) {
+                                    var showSortMenu by remember { mutableStateOf(false) }
+                                    Box {
+                                        LiquidGlassIconButton(
+                                            onClick = { showSortMenu = true },
+                                            interactionSource = sortInteraction,
+                                            shape = sortShape,
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.AutoMirrored.Filled.Sort,
+                                                contentDescription = stringResource(R.string.sort_words_desc)
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = showSortMenu,
+                                            onDismissRequest = { showSortMenu = false },
+                                            shape = RoundedCornerShape(20.dp),
+                                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text(stringResource(R.string.sort_alphabetical)) },
+                                                leadingIcon = {
+                                                    RadioButton(
+                                                        selected = uiState.sortType == com.example.mantiskeyboard.viewmodel.UserDictionarySortType.ALPHABETICAL,
+                                                        onClick = null
+                                                    )
+                                                },
+                                                onClick = {
+                                                    viewModel.setSortType(com.example.mantiskeyboard.viewmodel.UserDictionarySortType.ALPHABETICAL)
+                                                    showSortMenu = false
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text(stringResource(R.string.sort_date_desc)) },
+                                                leadingIcon = {
+                                                    RadioButton(
+                                                        selected = uiState.sortType == com.example.mantiskeyboard.viewmodel.UserDictionarySortType.DATE_ADDED_DESC,
+                                                        onClick = null
+                                                    )
+                                                },
+                                                onClick = {
+                                                    viewModel.setSortType(com.example.mantiskeyboard.viewmodel.UserDictionarySortType.DATE_ADDED_DESC)
+                                                    showSortMenu = false
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text(stringResource(R.string.sort_date_asc)) },
+                                                leadingIcon = {
+                                                    RadioButton(
+                                                        selected = uiState.sortType == com.example.mantiskeyboard.viewmodel.UserDictionarySortType.DATE_ADDED_ASC,
+                                                        onClick = null
+                                                    )
+                                                },
+                                                onClick = {
+                                                    viewModel.setSortType(com.example.mantiskeyboard.viewmodel.UserDictionarySortType.DATE_ADDED_ASC)
+                                                    showSortMenu = false
+                                                }
+                                            )
+                                        }
                                     }
-                                    DropdownMenu(
-                                        expanded = showSortMenu,
-                                        onDismissRequest = { showSortMenu = false },
-                                        shape = RoundedCornerShape(20.dp),
-                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                                    ) {
-                                        DropdownMenuItem(
-                                            text = { Text(stringResource(R.string.sort_alphabetical)) },
-                                            leadingIcon = {
-                                                RadioButton(
-                                                    selected = uiState.sortType == com.example.mantiskeyboard.viewmodel.UserDictionarySortType.ALPHABETICAL,
-                                                    onClick = null
-                                                )
-                                            },
-                                            onClick = {
-                                                viewModel.setSortType(com.example.mantiskeyboard.viewmodel.UserDictionarySortType.ALPHABETICAL)
-                                                showSortMenu = false
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text(stringResource(R.string.sort_date_desc)) },
-                                            leadingIcon = {
-                                                RadioButton(
-                                                    selected = uiState.sortType == com.example.mantiskeyboard.viewmodel.UserDictionarySortType.DATE_ADDED_DESC,
-                                                    onClick = null
-                                                )
-                                            },
-                                            onClick = {
-                                                viewModel.setSortType(com.example.mantiskeyboard.viewmodel.UserDictionarySortType.DATE_ADDED_DESC)
-                                                showSortMenu = false
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text(stringResource(R.string.sort_date_asc)) },
-                                            leadingIcon = {
-                                                RadioButton(
-                                                    selected = uiState.sortType == com.example.mantiskeyboard.viewmodel.UserDictionarySortType.DATE_ADDED_ASC,
-                                                    onClick = null
-                                                )
-                                            },
-                                            onClick = {
-                                                viewModel.setSortType(com.example.mantiskeyboard.viewmodel.UserDictionarySortType.DATE_ADDED_ASC)
-                                                showSortMenu = false
-                                            }
-                                        )
-                                    }
+                                    Spacer(Modifier.width(8.dp))
                                 }
-                                Spacer(Modifier.width(8.dp))
                                 LiquidGlassIconButton(
                                     onClick = { showDeleteAllConfirm = true },
                                     interactionSource = deleteInteraction,
@@ -268,6 +274,81 @@ fun UserDictionaryScreen(
                         scrollBehavior = scrollBehavior
                     )
 
+                    // Selector de pestañas: Palabras | Atajos
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            val wordsSelected = uiState.selectedTab == UserDictionaryTab.WORDS
+                            val shortcutsSelected = uiState.selectedTab == UserDictionaryTab.SHORTCUTS
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { viewModel.selectTab(UserDictionaryTab.WORDS) },
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (wordsSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Default.Book,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = if (wordsSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.dict_tab_words),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (wordsSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (wordsSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { viewModel.selectTab(UserDictionaryTab.SHORTCUTS) },
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (shortcutsSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Default.Bolt,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = if (shortcutsSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.dict_tab_shortcuts),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (shortcutsSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (shortcutsSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     AnimatedVisibility(
                         visible = isSearchActive,
                         enter = expandVertically() + fadeIn(),
@@ -303,11 +384,24 @@ fun UserDictionaryScreen(
         },
         floatingActionButton = {
             LiquidGlassFloatingActionButton(
-                onClick = { viewModel.toggleAddDialog(true) },
+                onClick = {
+                    if (uiState.selectedTab == UserDictionaryTab.WORDS) {
+                        viewModel.toggleAddDialog(true)
+                    } else {
+                        viewModel.openShortcutDialog(null)
+                    }
+                },
                 shape = fabShape,
                 interactionSource = fabInteraction
             ) {
-                Icon(Icons.Default.Add, contentDescription = stringResource(R.string.add_word_desc))
+                Icon(
+                    Icons.Default.Add,
+                    contentDescription = if (uiState.selectedTab == UserDictionaryTab.WORDS) {
+                        stringResource(R.string.add_word_desc)
+                    } else {
+                        stringResource(R.string.add_shortcut_desc)
+                    }
+                )
             }
         }
     ) { padding ->
@@ -317,20 +411,22 @@ fun UserDictionaryScreen(
                 .layerBackdrop(backdrop)
                 .background(MaterialTheme.colorScheme.background)
         ) {
+            val isWordsTab = uiState.selectedTab == UserDictionaryTab.WORDS
             val contentState = when {
-                uiState.isLoading -> UserDictionaryContentState.LOADING
-                uiState.filteredWords.isEmpty() -> UserDictionaryContentState.EMPTY
+                isWordsTab && uiState.isLoading -> UserDictionaryContentState.LOADING
+                isWordsTab && uiState.filteredWords.isEmpty() -> UserDictionaryContentState.EMPTY
+                !isWordsTab && uiState.filteredShortcuts.isEmpty() -> UserDictionaryContentState.EMPTY
                 else -> UserDictionaryContentState.CONTENT
             }
 
             AnimatedContent(
-                targetState = contentState,
+                targetState = contentState to uiState.selectedTab,
                 transitionSpec = {
                     (fadeIn(tween(200)) + scaleIn(initialScale = 0.98f, animationSpec = tween(200)))
                         .togetherWith(fadeOut(tween(140)))
                 },
                 label = "user_dict_content_state"
-            ) { state ->
+            ) { (state, activeTab) ->
                 when (state) {
                     UserDictionaryContentState.LOADING -> {
                         Box(modifier = Modifier.fillMaxSize()) {
@@ -345,6 +441,7 @@ fun UserDictionaryScreen(
                         Box(modifier = Modifier.fillMaxSize()) {
                             EmptyState(
                                 isSearching = uiState.searchQuery.isNotEmpty(),
+                                isShortcutsTab = activeTab == UserDictionaryTab.SHORTCUTS,
                                 modifier = Modifier
                                     .align(Alignment.Center)
                                     .padding(bottom = padding.calculateBottomPadding())
@@ -352,6 +449,156 @@ fun UserDictionaryScreen(
                         }
                     }
                     UserDictionaryContentState.CONTENT -> {
+                        if (activeTab == UserDictionaryTab.SHORTCUTS) {
+                            val shortcutsList = uiState.filteredShortcuts
+                            val lastIndex = shortcutsList.lastIndex
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(
+                                    start = 16.dp,
+                                    end = 16.dp,
+                                    top = padding.calculateTopPadding() + 8.dp,
+                                    bottom = padding.calculateBottomPadding() + 8.dp
+                                )
+                            ) {
+                                item(key = "shortcuts_header_stats_card") {
+                                    Surface(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(bottom = 16.dp),
+                                        shape = RoundedCornerShape(20.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                        tonalElevation = 1.dp
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(16.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.primaryContainer,
+                                                modifier = Modifier.size(44.dp)
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        Icons.Default.Bolt,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                        modifier = Modifier.size(22.dp)
+                                                    )
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.width(16.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = stringResource(R.string.shortcuts_card_title),
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    text = stringResource(R.string.shortcuts_card_summary),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.secondaryContainer
+                                            ) {
+                                                Text(
+                                                    text = "${uiState.shortcuts.size}",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                itemsIndexed(
+                                    items = shortcutsList,
+                                    key = { _, item -> item.id }
+                                ) { index, shortcut ->
+                                    val itemShape = when {
+                                        lastIndex == 0 -> RoundedCornerShape(20.dp)
+                                        index == 0 -> RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+                                        index == lastIndex -> RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp)
+                                        else -> RoundedCornerShape(0.dp)
+                                    }
+
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .animateItem(
+                                                placementSpec = spring(dampingRatio = 0.80f, stiffness = 500f)
+                                            )
+                                            .clip(itemShape)
+                                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                            .clickable { viewModel.openShortcutDialog(shortcut) }
+                                    ) {
+                                        ListItem(
+                                            headlineContent = {
+                                                Text(
+                                                    text = shortcut.trigger,
+                                                    style = MaterialTheme.typography.bodyLarge,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            },
+                                            supportingContent = {
+                                                Text(
+                                                    text = shortcut.expansion,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 2
+                                                )
+                                            },
+                                            leadingContent = {
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                                                    modifier = Modifier.size(36.dp)
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Icon(
+                                                            Icons.Default.Bolt,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(18.dp),
+                                                            tint = MaterialTheme.colorScheme.onSecondaryContainer
+                                                        )
+                                                    }
+                                                }
+                                            },
+                                            trailingContent = {
+                                                IconButton(onClick = { viewModel.removeShortcut(shortcut.id) }) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Delete,
+                                                        contentDescription = stringResource(R.string.delete),
+                                                        tint = MaterialTheme.colorScheme.error
+                                                    )
+                                                }
+                                            },
+                                            colors = ListItemDefaults.colors(
+                                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                                            )
+                                        )
+                                        if (index < lastIndex) {
+                                            HorizontalDivider(
+                                                modifier = Modifier.padding(horizontal = 16.dp),
+                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                item(key = "shortcuts_bottom_spacer") {
+                                    Spacer(modifier = Modifier.height(80.dp))
+                                }
+                            }
+                            return@AnimatedContent
+                        }
                         val wordsList = uiState.filteredWords
                         val lastIndex = wordsList.lastIndex
 
@@ -473,15 +720,37 @@ fun UserDictionaryScreen(
         )
     }
 
+    if (uiState.isShortcutDialogOpen) {
+        AddEditShortcutDialog(
+            initial = uiState.editingShortcut,
+            errorResId = uiState.shortcutErrorResId,
+            onDismiss = { viewModel.closeShortcutDialog() },
+            onConfirm = viewModel::saveShortcut
+        )
+    }
+
     if (showDeleteAllConfirm) {
+        val isWordsTab = uiState.selectedTab == UserDictionaryTab.WORDS
         AlertDialog(
             onDismissRequest = { showDeleteAllConfirm = false },
-            title = { Text(stringResource(R.string.delete_all_dict_title)) },
-            text = { Text(stringResource(R.string.delete_all_dict_message)) },
+            title = {
+                Text(
+                    stringResource(
+                        if (isWordsTab) R.string.delete_all_dict_title else R.string.delete_all_shortcuts_title
+                    )
+                )
+            },
+            text = {
+                Text(
+                    stringResource(
+                        if (isWordsTab) R.string.delete_all_dict_message else R.string.delete_all_shortcuts_message
+                    )
+                )
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        viewModel.clearAllWords()
+                        if (isWordsTab) viewModel.clearAllWords() else viewModel.clearAllShortcuts()
                         showDeleteAllConfirm = false
                     },
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
@@ -583,7 +852,7 @@ fun SwipeableWordItem(
 }
 
 @Composable
-fun EmptyState(isSearching: Boolean, modifier: Modifier = Modifier) {
+fun EmptyState(isSearching: Boolean, isShortcutsTab: Boolean = false, modifier: Modifier = Modifier) {
     Surface(
         modifier = modifier
             .padding(24.dp)
@@ -604,7 +873,11 @@ fun EmptyState(isSearching: Boolean, modifier: Modifier = Modifier) {
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        if (isSearching) Icons.Default.Search else Icons.Default.Book,
+                        when {
+                            isSearching -> Icons.Default.Search
+                            isShortcutsTab -> Icons.Default.Bolt
+                            else -> Icons.Default.Book
+                        },
                         contentDescription = null,
                         modifier = Modifier.size(36.dp),
                         tint = MaterialTheme.colorScheme.primary
@@ -613,19 +886,92 @@ fun EmptyState(isSearching: Boolean, modifier: Modifier = Modifier) {
             }
             Spacer(Modifier.height(16.dp))
             Text(
-                if (isSearching) stringResource(R.string.search_no_results) else stringResource(R.string.dict_empty_title),
+                when {
+                    isSearching -> stringResource(R.string.search_no_results)
+                    isShortcutsTab -> stringResource(R.string.shortcuts_empty_title)
+                    else -> stringResource(R.string.dict_empty_title)
+                },
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                if (isSearching) stringResource(R.string.search_try_another) else stringResource(R.string.dict_empty_summary),
+                when {
+                    isSearching -> stringResource(R.string.search_try_another)
+                    isShortcutsTab -> stringResource(R.string.shortcuts_empty_summary)
+                    else -> stringResource(R.string.dict_empty_summary)
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }
+}
+
+@Composable
+fun AddEditShortcutDialog(
+    initial: TextShortcut?,
+    errorResId: Int?,
+    onDismiss: () -> Unit,
+    onConfirm: (trigger: String, expansion: String) -> Unit
+) {
+    var trigger by remember(initial) { mutableStateOf(initial?.trigger ?: "") }
+    var expansion by remember(initial) { mutableStateOf(initial?.expansion ?: "") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                stringResource(
+                    if (initial == null) R.string.add_shortcut_dialog_title else R.string.edit_shortcut_dialog_title
+                ),
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = trigger,
+                    onValueChange = { trigger = it },
+                    label = { Text(stringResource(R.string.shortcut_trigger_label)) },
+                    placeholder = { Text(stringResource(R.string.shortcut_trigger_placeholder)) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = expansion,
+                    onValueChange = { expansion = it },
+                    label = { Text(stringResource(R.string.shortcut_expansion_label)) },
+                    placeholder = { Text(stringResource(R.string.shortcut_expansion_placeholder)) },
+                    maxLines = 4,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (errorResId != null) {
+                    Text(
+                        text = stringResource(errorResId),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(trigger, expansion) },
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text(stringResource(R.string.btn_save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.btn_cancel))
+            }
+        }
+    )
 }
 
 @Composable

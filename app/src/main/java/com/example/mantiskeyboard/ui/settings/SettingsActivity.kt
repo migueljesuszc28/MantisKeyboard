@@ -68,12 +68,17 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
 import com.example.mantiskeyboard.data.repository.BackupManager
+import com.example.mantiskeyboard.data.repository.BackupPasswordRequiredException
+import com.example.mantiskeyboard.data.repository.BackupWrongPasswordException
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.data.repository.ThemeUtils.enableMaxRefreshRate
 import com.example.mantiskeyboard.logic.managers.FeedbackManager
 import com.example.mantiskeyboard.service.KeyboardService
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.example.mantiskeyboard.ui.component.LiquidGlassButton
 import com.example.mantiskeyboard.ui.component.LiquidGlassIconButton
 import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
@@ -189,6 +194,10 @@ fun SettingsScreen(onBack: () -> Unit) {
     var isBackupExporting by remember { mutableStateOf(false) }
     var isBackupImporting by remember { mutableStateOf(false) }
     var backupResultDialogMessage by remember { mutableStateOf<String?>(null) }
+    var showExportPasswordDialog by remember { mutableStateOf(false) }
+    var pendingExportPassword by remember { mutableStateOf<String?>(null) }
+    var pendingEncryptedImportUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var importPasswordError by remember { mutableStateOf<Int?>(null) }
 
     val isPreview = LocalInspectionMode.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -214,13 +223,55 @@ fun SettingsScreen(onBack: () -> Unit) {
         }
     }
 
+    val runImportWithPassword: (android.net.Uri, String?) -> Unit = { sourceUri, password ->
+        isBackupImporting = true
+        scope.launch {
+            val result = BackupManager.importBackup(context, sourceUri, password)
+            isBackupImporting = false
+            if (result.isSuccess) {
+                pendingEncryptedImportUri = null
+                importPasswordError = null
+                val summary = result.getOrNull()
+                val appContext = context.applicationContext
+                val msg = appContext.getString(
+                    R.string.backup_import_success_details,
+                    summary?.credentialsCount ?: 0,
+                    summary?.fontsCount ?: 0,
+                    summary?.themesCount ?: 0,
+                    if (summary?.preferencesRestored == true) appContext.getString(R.string.label_yes) else appContext.getString(R.string.label_no),
+                    if (summary?.userDictRestored == true) appContext.getString(R.string.label_yes) else appContext.getString(R.string.label_no)
+                )
+                backupResultDialogMessage = msg
+            } else {
+                val err = result.exceptionOrNull()
+                when (err) {
+                    is BackupPasswordRequiredException -> {
+                        pendingEncryptedImportUri = sourceUri
+                        importPasswordError = null
+                    }
+                    is BackupWrongPasswordException -> {
+                        pendingEncryptedImportUri = sourceUri
+                        importPasswordError = R.string.backup_wrong_password
+                    }
+                    else -> {
+                        pendingEncryptedImportUri = null
+                        importPasswordError = null
+                        Toast.makeText(context, R.string.backup_import_failed, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
+
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
+        val passwordToUse = pendingExportPassword
+        pendingExportPassword = null
         uri?.let { destinationUri ->
             isBackupExporting = true
             scope.launch {
-                val result = BackupManager.exportBackup(context, destinationUri)
+                val result = BackupManager.exportBackup(context, destinationUri, passwordToUse)
                 isBackupExporting = false
                 if (result.isSuccess) {
                     val summary = result.getOrNull()
@@ -249,24 +300,15 @@ fun SettingsScreen(onBack: () -> Unit) {
                 Toast.makeText(context, R.string.backup_invalid_file, Toast.LENGTH_LONG).show()
                 return@rememberLauncherForActivityResult
             }
-            isBackupImporting = true
             scope.launch {
-                val result = BackupManager.importBackup(context, sourceUri)
-                isBackupImporting = false
-                if (result.isSuccess) {
-                    val summary = result.getOrNull()
-                    val appContext = context.applicationContext
-                    val msg = appContext.getString(
-                        R.string.backup_import_success_details,
-                        summary?.credentialsCount ?: 0,
-                        summary?.fontsCount ?: 0,
-                        summary?.themesCount ?: 0,
-                        if (summary?.preferencesRestored == true) appContext.getString(R.string.label_yes) else appContext.getString(R.string.label_no),
-                        if (summary?.userDictRestored == true) appContext.getString(R.string.label_yes) else appContext.getString(R.string.label_no)
-                    )
-                    backupResultDialogMessage = msg
+                val encrypted = withContext(Dispatchers.IO) {
+                    BackupManager.isEncryptedBackup(context, sourceUri)
+                }
+                if (encrypted) {
+                    pendingEncryptedImportUri = sourceUri
+                    importPasswordError = null
                 } else {
-                    Toast.makeText(context, R.string.backup_import_failed, Toast.LENGTH_LONG).show()
+                    runImportWithPassword(sourceUri, null)
                 }
             }
         }
@@ -1125,8 +1167,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                         },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         modifier = Modifier.clickable(enabled = backupIdle) {
-                            val defaultFilename = "Mantis_Backup_${System.currentTimeMillis() / 1000}.mantisdata"
-                            exportLauncher.launch(defaultFilename)
+                            showExportPasswordDialog = true
                         }
                     )
 
@@ -1181,6 +1222,131 @@ fun SettingsScreen(onBack: () -> Unit) {
                 },
                 onOpenAppDetails = {
                     BatteryOptimizationHelper.openAppDetailsSettings(context)
+                }
+            )
+        }
+
+        if (showExportPasswordDialog) {
+            var password by remember { mutableStateOf("") }
+            var confirmPassword by remember { mutableStateOf("") }
+            var mismatchError by remember { mutableStateOf(false) }
+
+            AlertDialog(
+                onDismissRequest = { showExportPasswordDialog = false },
+                icon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                title = { Text(stringResource(R.string.backup_encrypt_dialog_title), fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = stringResource(R.string.backup_encrypt_dialog_desc),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = {
+                                password = it
+                                mismatchError = false
+                            },
+                            label = { Text(stringResource(R.string.backup_password_label)) },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (password.isNotEmpty()) {
+                            OutlinedTextField(
+                                value = confirmPassword,
+                                onValueChange = {
+                                    confirmPassword = it
+                                    mismatchError = false
+                                },
+                                label = { Text(stringResource(R.string.backup_password_confirm_label)) },
+                                visualTransformation = PasswordVisualTransformation(),
+                                isError = mismatchError,
+                                supportingText = if (mismatchError) {
+                                    { Text(stringResource(R.string.backup_password_mismatch)) }
+                                } else null,
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            if (password.isNotEmpty() && password != confirmPassword) {
+                                mismatchError = true
+                                return@TextButton
+                            }
+                            pendingExportPassword = password.ifEmpty { null }
+                            showExportPasswordDialog = false
+                            val defaultFilename = "Mantis_Backup_${System.currentTimeMillis() / 1000}.mantisdata"
+                            exportLauncher.launch(defaultFilename)
+                        }
+                    ) {
+                        Text(stringResource(R.string.backup_btn_continue), fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showExportPasswordDialog = false }) {
+                        Text(stringResource(R.string.btn_cancel))
+                    }
+                }
+            )
+        }
+
+        pendingEncryptedImportUri?.let { encryptedUri ->
+            var password by remember(encryptedUri) { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = {
+                    pendingEncryptedImportUri = null
+                    importPasswordError = null
+                },
+                icon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                title = { Text(stringResource(R.string.backup_decrypt_dialog_title), fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = stringResource(R.string.backup_decrypt_dialog_desc),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = {
+                                password = it
+                                importPasswordError = null
+                            },
+                            label = { Text(stringResource(R.string.backup_decrypt_password_label)) },
+                            visualTransformation = PasswordVisualTransformation(),
+                            isError = importPasswordError != null,
+                            supportingText = importPasswordError?.let { errId ->
+                                { Text(stringResource(errId)) }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = password.isNotEmpty() && !isBackupImporting,
+                        onClick = { runImportWithPassword(encryptedUri, password) }
+                    ) {
+                        Text(stringResource(R.string.backup_btn_restore), fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            pendingEncryptedImportUri = null
+                            importPasswordError = null
+                        }
+                    ) {
+                        Text(stringResource(R.string.btn_cancel))
+                    }
                 }
             )
         }

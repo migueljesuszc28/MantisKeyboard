@@ -10,10 +10,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.database.ContentObserver
 import android.graphics.Color
 import android.graphics.PointF
+import android.graphics.drawable.Icon
 import android.inputmethodservice.InputMethodService
 import android.net.Uri
 import android.os.Build
@@ -25,13 +27,23 @@ import android.provider.MediaStore
 import android.text.InputType
 import android.text.TextUtils
 import android.util.Log
+import android.util.Size
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InlineSuggestionsRequest
+import android.view.inputmethod.InlineSuggestionsResponse
 import android.view.inputmethod.InputMethodManager
 import android.view.inputmethod.InputMethodSubtype
 import android.widget.Toast
+import android.widget.inline.InlinePresentationSpec
+import androidx.annotation.RequiresApi
+import androidx.autofill.inline.UiVersions
+import androidx.autofill.inline.common.ImageViewStyle
+import androidx.autofill.inline.common.TextViewStyle
+import androidx.autofill.inline.common.ViewStyle
+import androidx.autofill.inline.v1.InlineSuggestionUi
 import com.example.mantiskeyboard.R
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
@@ -65,9 +77,11 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.example.mantiskeyboard.data.repository.CredentialsManager
 import com.example.mantiskeyboard.data.repository.EmojiProvider
+import com.example.mantiskeyboard.data.repository.TextShortcutsManager
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.data.repository.ThemeUtils.getKeyboardString
 import com.example.mantiskeyboard.logic.engine.PredictionEngine
+import com.example.mantiskeyboard.logic.engine.QuickMathEvaluator
 import com.example.mantiskeyboard.logic.engine.TouchPoint
 import com.example.mantiskeyboard.logic.engine.WordSanitizer
 import com.example.mantiskeyboard.logic.managers.ClipboardHistoryManager
@@ -244,6 +258,7 @@ class KeyboardService : InputMethodService(),
     }
 
     private fun syncSystemClipboard(fromListener: Boolean = false) {
+        if (::viewModel.isInitialized && viewModel.isIncognitoMode.value) return
         serviceScope.launch(Dispatchers.IO) {
             clipboardSyncLock.withLock {
                 val clip = try {
@@ -427,6 +442,7 @@ class KeyboardService : InputMethodService(),
     }
 
     private suspend fun checkLatestScreenshot(retryCount: Int = 0) {
+        if (::viewModel.isInitialized && viewModel.isIncognitoMode.value) return
         if (!hasMediaPermission(this@KeyboardService)) return
 
         screenshotLock.withLock {
@@ -641,10 +657,18 @@ class KeyboardService : InputMethodService(),
     private var commitGestureJob: Job? = null
     private var autoCorrectForField = true
     private var allowPersonalizedLearning = true
+    private var allowEmailLearning = true
+    private var isEmailField = false
     private var isAutoLandscapeFloating = false
 
+    private fun isEffectivePersonalizedLearningAllowed(): Boolean =
+        allowPersonalizedLearning && !(::viewModel.isInitialized && viewModel.isIncognitoMode.value)
+
+    private fun isEffectiveEmailLearningAllowed(): Boolean =
+        allowEmailLearning && !(::viewModel.isInitialized && viewModel.isIncognitoMode.value)
+
     private fun learnFromInputSafely(word: String, prev1: String? = null, prev2: String? = null, boostImmediate: Boolean = false) {
-        if (allowPersonalizedLearning) {
+        if (isEffectivePersonalizedLearningAllowed()) {
             serviceScope.launch(Dispatchers.IO) {
                 predictionEngine.learnFromInput(word, prev1, prev2, boostImmediate = boostImmediate)
             }
@@ -729,6 +753,42 @@ class KeyboardService : InputMethodService(),
         ThemeUtils.clearLocalizedResourcesCache()
         ThemeUtils.notifyDynamicColorsChanged()
         handleOrientationFloatingMode(newConfig)
+    }
+
+    override fun onEvaluateInputViewShown(): Boolean {
+        val baseShown = super.onEvaluateInputViewShown()
+        val config = resources.configuration
+        val hasActiveHardwareKeyboard =
+            config.keyboard != Configuration.KEYBOARD_NOKEYS &&
+                config.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
+        if (!hasActiveHardwareKeyboard) return baseShown
+        val showWithHardware = runCatching {
+            android.provider.Settings.Secure.getInt(contentResolver, "show_ime_with_hard_keyboard", 0) == 1
+        }.getOrDefault(false)
+        return baseShown && showWithHardware
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (event != null && event.deviceId > 0 && (event.flags and KeyEvent.FLAG_SOFT_KEYBOARD) == 0) {
+            // Al escribir con teclado físico, limpiar estado transitorio de gestos/sugerencias táctiles
+            currentWordTouchPoints.clear()
+            pendingGestureState = null
+            cachedLiveGestureContext = null
+            if (::viewModel.isInitialized) {
+                viewModel.clearUndoDeletedText()
+            }
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+        if (event != null && event.deviceId > 0 && (event.flags and KeyEvent.FLAG_SOFT_KEYBOARD) == 0) {
+            if (isInputViewShown) {
+                updateShiftState()
+                updateSuggestions()
+            }
+        }
+        return super.onKeyUp(keyCode, event)
     }
 
     private fun handleOrientationFloatingMode(config: Configuration) {
@@ -833,6 +893,7 @@ class KeyboardService : InputMethodService(),
 
         serviceScope.launch(Dispatchers.IO) {
             EmojiProvider.initialize(this@KeyboardService)
+            TextShortcutsManager.ensureLoaded(this@KeyboardService)
             try {
                 val prefs = getSharedPreferences("mantis_keyboard_prefs", MODE_PRIVATE)
                 if (!hasLoadedLastUsedClipboardText) {
@@ -965,6 +1026,11 @@ class KeyboardService : InputMethodService(),
                 is KeyboardViewModel.Action.UpdateClipboardItem -> updateClipboardItem(action.oldItem, action.newText)
                 is KeyboardViewModel.Action.DeleteBackward -> handleDelete()
                 is KeyboardViewModel.Action.DeleteWordBackward -> handleDeleteWord()
+                KeyboardViewModel.Action.DeleteSwipeStart -> handleDeleteSwipeStart()
+                KeyboardViewModel.Action.DeleteSwipeUndoStep -> handleDeleteSwipeUndoStep()
+                KeyboardViewModel.Action.DeleteSwipeEnd -> handleDeleteSwipeEnd()
+                is KeyboardViewModel.Action.RestoreDeletedText -> handleRestoreDeletedText(action.text)
+                is KeyboardViewModel.Action.PerformTextEdit -> handleTextEditCommand(action.command)
                 is KeyboardViewModel.Action.InsertNewLine -> handleEnter()
                 is KeyboardViewModel.Action.ReplaceLastWord -> replaceLastWord(action.newWord, action.isLiteralFallback)
                 is KeyboardViewModel.Action.DeleteLearnedWord -> {
@@ -1199,6 +1265,8 @@ class KeyboardService : InputMethodService(),
             predictionEngine.flushPendingWrites(blocking = false)
         }
         if (::viewModel.isInitialized) {
+            viewModel.clearInlineSuggestionViews()
+            viewModel.clearUndoDeletedText()
             viewModel.onActionRequested = null
         }
         serviceScope.cancel()
@@ -1341,6 +1409,11 @@ class KeyboardService : InputMethodService(),
         }
         viewModel.cancelResizeMode()
         viewModel.setClipboardItemWithOptions(null)
+        viewModel.clearInlineSuggestionViews()
+        viewModel.clearUndoDeletedText()
+        inlineSuggestionRequestId++
+        deleteSwipeDeletedChunks.clear()
+        isDeleteSwipeSessionActive = false
         mKeyboardView?.resetState()
         val preserveCredsSearch = viewModel.currentView.value == "credentials" && viewModel.isCredentialsSearchActive.value
         if (resetOnCloseEnabled && finishingInput && !preserveCredsSearch) {
@@ -1413,6 +1486,11 @@ class KeyboardService : InputMethodService(),
         val effectiveAction = getEffectiveImeAction(attribute)
         mKeyboardView?.setImeAction(effectiveAction)
         if (switchedField) {
+            inlineSuggestionRequestId++
+            viewModel.clearInlineSuggestionViews()
+            viewModel.clearUndoDeletedText()
+            deleteSwipeDeletedChunks.clear()
+            isDeleteSwipeSessionActive = false
             pendingGestureState = null
             cachedLiveGestureContext = null
             cancelLiveGestureJob()
@@ -1475,13 +1553,15 @@ class KeyboardService : InputMethodService(),
                 classMask == InputType.TYPE_CLASS_PHONE ||
                 classMask == InputType.TYPE_CLASS_DATETIME
 
-        val isUrlOrEmail = variation == InputType.TYPE_TEXT_VARIATION_URI ||
-                variation == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
+        isEmailField = variation == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
                 variation == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS
+
+        val isUrlOrEmail = variation == InputType.TYPE_TEXT_VARIATION_URI || isEmailField
 
         val noPersonalizedLearning = (info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
         autoCorrectForField = !isPassword && !isUrlOrEmail
         allowPersonalizedLearning = !isPassword && !isUrlOrEmail && !noPersonalizedLearning
+        allowEmailLearning = !isPassword && !noPersonalizedLearning
         pendingGestureState = null
         cachedLiveGestureContext = null
         currentWordTouchPoints.clear()
@@ -1608,20 +1688,46 @@ class KeyboardService : InputMethodService(),
 
             val localSuggestions = mutableListOf<String>()
 
-            if (cleanLastWord.isNotEmpty()) {
+            // 1. Atajos de texto (snippets) y calculadora rápida sobre el token activo
+            val shortcutExpansion = if (rawLastToken.isNotEmpty()) {
+                TextShortcutsManager.findExpansion(rawLastToken)
+                    ?: cleanLastWord.takeIf { it.isNotEmpty() }?.let { TextShortcutsManager.findExpansion(it) }
+            } else null
+
+            val mathEval = if (rawLastToken.isNotEmpty()) {
+                QuickMathEvaluator.evaluate(rawLastToken)
+            } else null
+
+            if (shortcutExpansion != null) {
+                localSuggestions.add(shortcutExpansion)
+                if (rawLastToken.isNotEmpty() && rawLastToken != shortcutExpansion) {
+                    localSuggestions.add(rawLastToken)
+                }
+            } else if (mathEval != null) {
+                val mathChip = if (mathEval.endsWithEquals) mathEval.formattedResult else "= ${mathEval.formattedResult}"
+                localSuggestions.add(mathChip)
+                if (rawLastToken.isNotEmpty() && rawLastToken != mathChip) {
+                    localSuggestions.add(rawLastToken)
+                }
+            } else if (cleanLastWord.isNotEmpty()) {
                 val isImmune = WordSanitizer.isAutocorrectImmune(rawLastToken, cleanLastWord)
                 val rawPredictions = predictionEngine.getSuggestions(
                     cleanLastWord,
                     previousWord = prev1,
                     prev2 = prev2,
                     touchPoints = ArrayList(currentWordTouchPoints),
-                    limit = 10
+                    limit = 10,
+                    isEmailField = isEmailField
                 )
                 var rawCandidates = rawPredictions.map { it.text }.distinct()
 
                 if (shouldCapitalize) {
                     rawCandidates = rawCandidates.map { word ->
-                        word.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }
+                        if (word.contains('@')) {
+                            word
+                        } else {
+                            word.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }
+                        }
                     }.distinct()
                 }
 
@@ -1793,7 +1899,8 @@ class KeyboardService : InputMethodService(),
             autoCorrect = autoCorrect,
             autoCorrectForField = autoCorrectForField,
             doubleSpacePeriod = doubleSpacePeriod,
-            allowPersonalizedLearning = allowPersonalizedLearning,
+            allowPersonalizedLearning = isEffectivePersonalizedLearningAllowed(),
+            allowEmailLearning = isEffectiveEmailLearningAllowed(),
             currentWordTouchPoints = currentWordTouchPoints,
             symbolsTypedCount = symbolsTypedCount,
             onSymbolsTypedCountChanged = { symbolsTypedCount = it },
@@ -1824,7 +1931,7 @@ class KeyboardService : InputMethodService(),
             undoCorrectionOnBackspace = undoCorrectionOnBackspace,
             currentWordTouchPoints = currentWordTouchPoints,
             symbolsTypedCount = symbolsTypedCount,
-            allowPersonalizedLearning = allowPersonalizedLearning,
+            allowPersonalizedLearning = isEffectivePersonalizedLearningAllowed(),
             onDeleteFeedbackFallback = {
                 FeedbackManager.triggerFeedback(this@KeyboardService, FeedbackManager.HapticType.DELETE)
             },
@@ -1838,6 +1945,248 @@ class KeyboardService : InputMethodService(),
         handleInputConnectionResult("handleDelete", icPresent = true, succeeded = succeeded)
     }
 
+    private val deleteSwipeDeletedChunks = ArrayDeque<String>()
+    private var isDeleteSwipeSessionActive: Boolean = false
+    private var inlineSuggestionRequestId: Long = 0L
+
+    @android.annotation.SuppressLint("RestrictedApi")
+    @RequiresApi(Build.VERSION_CODES.R)
+    override fun onCreateInlineSuggestionsRequest(uiExtras: Bundle): InlineSuggestionsRequest? {
+        return try {
+            val density = resources.displayMetrics.density
+            val minWidthPx = (64 * density).toInt().coerceAtLeast(1)
+            val minHeightPx = (30 * density).toInt().coerceAtLeast(1)
+            val maxWidthPx = (resources.displayMetrics.widthPixels * 0.72f).toInt().coerceAtLeast(minWidthPx)
+            val maxHeightPx = (40 * density).toInt().coerceAtLeast(minHeightPx)
+            val hPad = (12 * density).toInt()
+            val hMargin = (4 * density).toInt()
+            val iconSize = (18 * density).toInt()
+
+            val theme = viewModel.keyboardTheme.value
+            val textColor = theme?.keyTextColor ?: Color.WHITE
+            val subtitleColor = ColorUtils.setAlphaComponent(textColor, 185)
+            val chipBgColor = theme?.keyBackgroundColor?.let { bg ->
+                if (Color.alpha(bg) < 40) Color.argb(180, 48, 48, 52) else bg
+            } ?: Color.argb(210, 48, 48, 52)
+            val iconTint = ColorStateList.valueOf(theme?.keyboardIconTint ?: textColor)
+
+            val chipIcon = Icon.createWithResource(this, R.drawable.bg_autofill_chip).apply {
+                setTint(chipBgColor)
+            }
+
+            val style = InlineSuggestionUi.newStyleBuilder()
+                .setSingleIconChipStyle(
+                    ViewStyle.Builder()
+                        .setBackground(chipIcon)
+                        .setPadding(hPad / 2, 0, hPad / 2, 0)
+                        .setLayoutMargin(hMargin, 0, hMargin, 0)
+                        .build()
+                )
+                .setSingleIconChipIconStyle(
+                    ImageViewStyle.Builder()
+                        .setMaxWidth(iconSize)
+                        .setMaxHeight(iconSize)
+                        .setTintList(iconTint)
+                        .build()
+                )
+                .setChipStyle(
+                    ViewStyle.Builder()
+                        .setBackground(chipIcon)
+                        .setPadding(hPad, 0, hPad, 0)
+                        .setLayoutMargin(hMargin, 0, hMargin, 0)
+                        .build()
+                )
+                .setStartIconStyle(
+                    ImageViewStyle.Builder()
+                        .setMaxWidth(iconSize)
+                        .setMaxHeight(iconSize)
+                        .setLayoutMargin(0, 0, hMargin, 0)
+                        .build()
+                )
+                .setTitleStyle(
+                    TextViewStyle.Builder()
+                        .setTextColor(textColor)
+                        .setTextSize(13f)
+                        .setLayoutMargin(hMargin / 2, 0, hMargin / 2, 0)
+                        .build()
+                )
+                .setSubtitleStyle(
+                    TextViewStyle.Builder()
+                        .setTextColor(subtitleColor)
+                        .setTextSize(11f)
+                        .setLayoutMargin(hMargin / 2, 0, hMargin / 2, 0)
+                        .build()
+                )
+                .setEndIconStyle(
+                    ImageViewStyle.Builder()
+                        .setMaxWidth(iconSize)
+                        .setMaxHeight(iconSize)
+                        .setLayoutMargin(hMargin, 0, 0, 0)
+                        .build()
+                )
+                .build()
+
+            val stylesBundle = UiVersions.newStylesBuilder()
+                .addStyle(style)
+                .build()
+
+            val spec = InlinePresentationSpec.Builder(
+                Size(minWidthPx, minHeightPx),
+                Size(maxWidthPx, maxHeightPx)
+            )
+                .setStyle(stylesBundle)
+                .build()
+
+            InlineSuggestionsRequest.Builder(listOf(spec))
+                .setMaxSuggestionCount(6)
+                .build()
+        } catch (t: Throwable) {
+            Log.w("KeyboardService", "onCreateInlineSuggestionsRequest failed: ${t.message}")
+            null
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    override fun onInlineSuggestionsResponse(response: InlineSuggestionsResponse): Boolean {
+        val reqId = ++inlineSuggestionRequestId
+        val suggestions = response.inlineSuggestions
+        if (suggestions.isEmpty()) {
+            viewModel.clearInlineSuggestionViews()
+            return true
+        }
+
+        val density = resources.displayMetrics.density
+        val chipHeight = (36 * density).toInt().coerceAtLeast(1)
+        val size = Size(android.view.ViewGroup.LayoutParams.WRAP_CONTENT, chipHeight)
+        val maxItems = suggestions.take(6)
+        val inflated = arrayOfNulls<View>(maxItems.size)
+        var remaining = maxItems.size
+
+        maxItems.forEachIndexed { index, inlineSuggestion ->
+            try {
+                inlineSuggestion.inflate(this, size, mainExecutor) { contentView ->
+                    if (reqId != inlineSuggestionRequestId) return@inflate
+                    inflated[index] = contentView
+                    remaining--
+                    if (remaining <= 0) {
+                        val validViews = inflated.filterNotNull()
+                        viewModel.updateInlineSuggestionViews(validViews)
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.w("KeyboardService", "InlineSuggestion.inflate failed: ${t.message}")
+                remaining--
+                if (remaining <= 0 && reqId == inlineSuggestionRequestId) {
+                    viewModel.updateInlineSuggestionViews(inflated.filterNotNull())
+                }
+            }
+        }
+        return true
+    }
+
+    private fun handleDeleteSwipeStart() {
+        deleteSwipeDeletedChunks.clear()
+        isDeleteSwipeSessionActive = true
+        viewModel.clearUndoDeletedText()
+    }
+
+    private fun handleDeleteSwipeUndoStep() {
+        val ic = currentInputConnection ?: return
+        if (deleteSwipeDeletedChunks.isEmpty()) return
+        val lastDeleted = deleteSwipeDeletedChunks.removeLast()
+        if (lastDeleted.isEmpty()) return
+        val committed = try {
+            ic.commitText(lastDeleted, 1)
+        } catch (_: Throwable) {
+            false
+        }
+        if (committed) {
+            mKeyboardView?.triggerVibration(FeedbackManager.HapticType.TICK)
+            lastInternalTextMutationUptimeMs = android.os.SystemClock.uptimeMillis()
+            updateShiftState()
+            updateSuggestions(force = true)
+        } else {
+            deleteSwipeDeletedChunks.addLast(lastDeleted)
+        }
+    }
+
+    private fun handleDeleteSwipeEnd() {
+        isDeleteSwipeSessionActive = false
+        if (deleteSwipeDeletedChunks.isNotEmpty()) {
+            val restored = buildString {
+                for (i in deleteSwipeDeletedChunks.lastIndex downTo 0) {
+                    append(deleteSwipeDeletedChunks[i])
+                }
+            }
+            deleteSwipeDeletedChunks.clear()
+            if (restored.isNotEmpty()) {
+                viewModel.setUndoDeletedText(restored)
+            }
+        }
+    }
+
+    private fun handleRestoreDeletedText(text: String) {
+        val ic = currentInputConnection ?: return
+        if (text.isEmpty()) return
+        val committed = try {
+            ic.commitText(text, 1)
+        } catch (_: Throwable) {
+            false
+        }
+        if (committed) {
+            lastInternalTextMutationUptimeMs = android.os.SystemClock.uptimeMillis()
+            updateShiftState()
+            updateSuggestions(force = true)
+        }
+    }
+
+    private fun handleTextEditCommand(command: com.example.mantiskeyboard.viewmodel.TextEditCommand) {
+        val ic = currentInputConnection ?: return
+        pendingGestureState = null
+        cachedLiveGestureContext = null
+        when (command) {
+            is com.example.mantiskeyboard.viewmodel.TextEditCommand.MoveCursor -> {
+                textEditingEngine.moveCursorDirection(ic, command.dx, command.dy, command.extendSelection)
+                updateShiftState()
+                updateSuggestions()
+            }
+            is com.example.mantiskeyboard.viewmodel.TextEditCommand.MoveLineEdge -> {
+                textEditingEngine.moveCursorLineEdge(ic, command.toEnd, command.extendSelection)
+                updateShiftState()
+                updateSuggestions()
+            }
+            com.example.mantiskeyboard.viewmodel.TextEditCommand.SelectAll -> {
+                textEditingEngine.performContextAction(ic, android.R.id.selectAll)
+            }
+            com.example.mantiskeyboard.viewmodel.TextEditCommand.Copy -> {
+                textEditingEngine.performContextAction(ic, android.R.id.copy)
+            }
+            com.example.mantiskeyboard.viewmodel.TextEditCommand.Cut -> {
+                textEditingEngine.performContextAction(ic, android.R.id.cut)
+                updateShiftState()
+                updateSuggestions(force = true)
+            }
+            com.example.mantiskeyboard.viewmodel.TextEditCommand.Paste -> {
+                textEditingEngine.performContextAction(ic, android.R.id.paste)
+                updateShiftState()
+                updateSuggestions(force = true)
+            }
+            com.example.mantiskeyboard.viewmodel.TextEditCommand.Undo -> {
+                textEditingEngine.performContextAction(ic, android.R.id.undo)
+                updateShiftState()
+                updateSuggestions(force = true)
+            }
+            com.example.mantiskeyboard.viewmodel.TextEditCommand.Redo -> {
+                textEditingEngine.performContextAction(ic, android.R.id.redo)
+                updateShiftState()
+                updateSuggestions(force = true)
+            }
+            com.example.mantiskeyboard.viewmodel.TextEditCommand.DeleteBackward -> {
+                handleDelete()
+            }
+        }
+    }
+
     fun handleDeleteWord() {
         val ic = currentInputConnection
         if (ic == null) {
@@ -1846,7 +2195,7 @@ class KeyboardService : InputMethodService(),
         }
         pendingGestureState = null
         cachedLiveGestureContext = null
-        val succeeded = textEditingEngine.handleDeleteWord(
+        val (succeeded, deletedText) = textEditingEngine.handleDeleteWordReturningDeleted(
             ic = ic,
             keyboardView = mKeyboardView,
             currentWordTouchPoints = currentWordTouchPoints,
@@ -1859,6 +2208,9 @@ class KeyboardService : InputMethodService(),
                 updateSuggestions()
             }
         )
+        if (succeeded && isDeleteSwipeSessionActive && !deletedText.isNullOrEmpty()) {
+            deleteSwipeDeletedChunks.addLast(deletedText)
+        }
         handleInputConnectionResult("handleDeleteWord", icPresent = true, succeeded = succeeded)
     }
 
@@ -1882,19 +2234,46 @@ class KeyboardService : InputMethodService(),
                 predictionEngine.registerConfirmedWordTouch(touchSnapshot, newWord.trim())
             }
         }
-        val succeeded = textEditingEngine.replaceLastWord(newWord, ic)
+        val trimmedInput = newWord.trim()
+        val isMathChip = trimmedInput.startsWith("= ") &&
+            trimmedInput.removePrefix("= ").trim().let { candidate ->
+                candidate.isNotEmpty() && candidate.all { it.isDigit() || it == '.' || it == '-' }
+            }
+        val effectiveNewWord = if (isMathChip) {
+            val numeric = trimmedInput.removePrefix("= ").trim()
+            if (newWord.endsWith(" ")) "$numeric " else numeric
+        } else {
+            newWord
+        }
+        val isMultiWordSnippet = trimmedInput.contains(' ') && !isMathChip
+
+        val preBefore = ic.getTextBeforeCursor(80, 0)?.toString() ?: ""
+        val rawBeforeToken = if (preBefore.isNotEmpty() && !preBefore.last().isWhitespace()) {
+            preBefore.split(" ", "\n", "\t").lastOrNull() ?: ""
+        } else ""
+        val isReplacingShortcutOrMath = isMathChip ||
+            (rawBeforeToken.isNotEmpty() && (
+                TextShortcutsManager.hasTrigger(rawBeforeToken) ||
+                    QuickMathEvaluator.evaluate(rawBeforeToken) != null
+                ))
+
+        val succeeded = textEditingEngine.replaceLastWord(
+            newWord = effectiveNewWord,
+            ic = ic,
+            preserveEdgePunctuation = !isReplacingShortcutOrMath
+        )
         if (!handleInputConnectionResult("replaceLastWord", icPresent = true, succeeded = succeeded)) {
             return
         }
-        val cleanWord = WordSanitizer.sanitizeToken(newWord.trim()).cleanWord
+        val cleanWord = WordSanitizer.sanitizeToken(effectiveNewWord.trim()).cleanWord
         val textBefore = ic.getTextBeforeCursor(80, 0)?.toString() ?: ""
         val (prev1, prev2) = WordSanitizer.extractPreviousContext(textBefore, hasActiveCurrentToken = true)
-        if (previousSwiped != null && cleanWord.isNotEmpty() && previousSwiped.lowercase() != cleanWord.lowercase() && allowPersonalizedLearning) {
+        if (previousSwiped != null && cleanWord.isNotEmpty() && previousSwiped.lowercase() != cleanWord.lowercase() && isEffectivePersonalizedLearningAllowed()) {
             serviceScope.launch(Dispatchers.IO) {
                 predictionEngine.unlearnCorrection(previousSwiped, prev1, prev2)
             }
         }
-        if (cleanWord.isNotEmpty()) {
+        if (cleanWord.isNotEmpty() && !isMathChip && !isMultiWordSnippet) {
             learnFromInputSafely(cleanWord, prev1, prev2, boostImmediate = isLiteralFallback)
         }
         updateShiftState()
@@ -1920,7 +2299,8 @@ class KeyboardService : InputMethodService(),
         val succeeded = textEditingEngine.handleEnter(
             ic = ic,
             editorInfo = ei,
-            allowPersonalizedLearning = allowPersonalizedLearning,
+            allowPersonalizedLearning = isEffectivePersonalizedLearningAllowed(),
+            allowEmailLearning = isEffectiveEmailLearningAllowed(),
             autoCorrect = autoCorrect,
             autoCorrectForField = autoCorrectForField,
             currentWordTouchPoints = currentWordTouchPoints,
