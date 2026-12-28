@@ -741,6 +741,8 @@ class LongPressPopupManager(private val context: Context) {
         }
     }
 
+    private val stickyExpandedRect = RectF()
+
     private fun handleStickyPopupTouch(event: MotionEvent): Boolean {
         val layout = currentLayout ?: return false
         if (!isStickyOpen) return false
@@ -752,8 +754,9 @@ class LongPressPopupManager(private val context: Context) {
                 return true
             }
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
-                val expandedBody = RectF(layout.bodyRect).apply { inset(-dp(12f), -dp(12f)) }
-                if (expandedBody.contains(event.x, event.y)) {
+                stickyExpandedRect.set(layout.bodyRect)
+                stickyExpandedRect.inset(-dp(12f), -dp(12f))
+                if (stickyExpandedRect.contains(event.x, event.y)) {
                     val idx = findProjectedCellIndex(layout, event.x, event.y)
                     updateSelection(idx, triggerHaptic = true)
                 } else {
@@ -762,8 +765,9 @@ class LongPressPopupManager(private val context: Context) {
                 return true
             }
             MotionEvent.ACTION_UP -> {
-                val expandedBody = RectF(layout.bodyRect).apply { inset(-dp(16f), -dp(16f)) }
-                val value = if (expandedBody.contains(event.x, event.y) && selectedIndex in layout.cells.indices) {
+                stickyExpandedRect.set(layout.bodyRect)
+                stickyExpandedRect.inset(-dp(16f), -dp(16f))
+                val value = if (stickyExpandedRect.contains(event.x, event.y) && selectedIndex in layout.cells.indices) {
                     layout.cells[selectedIndex].value
                 } else {
                     null
@@ -793,35 +797,37 @@ class LongPressPopupManager(private val context: Context) {
         return (SystemClock.uptimeMillis() - last) <= windowMs
     }
 
-    private fun closePopupWindowInternal() {
+    private fun closePopupWindowInternal(destroyWindow: Boolean = false) {
         cancelEntryAnimation()
         isStickyOpen = false
         contentView?.clearCache()
-        contentView?.onStickyTouchEvent = null
-        popupWindow?.setTouchInterceptor(null)
         try {
             if (popupWindow?.isShowing == true) {
                 popupWindow?.dismiss()
             }
         } catch (_: Exception) {
         }
-        popupWindow = null
-        contentView = null
         currentLayout = null
+        if (destroyWindow) {
+            contentView?.onStickyTouchEvent = null
+            popupWindow?.setTouchInterceptor(null)
+            popupWindow = null
+            contentView = null
+        }
     }
 
     fun dismissPopup() {
         val dismissCb = onDismissCallback
         onDismissCallback = null
         onTapSelectCallback = null
-        closePopupWindowInternal()
+        closePopupWindowInternal(destroyWindow = false)
         dismissCb?.invoke()
     }
 
     fun release() {
         onDismissCallback = null
         onTapSelectCallback = null
-        closePopupWindowInternal()
+        closePopupWindowInternal(destroyWindow = true)
         keyboardRenderer = null
     }
 
@@ -852,13 +858,7 @@ class LongPressPopupManager(private val context: Context) {
             strokeWidth = 1f * context.resources.displayMetrics.density
         }
         private val pDot = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        private val pShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            maskFilter = android.graphics.BlurMaskFilter(
-                6f * context.resources.displayMetrics.density,
-                android.graphics.BlurMaskFilter.Blur.NORMAL
-            )
-        }
+        private val pShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
         private var bgColor: Int = Color.WHITE
         private var textColor: Int = Color.BLACK
@@ -900,6 +900,7 @@ class LongPressPopupManager(private val context: Context) {
             layoutInfo = info
             selectedIndex = initialIndex
             emojiLayoutCache.clear()
+            buildContainerPath(info)
             invalidate()
         }
 
@@ -1034,14 +1035,20 @@ class LongPressPopupManager(private val context: Context) {
             val baseBgAlpha = Color.alpha(bgColor)
             val baseShadowAlpha = Color.alpha(shadowColor)
 
-            buildContainerPath(layout)
-
-            // Sombra, fondo y borde sutil (restaurando alfa original al salir de estado cancelado)
+            // Sombra hardware de 2 capas (sin BlurMaskFilter software)
+            val shadowScale = if (isCancelled) 0.45f else 1f
             pShadow.color = ColorUtils.setAlphaComponent(
                 shadowColor,
-                if (isCancelled) (baseShadowAlpha * 0.45f).roundToInt() else baseShadowAlpha
+                (baseShadowAlpha * 0.40f * shadowScale).roundToInt().coerceIn(0, 255)
             )
-            canvas.withTranslation(0f, dp(3f)) {
+            canvas.withTranslation(0f, dp(4f)) {
+                drawPath(containerPath, pShadow)
+            }
+            pShadow.color = ColorUtils.setAlphaComponent(
+                shadowColor,
+                (baseShadowAlpha * 0.65f * shadowScale).roundToInt().coerceIn(0, 255)
+            )
+            canvas.withTranslation(0f, dp(2f)) {
                 drawPath(containerPath, pShadow)
             }
             pBg.color = ColorUtils.setAlphaComponent(

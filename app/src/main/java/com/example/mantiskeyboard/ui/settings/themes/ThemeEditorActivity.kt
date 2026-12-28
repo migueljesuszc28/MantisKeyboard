@@ -1270,7 +1270,11 @@ fun ColorPickerDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        items(presetColors) { color ->
+                        items(
+                            items = presetColors,
+                            key = { it.value.toLong() },
+                            contentType = { "preset_color" }
+                        ) { color ->
                             Box(
                                 modifier = Modifier
                                     .size(36.dp)

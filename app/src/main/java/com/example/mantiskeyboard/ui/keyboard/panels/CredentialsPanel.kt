@@ -140,7 +140,8 @@ fun CredentialsPanel(
         )
     }
 
-    val requireBiometricKeyboard by CredentialsManager.getRequireBiometricKeyboardFlow(context).collectAsState(initial = false)
+    val requireBiometricFlow = remember(context) { CredentialsManager.getRequireBiometricKeyboardFlow(context) }
+    val requireBiometricKeyboard by requireBiometricFlow.collectAsState(initial = false)
     val isKeyboardUnlocked by CredentialsManager.isKeyboardUnlocked.collectAsState()
     val isLocked = requireBiometricKeyboard && !isKeyboardUnlocked
 

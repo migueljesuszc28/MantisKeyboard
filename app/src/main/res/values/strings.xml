@@ -384,11 +384,14 @@
     <string name="search_try_another">Prueba con otra palabra</string>
     <string name="dict_empty_summary">Las palabras que escribas o añadas se guardarán aquí para sugerírtelas de inmediato.</string>
     <string name="add_word_dialog_title">Añadir palabra al diccionario</string>
+    <string name="edit_word_dialog_title">Editar palabra</string>
     <string name="word_label">Palabra</string>
     <string name="word_placeholder">Ej: Hexagonal</string>
     <string name="error_word_empty">La palabra no puede estar vacía</string>
     <string name="error_word_exists">Esta palabra ya existe</string>
     <string name="error_word_invalid">La palabra debe contener al menos una letra</string>
+    <string name="delete_word_confirm_title">¿Eliminar palabra?</string>
+    <string name="delete_word_confirm_message">¿Seguro que deseas eliminar \"%1$s\" de tu diccionario?</string>
     <string name="dict_tab_words">Palabras</string>
     <string name="dict_tab_shortcuts">Atajos</string>
     <string name="shortcuts_card_title">Atajos de texto</string>
@@ -404,7 +407,10 @@
     <string name="shortcut_expansion_placeholder">Ej: usuario@correo.com</string>
     <string name="error_shortcut_trigger_empty">La abreviatura no puede estar vacía</string>
     <string name="error_shortcut_trigger_spaces">La abreviatura no puede contener espacios</string>
+    <string name="error_shortcut_trigger_exists">Ya existe un atajo con esta abreviatura</string>
     <string name="error_shortcut_expansion_empty">El texto expandido no puede estar vacío</string>
+    <string name="delete_shortcut_confirm_title">¿Eliminar atajo?</string>
+    <string name="delete_shortcut_confirm_message">¿Seguro que deseas eliminar el atajo \"%1$s\"?</string>
     <string name="delete_all_shortcuts_title">¿Borrar todos los atajos?</string>
     <string name="delete_all_shortcuts_message">Esta acción eliminará todos tus atajos de texto. No se puede deshacer.</string>
 
@@ -414,9 +420,11 @@
     <string name="glass_enabled_summary">Activar efecto de cristal en la interfaz del teclado</string>
     <string name="glass_style_title">Estilo del Cristal</string>
     <string name="glass_style_liquid_summary">Cristal Líquido Real (Lente, Brillo y Refracción)</string>
+    <string name="glass_style_frosted_summary">Cristal Esmerilado 3D (Bisel, Relieve y Blur)</string>
     <string name="glass_style_transparent_summary">Translúcido Tintado Simple</string>
     <string name="select_glass_style_dialog">Seleccionar estilo de cristal</string>
     <string name="glass_style_liquid_option">Cristal Líquido Real (Refracción M3)</string>
+    <string name="glass_style_frosted_option">Cristal Esmerilado 3D (Bisel y Relieve)</string>
     <string name="section_blur_refraction">Desenfoque y Refracción</string>
     <string name="glass_blur_radius">Radio de desenfoque (Blur)</string>
     <string name="glass_blur_radius_summary">Intensidad del difuminado de fondo</string>
@@ -433,6 +441,10 @@
     <string name="glass_depth_effect_summary">Relieve tridimensional avanzado en bordes</string>
     <string name="glass_chromatic_aberration">Aberración cromática</string>
     <string name="glass_chromatic_aberration_summary">Dispersión prismática de color en los contornos</string>
+    <string name="glass_gyroscope_highlight">Bisel reactivo al giroscopio</string>
+    <string name="glass_gyroscope_highlight_summary">El brillo de los bordes sigue la inclinación del teléfono</string>
+    <string name="glass_gyroscope_surface_sheen">Luz directa sobre el cristal</string>
+    <string name="glass_gyroscope_surface_sheen_summary">Añade un reflejo luminoso sobre la superficie al inclinar el teléfono</string>
     <string name="btn_reset_liquid_glass">Restablecer ajustes de Liquid Glass</string>
 
     <!-- Selector de Fuentes (FontSelectorActivity) -->
@@ -472,6 +484,14 @@
     <!-- Panel de Edición de Texto, Incógnito y Una Mano -->
     <string name="panel_title_text_edit">Edición de texto</string>
     <string name="fn_text_edit">Edición</string>
+    <string name="panel_title_calculator">Calculadora</string>
+    <string name="fn_calculator">Calculadora</string>
+    <string name="calc_mode_scientific">Modo científico</string>
+    <string name="calc_mode_basic">Modo básico</string>
+    <string name="calc_insert_result">Insertar resultado</string>
+    <string name="calc_clear">Limpiar</string>
+    <string name="calc_backspace">Borrar</string>
+    <string name="calc_placeholder">0</string>
     <string name="fn_incognito">Incógnito</string>
     <string name="fn_incognito_active">Incógnito activo</string>
     <string name="fn_one_handed">Una mano</string>
@@ -480,7 +500,7 @@
     <string name="one_handed_expand">Expandir teclado</string>
     <string name="incognito_active_desc">Modo incógnito activo (toca para desactivar)</string>
     <string name="text_edit_select">Seleccionar</string>
-    <string name="text_edit_select_all">Todo</string>
+    <string name="text_edit_select_all">Selec. todo</string>
     <string name="text_edit_copy">Copiar</string>
     <string name="text_edit_cut">Cortar</string>
     <string name="text_edit_paste">Pegar</string>

@@ -1,13 +1,21 @@
 package com.example.mantiskeyboard.logic.managers
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.SoundPool
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Message
+import android.os.Process
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import androidx.core.content.ContextCompat
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,6 +52,7 @@ object FeedbackManager {
     @Volatile private var appContextRef: Context? = null
     @Volatile private var vibrator: Vibrator? = null
     @Volatile private var audioManager: AudioManager? = null
+    @Volatile private var cachedRingerMode: Int = AudioManager.RINGER_MODE_NORMAL
 
     @Volatile private var vibrationEnabled: Boolean = true
     @Volatile private var vibrationIntensity: Int = 30
@@ -52,7 +61,31 @@ object FeedbackManager {
     @Volatile private var soundProfile: String = ThemeUtils.DEFAULT_SOUND_PROFILE
     @Volatile private var isInitialized = false
 
+    private const val MSG_VIBRATE = 1
+    private const val MSG_IDLE_RELEASE_SOUND_POOL = 2
+    private const val SOUND_POOL_IDLE_RELEASE_MS = 45_000L
+
     private val managerScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val feedbackThread: HandlerThread by lazy {
+        HandlerThread("MantisFeedback", Process.THREAD_PRIORITY_URGENT_AUDIO).apply { start() }
+    }
+    private val feedbackHandler: Handler by lazy {
+        object : Handler(feedbackThread.looper) {
+            override fun handleMessage(msg: Message) {
+                when (msg.what) {
+                    MSG_VIBRATE -> {
+                        val effect = msg.obj as? VibrationEffect ?: return
+                        try {
+                            vibrator?.vibrate(effect)
+                        } catch (_: Exception) {}
+                    }
+                    MSG_IDLE_RELEASE_SOUND_POOL -> {
+                        releaseSoundPool()
+                    }
+                }
+            }
+        }
+    }
 
     @Volatile private var primitiveClickSupported = false
     @Volatile private var primitiveTickSupported = false
@@ -86,7 +119,26 @@ object FeedbackManager {
                 appContext.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
             }
             vibrator = resolvedVibrator
-            audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            audioManager = am
+            cachedRingerMode = am?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL
+            try {
+                val ringerReceiver = object : BroadcastReceiver() {
+                    override fun onReceive(ctx: Context?, intent: Intent?) {
+                        val mode = intent?.getIntExtra(
+                            AudioManager.EXTRA_RINGER_MODE,
+                            audioManager?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL
+                        ) ?: AudioManager.RINGER_MODE_NORMAL
+                        cachedRingerMode = mode
+                    }
+                }
+                ContextCompat.registerReceiver(
+                    appContext,
+                    ringerReceiver,
+                    IntentFilter(AudioManager.RINGER_MODE_CHANGED_ACTION),
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+            } catch (_: Exception) {}
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 resolvedVibrator?.let { v ->
@@ -194,7 +246,16 @@ object FeedbackManager {
         }
     }
 
-    private fun releaseSoundPool() {
+    fun onKeyboardHidden() {
+        if (!isInitialized) return
+        feedbackHandler.removeMessages(MSG_IDLE_RELEASE_SOUND_POOL)
+        feedbackHandler.sendEmptyMessageDelayed(MSG_IDLE_RELEASE_SOUND_POOL, SOUND_POOL_IDLE_RELEASE_MS)
+    }
+
+    fun releaseSoundPool() {
+        if (isInitialized) {
+            feedbackHandler.removeMessages(MSG_IDLE_RELEASE_SOUND_POOL)
+        }
         synchronized(soundPoolLock) {
             val pool = soundPool
             soundPool = null
@@ -315,10 +376,12 @@ object FeedbackManager {
 
         val intensity = vibrationIntensity
         if ((!vibrationEnabled) || (intensity <= 0)) return
+        if (vibrator == null) return
 
-        val v = vibrator ?: return
         val effect = getOrCreateEffect(type, intensity)
-        v.vibrate(effect)
+        // Coalesce pending clicks on dedicated high-priority audio/haptic thread to keep Main Thread IPC-free
+        feedbackHandler.removeMessages(MSG_VIBRATE)
+        feedbackHandler.sendMessage(feedbackHandler.obtainMessage(MSG_VIBRATE, effect))
     }
 
     private fun getOrCreateEffect(type: HapticType, intensity: Int): VibrationEffect {
@@ -379,13 +442,14 @@ object FeedbackManager {
     }
 
     private fun createFallbackEffect(type: HapticType, intensity: Int): VibrationEffect {
+        val clamped = intensity.coerceIn(1, 100)
         val duration = when (type) {
-            HapticType.KEY_CLICK -> intensity.toLong().coerceAtLeast(1)
-            HapticType.LONG_PRESS -> (intensity * 1.5).toLong().coerceAtLeast(1)
-            HapticType.DELETE -> (intensity * 0.8).toLong().coerceAtLeast(1)
-            HapticType.TICK -> (intensity * 0.5).toLong().coerceAtLeast(1)
+            HapticType.KEY_CLICK -> (6L + (clamped * 9L) / 100L).coerceIn(6L, 15L)
+            HapticType.LONG_PRESS -> (12L + (clamped * 16L) / 100L).coerceIn(12L, 28L)
+            HapticType.DELETE -> (5L + (clamped * 7L) / 100L).coerceIn(5L, 12L)
+            HapticType.TICK -> (4L + (clamped * 5L) / 100L).coerceIn(4L, 9L)
         }
-        val amplitude = (intensity * 2.55).toInt().coerceIn(1, 255)
+        val amplitude = (clamped * 2.55).toInt().coerceIn(1, 255)
         return VibrationEffect.createOneShot(duration, amplitude)
     }
 
@@ -397,14 +461,20 @@ object FeedbackManager {
         val volume = soundVolume
         if (!soundEnabled || volume <= 0f) return
 
-        val am = audioManager
-        if (am != null && am.ringerMode != AudioManager.RINGER_MODE_NORMAL) {
+        if (cachedRingerMode != AudioManager.RINGER_MODE_NORMAL) {
             return
         }
 
+        feedbackHandler.removeMessages(MSG_IDLE_RELEASE_SOUND_POOL)
+
         val profile = soundProfile
         if (!KeyboardSoundSynthesizer.isCustomProfile(profile)) {
-            am?.playSoundEffect(systemSoundEffectFor(soundType), volume)
+            val fx = systemSoundEffectFor(soundType)
+            feedbackHandler.post {
+                try {
+                    audioManager?.playSoundEffect(fx, volume)
+                } catch (_: Exception) {}
+            }
             return
         }
 
@@ -418,10 +488,19 @@ object FeedbackManager {
             } else {
                 1.0f
             }
-            pool.play(sid, gain, gain, 1, 0, rate)
+            feedbackHandler.post {
+                try {
+                    pool.play(sid, gain, gain, 1, 0, rate)
+                } catch (_: Exception) {}
+            }
         } else {
             preloadProfileAsync(appContextRef ?: context, profile)
-            am?.playSoundEffect(systemSoundEffectFor(soundType), volume)
+            val fx = systemSoundEffectFor(soundType)
+            feedbackHandler.post {
+                try {
+                    audioManager?.playSoundEffect(fx, volume)
+                } catch (_: Exception) {}
+            }
         }
     }
 

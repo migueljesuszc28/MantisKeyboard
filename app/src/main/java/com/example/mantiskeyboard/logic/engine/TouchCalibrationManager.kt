@@ -19,7 +19,7 @@ class TouchCalibrationManager(private val context: Context? = null) {
         private const val ALPHA = 0.05f // Factor de suavizado exponencial (EMA)
         private const val DEFAULT_PITCH_PX = 100.0f
         private const val PREFS_NAME = "mantis_touch_calibration"
-        private const val SAVE_INTERVAL_SAMPLES = 5
+        private const val SAVE_INTERVAL_SAMPLES = 25
     }
 
     private data class CalibrationOffset(var x: Float = 0.0f, var y: Float = 0.0f, var samples: Int = 0)
@@ -164,11 +164,28 @@ class TouchCalibrationManager(private val context: Context? = null) {
         val zoneUpdated = if (zKey != null) updateProfileOffset(zKey, dx, dy, maxOffset) else null
 
         if (sampleCounter.incrementAndGet() % SAVE_INTERVAL_SAMPLES == 0) {
-            saveProfileToPrefs(baseKey, updatedX, updatedY)
-            if (zKey != null && zoneUpdated != null) {
-                saveProfileToPrefs(zKey, zoneUpdated.first, zoneUpdated.second)
-            }
+            saveProfilesBatchToPrefs(baseKey, updatedX, updatedY, zKey, zoneUpdated)
         }
+    }
+
+    private fun saveProfilesBatchToPrefs(
+        baseKey: String,
+        baseX: Float,
+        baseY: Float,
+        zoneKey: String?,
+        zoneUpdated: Pair<Float, Float>?
+    ) {
+        val ctx = context ?: return
+        try {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+                putFloat("${baseKey}_x", baseX)
+                putFloat("${baseKey}_y", baseY)
+                if (zoneKey != null && zoneUpdated != null) {
+                    putFloat("${zoneKey}_x", zoneUpdated.first)
+                    putFloat("${zoneKey}_y", zoneUpdated.second)
+                }
+            }
+        } catch (_: Exception) {}
     }
 
     private fun matchesFilter(profileKey: String, layoutType: String?, floating: Boolean?): Boolean {
@@ -237,16 +254,6 @@ class TouchCalibrationManager(private val context: Context? = null) {
                     val loadedSamples = if (profileKey.endsWith("_L") || profileKey.endsWith("_R")) 2 else 0
                     profiles[profileKey] = CalibrationOffset(x, y, samples = loadedSamples)
                 }
-            }
-        } catch (_: Exception) {}
-    }
-
-    private fun saveProfileToPrefs(profileKey: String, x: Float, y: Float) {
-        val ctx = context ?: return
-        try {
-            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
-                putFloat("${profileKey}_x", x)
-                putFloat("${profileKey}_y", y)
             }
         } catch (_: Exception) {}
     }

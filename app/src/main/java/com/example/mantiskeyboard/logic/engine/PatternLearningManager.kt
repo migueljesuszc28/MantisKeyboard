@@ -32,7 +32,10 @@ class PatternLearningManager(private val context: Context) {
     }
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private var saveJob: Job? = null
+    private val saveJobLock = Any()
+    private val fileWriteLock = Any()
+    @Volatile private var saveJob: Job? = null
+    @Volatile private var loadJob: Job? = null
 
     @Volatile
     private var activeLanguages: List<String> = listOf("es")
@@ -69,9 +72,13 @@ class PatternLearningManager(private val context: Context) {
     }
 
     fun reloadFromDisk() {
-        saveJob?.cancel()
-        saveJob = null
+        synchronized(saveJobLock) {
+            saveJob?.cancel()
+            saveJob = null
+        }
         synchronized(initLock) {
+            loadJob?.cancel()
+            loadJob = null
             unigrams.clear()
             bigrams.clear()
             trigrams.clear()
@@ -312,17 +319,22 @@ class PatternLearningManager(private val context: Context) {
     }
 
     private fun scheduleSave() {
-        saveJob?.cancel()
-        saveJob = scope.launch {
-            delay(SAVE_DEBOUNCE_MS)
-            saveToDisk()
+        synchronized(saveJobLock) {
+            saveJob?.cancel()
+            saveJob = scope.launch {
+                delay(SAVE_DEBOUNCE_MS)
+                saveToDisk()
+            }
         }
     }
 
     fun flushPendingSave(blocking: Boolean = false) {
-        val hadPending = saveJob?.isActive == true
-        saveJob?.cancel()
-        saveJob = null
+        val hadPending = synchronized(saveJobLock) {
+            val active = saveJob?.isActive == true
+            saveJob?.cancel()
+            saveJob = null
+            active
+        }
         if (hadPending) {
             if (blocking) {
                 saveToDiskInternal()
@@ -337,6 +349,12 @@ class PatternLearningManager(private val context: Context) {
     }
 
     private fun saveToDiskInternal() {
+        synchronized(fileWriteLock) {
+            saveToDiskLocked()
+        }
+    }
+
+    private fun saveToDiskLocked() {
         try {
             val root = JSONObject()
 

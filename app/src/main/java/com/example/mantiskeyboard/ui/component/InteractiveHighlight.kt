@@ -41,6 +41,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.util.fastFirstOrNull
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -61,6 +63,7 @@ class InteractiveHighlight(
     private val releasePulse: Boolean = false,
     private val stopOnConsumed: Boolean = true,
     private val pressProgressAnimationSpec: AnimationSpec<Float> = spring(0.5f, 300f, 0.001f),
+    private val pressDelayMillis: Long = 0L,
 ) {
     private val pulse = Animatable(1f)
     private var pulseCenter = Offset.Zero
@@ -68,6 +71,9 @@ class InteractiveHighlight(
     private val pressProgressAnimation = Animatable(0f, 0.001f)
     private val positionAnimation = Animatable(Offset.Zero, Offset.VectorConverter, Offset.VisibilityThreshold)
     private var startPosition = Offset.Zero
+    private var useCenterSpot = false
+    private var tapPulseJob: Job? = null
+    private var pressDelayJob: Job? = null
 
     private val shaderMatrix = Matrix()
     private val unitPulseShader = RadialGradient(
@@ -145,7 +151,11 @@ class InteractiveHighlight(
                     sheenPaint.alpha = ((sheenAlpha * progress).coerceIn(0f, 1f) * 255f).toInt()
                     nc.drawRect(0f, 0f, size.width, size.height, sheenPaint)
 
-                    val pos = position(size, positionAnimation.value)
+                    val pos = if (useCenterSpot) {
+                        Offset(size.width * 0.5f, size.height * 0.5f)
+                    } else {
+                        position(size, positionAnimation.value)
+                    }
                     val radius = (size.minDimension * radiusScale).coerceAtLeast(1f)
                     val cx = pos.x.coerceIn(0f, size.width)
                     val cy = pos.y.coerceIn(0f, size.height)
@@ -160,24 +170,64 @@ class InteractiveHighlight(
         drawContent()
     }
 
-    val gestureModifier: Modifier = Modifier.pointerInput(animationScope, stopOnConsumed) {
+    val gestureModifier: Modifier = Modifier.pointerInput(animationScope, stopOnConsumed, pressDelayMillis) {
         inspectDragGestures(
             stopOnConsumed = stopOnConsumed,
             onDragStart = { down ->
+                useCenterSpot = false
+                tapPulseJob?.cancel()
+                pressDelayJob?.cancel()
                 startPosition = down.position
-                animationScope.launch {
-                    launch { pressProgressAnimation.animateTo(1f, pressProgressAnimationSpec) }
-                    launch { positionAnimation.snapTo(startPosition) }
+                animationScope.launch { positionAnimation.snapTo(startPosition) }
+                if (pressDelayMillis > 0L) {
+                    pressDelayJob = animationScope.launch {
+                        delay(pressDelayMillis)
+                        pressProgressAnimation.animateTo(1f, pressProgressAnimationSpec)
+                    }
+                } else {
+                    pressDelayJob = animationScope.launch {
+                        pressProgressAnimation.animateTo(1f, pressProgressAnimationSpec)
+                    }
                 }
             },
-            onDragEnd = { release() },
-            onDragCancel = { release() },
+            onDragEnd = {
+                val quickTapBeforeDelay =
+                    pressDelayMillis > 0L && pressDelayJob?.isActive == true && pressProgressAnimation.value < 0.01f
+                pressDelayJob?.cancel()
+                if (quickTapBeforeDelay) {
+                    triggerTapPulse()
+                } else {
+                    release()
+                }
+            },
+            onDragCancel = {
+                pressDelayJob?.cancel()
+                release()
+            },
         ) { change, _ ->
-            animationScope.launch { positionAnimation.snapTo(change.position) }
+            if (pressDelayMillis <= 0L || pressProgressAnimation.value > 0f) {
+                animationScope.launch { positionAnimation.snapTo(change.position) }
+            }
+        }
+    }
+
+    /**
+     * Dispara el brillo interactivo de forma programática (útil para vistas nativas como
+     * `InlineContentView` cuyo toque llega vía `OnClickListener` y no por `pointerInput`).
+     */
+    fun triggerTapPulse() {
+        useCenterSpot = true
+        tapPulseJob?.cancel()
+        tapPulseJob = animationScope.launch {
+            pressProgressAnimation.animateTo(1f, tween(durationMillis = 75, easing = FastOutSlowInEasing))
+            pressProgressAnimation.animateTo(0f, pressProgressAnimationSpec)
         }
     }
 
     private fun release() {
+        if (!releasePulse && pressProgressAnimation.value == 0f && positionAnimation.value == startPosition) {
+            return
+        }
         if (releasePulse) {
             pulseCenter = positionAnimation.value
             animationScope.launch {

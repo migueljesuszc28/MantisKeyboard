@@ -7,6 +7,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.*
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -27,9 +28,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
@@ -37,15 +41,21 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.model.TextShortcut
 import com.example.mantiskeyboard.data.repository.ThemeUtils.enableMaxRefreshRate
 import com.example.mantiskeyboard.di.KeyboardModule
 import com.example.mantiskeyboard.logic.engine.PredictionEngine
+import com.example.mantiskeyboard.ui.component.InteractiveHighlight
 import com.example.mantiskeyboard.ui.component.LiquidGlassFloatingActionButton
 import com.example.mantiskeyboard.ui.component.LiquidGlassIconButton
 import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
+import com.example.mantiskeyboard.ui.component.liquidGlassSurface
+import com.example.mantiskeyboard.ui.component.rememberAdaptiveGlassContentColor
+import com.example.mantiskeyboard.ui.component.rememberAppButtonGlassConfig
+import com.example.mantiskeyboard.ui.component.rememberInteractiveLayerBlock
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.example.mantiskeyboard.ui.theme.MantisKeyboardTheme
 import com.example.mantiskeyboard.viewmodel.UserDictionaryTab
@@ -142,6 +152,8 @@ fun UserDictionaryScreen(
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     var isSearchActive by remember { mutableStateOf(false) }
     var showDeleteAllConfirm by remember { mutableStateOf(false) }
+    var wordPendingDelete by remember { mutableStateOf<String?>(null) }
+    var shortcutPendingDelete by remember { mutableStateOf<TextShortcut?>(null) }
     val backdrop = rememberLayerBackdrop()
 
     CompositionLocalProvider(LocalAppBackdrop provides backdrop) {
@@ -274,80 +286,15 @@ fun UserDictionaryScreen(
                         scrollBehavior = scrollBehavior
                     )
 
-                    // Selector de pestañas: Palabras | Atajos
-                    Surface(
+                    // Selector de pestañas con efecto Liquid Glass: Palabras | Atajos
+                    LiquidGlassDictionaryTabBar(
+                        selectedTab = uiState.selectedTab,
+                        onSelectTab = viewModel::selectTab,
+                        backdrop = backdrop,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            val wordsSelected = uiState.selectedTab == UserDictionaryTab.WORDS
-                            val shortcutsSelected = uiState.selectedTab == UserDictionaryTab.SHORTCUTS
-                            Surface(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable { viewModel.selectTab(UserDictionaryTab.WORDS) },
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (wordsSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        Icons.Default.Book,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = if (wordsSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = stringResource(R.string.dict_tab_words),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = if (wordsSelected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (wordsSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                            Surface(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable { viewModel.selectTab(UserDictionaryTab.SHORTCUTS) },
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (shortcutsSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        Icons.Default.Bolt,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = if (shortcutsSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = stringResource(R.string.dict_tab_shortcuts),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = if (shortcutsSelected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (shortcutsSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-                    }
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                    )
 
                     AnimatedVisibility(
                         visible = isSearchActive,
@@ -536,53 +483,12 @@ fun UserDictionaryScreen(
                                             )
                                             .clip(itemShape)
                                             .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                            .clickable { viewModel.openShortcutDialog(shortcut) }
                                     ) {
-                                        ListItem(
-                                            headlineContent = {
-                                                Text(
-                                                    text = shortcut.trigger,
-                                                    style = MaterialTheme.typography.bodyLarge,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
-                                            },
-                                            supportingContent = {
-                                                Text(
-                                                    text = shortcut.expansion,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 2
-                                                )
-                                            },
-                                            leadingContent = {
-                                                Surface(
-                                                    shape = CircleShape,
-                                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
-                                                    modifier = Modifier.size(36.dp)
-                                                ) {
-                                                    Box(contentAlignment = Alignment.Center) {
-                                                        Icon(
-                                                            Icons.Default.Bolt,
-                                                            contentDescription = null,
-                                                            modifier = Modifier.size(18.dp),
-                                                            tint = MaterialTheme.colorScheme.onSecondaryContainer
-                                                        )
-                                                    }
-                                                }
-                                            },
-                                            trailingContent = {
-                                                IconButton(onClick = { viewModel.removeShortcut(shortcut.id) }) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Delete,
-                                                        contentDescription = stringResource(R.string.delete),
-                                                        tint = MaterialTheme.colorScheme.error
-                                                    )
-                                                }
-                                            },
-                                            colors = ListItemDefaults.colors(
-                                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                                            )
+                                        SwipeableShortcutItem(
+                                            shortcut = shortcut,
+                                            onEdit = { viewModel.openShortcutDialog(shortcut) },
+                                            onSwipeDelete = { viewModel.removeShortcut(shortcut.id) },
+                                            onDeleteClick = { shortcutPendingDelete = shortcut }
                                         )
                                         if (index < lastIndex) {
                                             HorizontalDivider(
@@ -690,7 +596,9 @@ fun UserDictionaryScreen(
                                 ) {
                                     SwipeableWordItem(
                                         word = word,
-                                        onDelete = { viewModel.removeWord(word) }
+                                        onEdit = { viewModel.openWordDialog(word) },
+                                        onSwipeDelete = { viewModel.removeWord(word) },
+                                        onDeleteClick = { wordPendingDelete = word }
                                     )
                                     if (index < lastIndex) {
                                         HorizontalDivider(
@@ -713,10 +621,11 @@ fun UserDictionaryScreen(
     }
 
     if (uiState.isAddDialogOpen) {
-        AddWordDialog(
+        AddEditWordDialog(
+            initial = uiState.editingWord,
             errorResId = uiState.newWordErrorResId,
-            onDismiss = { viewModel.toggleAddDialog(false) },
-            onConfirm = viewModel::addWord
+            onDismiss = { viewModel.closeWordDialog() },
+            onConfirm = viewModel::saveWord
         )
     }
 
@@ -726,6 +635,54 @@ fun UserDictionaryScreen(
             errorResId = uiState.shortcutErrorResId,
             onDismiss = { viewModel.closeShortcutDialog() },
             onConfirm = viewModel::saveShortcut
+        )
+    }
+
+    wordPendingDelete?.let { wordToDelete ->
+        AlertDialog(
+            onDismissRequest = { wordPendingDelete = null },
+            title = { Text(stringResource(R.string.delete_word_confirm_title), fontWeight = FontWeight.Bold) },
+            text = { Text(stringResource(R.string.delete_word_confirm_message, wordToDelete)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.removeWord(wordToDelete)
+                        wordPendingDelete = null
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text(stringResource(R.string.delete))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { wordPendingDelete = null }) {
+                    Text(stringResource(R.string.btn_cancel))
+                }
+            }
+        )
+    }
+
+    shortcutPendingDelete?.let { shortcutToDelete ->
+        AlertDialog(
+            onDismissRequest = { shortcutPendingDelete = null },
+            title = { Text(stringResource(R.string.delete_shortcut_confirm_title), fontWeight = FontWeight.Bold) },
+            text = { Text(stringResource(R.string.delete_shortcut_confirm_message, shortcutToDelete.trigger)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.removeShortcut(shortcutToDelete.id)
+                        shortcutPendingDelete = null
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text(stringResource(R.string.delete))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { shortcutPendingDelete = null }) {
+                    Text(stringResource(R.string.btn_cancel))
+                }
+            }
         )
     }
 
@@ -767,16 +724,187 @@ fun UserDictionaryScreen(
     }
 }
 
+private const val SwipeDeleteThresholdFraction = 0.45f
+
+@Composable
+private fun LiquidGlassDictionaryTabBar(
+    selectedTab: UserDictionaryTab,
+    onSelectTab: (UserDictionaryTab) -> Unit,
+    backdrop: Backdrop,
+    modifier: Modifier = Modifier,
+) {
+    val barShape = remember { CircleShape }
+    val pillShape = remember { CircleShape }
+    val tintColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    val glassConfig = rememberAppButtonGlassConfig(tintColor = tintColor)
+    val baseContentColor = rememberAdaptiveGlassContentColor(
+        preferredContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        tintColor = tintColor,
+        config = glassConfig,
+        behindColor = MaterialTheme.colorScheme.background,
+    )
+
+    val animationScope = rememberCoroutineScope()
+    val interactiveHighlight = remember(animationScope) {
+        InteractiveHighlight(
+            animationScope = animationScope,
+            sheenAlpha = 0.12f,
+            spotAlpha = 0.24f,
+        )
+    }
+    val barLayerBlock = rememberInteractiveLayerBlock(
+        interactiveHighlight = interactiveHighlight,
+        pressScaleDp = 1.5.dp,
+        applyTranslation = false,
+    )
+
+    val selectedIndex = if (selectedTab == UserDictionaryTab.WORDS) 0f else 1f
+    val animatedIndex by animateFloatAsState(
+        targetValue = selectedIndex,
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 480f),
+        label = "dict_tab_indicator_index"
+    )
+
+    Box(
+        modifier = modifier
+            .height(48.dp)
+            .liquidGlassSurface(
+                config = glassConfig,
+                shape = barShape,
+                highlightAlpha = 0.32f,
+                backdrop = backdrop,
+                layerBlock = barLayerBlock,
+                fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            )
+            .then(interactiveHighlight.gestureModifier)
+    ) {
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .clip(barShape)
+                .then(interactiveHighlight.modifier)
+        )
+
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(4.dp)
+        ) {
+            val halfWidth = maxWidth / 2f
+            Box(
+                modifier = Modifier
+                    .width(halfWidth)
+                    .fillMaxHeight()
+                    .graphicsLayer {
+                        translationX = animatedIndex * halfWidth.toPx()
+                    }
+                    .clip(pillShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.90f))
+            )
+
+            Row(modifier = Modifier.fillMaxSize()) {
+                val wordsSelected = selectedTab == UserDictionaryTab.WORDS
+                val shortcutsSelected = selectedTab == UserDictionaryTab.SHORTCUTS
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(pillShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { onSelectTab(UserDictionaryTab.WORDS) }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val itemColor = if (wordsSelected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            baseContentColor.copy(alpha = 0.78f)
+                        }
+                        Icon(
+                            Icons.Default.Book,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = itemColor
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.dict_tab_words),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (wordsSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = itemColor
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(pillShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { onSelectTab(UserDictionaryTab.SHORTCUTS) }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val itemColor = if (shortcutsSelected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            baseContentColor.copy(alpha = 0.78f)
+                        }
+                        Icon(
+                            Icons.Default.Bolt,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = itemColor
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.dict_tab_shortcuts),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (shortcutsSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = itemColor
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SwipeableWordItem(
-    word: String,
-    onDelete: () -> Unit
+private fun SafeSwipeToDeleteContainer(
+    itemKey: Any,
+    onSwipeDelete: () -> Unit,
+    content: @Composable RowScope.() -> Unit,
 ) {
-    var isDismissed by remember(word) { mutableStateOf(false) }
-    val currentOnDelete by rememberUpdatedState(onDelete)
+    var isDismissed by remember(itemKey) { mutableStateOf(false) }
+    val currentOnDelete by rememberUpdatedState(onSwipeDelete)
+    val haptic = LocalHapticFeedback.current
 
-    val dismissState = rememberSwipeToDismissBoxState()
+    val dismissState = rememberSwipeToDismissBoxState(
+        positionalThreshold = { totalDistance -> totalDistance * SwipeDeleteThresholdFraction }
+    )
+
+    val thresholdReached = dismissState.targetValue == SwipeToDismissBoxValue.EndToStart
+    LaunchedEffect(thresholdReached) {
+        if (thresholdReached && dismissState.currentValue == SwipeToDismissBoxValue.Settled) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
+    }
 
     LaunchedEffect(dismissState.currentValue) {
         if (dismissState.currentValue == SwipeToDismissBoxValue.EndToStart) {
@@ -788,36 +916,67 @@ fun SwipeableWordItem(
 
     if (isDismissed) return
 
+    val bgColor by animateColorAsState(
+        targetValue = when {
+            thresholdReached -> MaterialTheme.colorScheme.error
+            dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart ->
+                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
+            else -> Color.Transparent
+        },
+        animationSpec = tween(durationMillis = 140),
+        label = "swipe_delete_bg"
+    )
+    val iconScale by animateFloatAsState(
+        targetValue = if (thresholdReached) 1.18f else 0.88f,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = 500f),
+        label = "swipe_delete_icon_scale"
+    )
+
     SwipeToDismissBox(
         state = dismissState,
         enableDismissFromStartToEnd = false,
         backgroundContent = {
-            val color = when (dismissState.dismissDirection) {
-                SwipeToDismissBoxValue.EndToStart -> MaterialTheme.colorScheme.errorContainer
-                else -> Color.Transparent
-            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(color)
+                    .background(bgColor)
                     .padding(horizontal = 24.dp),
                 contentAlignment = Alignment.CenterEnd
             ) {
                 Icon(
                     Icons.Default.Delete,
                     contentDescription = stringResource(R.string.delete),
-                    tint = MaterialTheme.colorScheme.error
+                    tint = if (thresholdReached) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.error,
+                    modifier = Modifier.graphicsLayer {
+                        scaleX = iconScale
+                        scaleY = iconScale
+                    }
                 )
             }
-        }
+        },
+        content = content
+    )
+}
+
+@Composable
+fun SwipeableWordItem(
+    word: String,
+    onEdit: () -> Unit,
+    onSwipeDelete: () -> Unit,
+    onDeleteClick: () -> Unit,
+) {
+    SafeSwipeToDeleteContainer(
+        itemKey = word,
+        onSwipeDelete = onSwipeDelete
     ) {
         ListItem(
-            headlineContent = { 
+            modifier = Modifier.clickable(onClick = onEdit),
+            headlineContent = {
                 Text(
-                    word, 
+                    word,
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.SemiBold
-                ) 
+                )
             },
             leadingContent = {
                 Surface(
@@ -836,12 +995,91 @@ fun SwipeableWordItem(
                 }
             },
             trailingContent = {
-                IconButton(onClick = onDelete) {
-                    Icon(
-                        imageVector = Icons.Default.Delete,
-                        contentDescription = stringResource(R.string.delete),
-                        tint = MaterialTheme.colorScheme.error
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onEdit) {
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = stringResource(R.string.edit),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(onClick = onDeleteClick) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = stringResource(R.string.delete),
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            colors = ListItemDefaults.colors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            )
+        )
+    }
+}
+
+@Composable
+fun SwipeableShortcutItem(
+    shortcut: TextShortcut,
+    onEdit: () -> Unit,
+    onSwipeDelete: () -> Unit,
+    onDeleteClick: () -> Unit,
+) {
+    SafeSwipeToDeleteContainer(
+        itemKey = shortcut.id,
+        onSwipeDelete = onSwipeDelete
+    ) {
+        ListItem(
+            modifier = Modifier.clickable(onClick = onEdit),
+            headlineContent = {
+                Text(
+                    text = shortcut.trigger,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            },
+            supportingContent = {
+                Text(
+                    text = shortcut.expansion,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2
+                )
+            },
+            leadingContent = {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Default.Bolt,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+            },
+            trailingContent = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onEdit) {
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = stringResource(R.string.edit),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(onClick = onDeleteClick) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = stringResource(R.string.delete),
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                    }
                 }
             },
             colors = ListItemDefaults.colors(
@@ -975,16 +1213,24 @@ fun AddEditShortcutDialog(
 }
 
 @Composable
-fun AddWordDialog(
+fun AddEditWordDialog(
+    initial: String?,
     errorResId: Int?,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
-    var text by remember { mutableStateOf("") }
+    var text by remember(initial) { mutableStateOf(initial ?: "") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.add_word_dialog_title), fontWeight = FontWeight.Bold) },
+        title = {
+            Text(
+                stringResource(
+                    if (initial == null) R.string.add_word_dialog_title else R.string.edit_word_dialog_title
+                ),
+                fontWeight = FontWeight.Bold
+            )
+        },
         text = {
             Column {
                 OutlinedTextField(

@@ -1,7 +1,20 @@
 package com.example.mantiskeyboard.ui.component
 
 import android.app.ActivityManager
+import android.content.Context
+import android.content.res.Configuration
+import android.graphics.BlurMaskFilter
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.RuntimeShader
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.os.Build
+import android.os.PowerManager
+import android.os.SystemClock
+import androidx.annotation.RequiresApi
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -9,7 +22,10 @@ import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -17,27 +33,43 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.ColorMatrixColorFilter
 import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
+import androidx.core.graphics.withClip
+import androidx.core.graphics.withSave
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.BackdropEffectScope
 import com.kyant.backdrop.backdrops.emptyBackdrop
@@ -45,10 +77,12 @@ import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.colorControls
 import com.kyant.backdrop.effects.lens
-import com.kyant.backdrop.highlight.Highlight
-import com.kyant.backdrop.highlight.HighlightStyle
 import com.kyant.backdrop.isRenderEffectSupported
-import com.kyant.backdrop.shadow.Shadow
+import com.kyant.backdrop.shadow.InnerShadow
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 
 /**
  * User-configurable parameters of the liquid glass effect, sourced from DataStore
@@ -57,15 +91,19 @@ import com.kyant.backdrop.shadow.Shadow
 @Stable
 data class GlassEffectConfig(
     val globalEnabled: Boolean = true,
-    val vibrancy: Float = 1.2f,
+    val vibrancy: Float = 1.4f,
     /** Blur in dp applied to glass pills. */
-    val blurRadius: Float = 2f,
-    /** 0..1, mapped to 0..[LENS_MAX_DP] dp of lens refraction height. 0.4 = 40%. */
-    val lensHeight: Float = 0.4f,
-    /** 0..1, mapped to 0..[LENS_MAX_DP] dp of lens refraction amount. 0.6 = 60%. */
-    val lensAmount: Float = 0.6f,
+    val blurRadius: Float = 3f,
+    /** 0..1, mapped to 0..[LENS_MAX_DP] dp of lens refraction height. 0.38 = 38%. */
+    val lensHeight: Float = 0.38f,
+    /** 0..1, mapped to 0..[LENS_MAX_DP] dp of lens refraction amount. 0.55 = 55%. */
+    val lensAmount: Float = 0.55f,
     val chromaticAberration: Boolean = false,
     val depthEffect: Boolean = false,
+    /** When true, glass bevels & edge highlights react smoothly to device tilt (gyroscope/gravity). */
+    val gyroscopeHighlightEnabled: Boolean = true,
+    /** When true (and [gyroscopeHighlightEnabled] is true), adds a direct gliding light reflection across the glass face. */
+    val gyroscopeSurfaceSheenEnabled: Boolean = false,
     /** [Color.Unspecified] means adaptive: dark grey on dark. */
     val surfaceTintColor: Color = Color.Unspecified,
     /** Specular rim ("pluck") colour. [Color.Unspecified] keeps the default white. */
@@ -74,7 +112,7 @@ data class GlassEffectConfig(
     val highlightOpacity: Float = EdgeHighlightAlpha,
     /** Which rendering style every glass surface uses. */
     val style: GlassStyle = GlassStyle.LIQUID,
-    val surfaceOpacity: Float = 0.5f,
+    val surfaceOpacity: Float = 0.80f,
     val textColor: Color = Color.White,
 )
 
@@ -84,6 +122,9 @@ data class GlassEffectConfig(
 enum class GlassStyle {
     /** Blur + saturation + lens refraction + specular rim. The default. */
     LIQUID,
+
+    /** 3D frosted glass with creamy blur diffusion, pronounced bevel rim, inner depth shadow & elevation. */
+    FROSTED,
 
     /** Translucent tinted fill at the configured opacity. */
     TRANSPARENT,
@@ -179,45 +220,706 @@ fun glassContentColorFor(behind: Color, tint: Color, opacity: Float): Color {
     return if (effective.luminance() > 0.5f) Color(0xFF1A1A1A) else Color.White
 }
 
-private val EdgeHighlightWidth = 0.8f.dp
 private const val EdgeHighlightAlpha = 0.55f
 
-private const val HighlightAngleMin = 25f
-private const val HighlightAngleMax = 65f
-private const val HighlightAngleFrozen = (HighlightAngleMin + HighlightAngleMax) / 2f
+private const val LiquidBaseHighlightAngle = 45f
+private const val FrostedBaseHighlightAngle = 75f
 
 /** Length of the light-to-dark glass crossfade in ms. */
 private const val GlassThemeFadeMillis = 280
 
-private val DarkRimWidth = 1.6.dp
-private const val DarkRimAlpha = 0.32f
+private val IosLiquidRimWidth = 0.85.dp
+private val IosFrostedRimWidth = 0.80.dp
+private val IosRimBlurRadius = 0.45.dp
+private val IosLiquidShadowBlur = 4.dp
+private val IosLiquidShadowOffsetY = 1.5.dp
+private val IosFrostedShadowBlur = 5.dp
+private val IosFrostedShadowOffsetY = 2.dp
+private val FrostedBevelStrokeWidth = 0.70.dp
+private const val FrostedMinBlurDp = 4.5f
+private const val FrostedBlurMultiplier = 1.45f
+private const val GyroUpdateMinIntervalMs = 20L
+private const val GyroDeadbandDegrees = 0.45f
+private const val GyroMaxTiltDeltaDegrees = 135f
+private val ReactiveSweepPositions = floatArrayOf(
+    0.00f, 0.08f, 0.16f, 0.25f, 0.34f, 0.42f, 0.50f, 0.58f, 0.66f, 0.75f, 0.84f, 0.92f, 1.00f
+)
+private val LightModeRefractiveInk = Color(0xFF1A2230)
+
+/**
+ * AGSL shader (API 33+) that computes the exact outward contour normal of a rounded rectangle
+ * (`gradSdRoundedRect`) so specular glass rims stay razor-even across wide pills and circles
+ * without SweepGradient stretching. Outputs premultiplied RGBA.
+ */
+private const val IosGlassRimShaderString = """
+uniform float2 size;
+uniform float4 cornerRadii;
+uniform float angle;
+uniform float falloff;
+uniform float ambientAlpha;
+uniform float peakAlpha;
+uniform float shadowAlpha;
+uniform float3 highlightRgb;
+uniform float3 shadowRgb;
+
+half2 roundedRectNormal(float2 coord) {
+    half2 halfSize = half2(size) * 0.5;
+    half2 p = half2(coord) - halfSize;
+    half r = (p.x >= 0.0)
+        ? ((p.y < 0.0) ? half(cornerRadii.y) : half(cornerRadii.z))
+        : ((p.y < 0.0) ? half(cornerRadii.x) : half(cornerRadii.w));
+    r = clamp(r, 0.0, min(halfSize.x, halfSize.y));
+    half2 q = abs(p) - (halfSize - half2(r));
+    half2 nQuad = (max(q.x, q.y) > 0.0)
+        ? normalize(max(q, half2(0.0)) + half2(1e-5))
+        : ((q.x > q.y) ? half2(1.0, 0.0) : half2(0.0, 1.0));
+    half2 s = half2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
+    return nQuad * s;
+}
+
+half4 main(float2 coord) {
+    half2 normal = roundedRectNormal(coord);
+    half2 lightDir = half2(-cos(angle), -sin(angle));
+    half d = dot(normal, lightDir);
+
+    half posSpec = pow(max(d, 0.0), half(falloff));
+    half negSpec = pow(max(-d, 0.0), half(falloff));
+    half perp = 1.0 - abs(d);
+
+    half baseAmbient = (shadowAlpha > 0.0)
+        ? half(ambientAlpha) * (1.0 - 0.55 * perp)
+        : half(ambientAlpha);
+    half hiAlpha = clamp(baseAmbient + half(peakAlpha) * (posSpec + 0.78 * negSpec), 0.0, 1.0);
+
+    if (shadowAlpha <= 0.0) {
+        return half4(half3(highlightRgb) * hiAlpha, hiAlpha);
+    }
+
+    half shAlpha = clamp(half(shadowAlpha) * (perp * perp), 0.0, 1.0);
+    half outA = hiAlpha + shAlpha * (1.0 - hiAlpha);
+    half3 outRgb = half3(highlightRgb) * hiAlpha + half3(shadowRgb) * shAlpha * (1.0 - hiAlpha);
+    return half4(outRgb, outA);
+}
+"""
+
+/**
+ * Ping-pong holder for two pre-allocated [RuntimeShader] instances (API 33+).
+ * Alternating shader references on each draw prevents Android HWUI from serving stale
+ * cached uniform values when the tilt angle changes frame-to-frame, with zero allocations.
+ */
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private class IosGlassRimShaderHolder {
+    private val shaders = arrayOf(
+        RuntimeShader(IosGlassRimShaderString),
+        RuntimeShader(IosGlassRimShaderString),
+    )
+    private var slot = 0
+
+    fun acquireConfigured(
+        width: Float,
+        height: Float,
+        topLeft: Float,
+        topRight: Float,
+        bottomRight: Float,
+        bottomLeft: Float,
+        angleRad: Float,
+        falloff: Float,
+        ambientAlpha: Float,
+        peakAlpha: Float,
+        shadowAlpha: Float,
+        highlightColor: Color,
+        shadowColor: Color,
+    ): RuntimeShader {
+        slot = slot xor 1
+        val shader = shaders[slot]
+        shader.setFloatUniform("size", width, height)
+        shader.setFloatUniform("cornerRadii", topLeft, topRight, bottomRight, bottomLeft)
+        shader.setFloatUniform("angle", angleRad)
+        shader.setFloatUniform("falloff", falloff)
+        shader.setFloatUniform("ambientAlpha", ambientAlpha)
+        shader.setFloatUniform("peakAlpha", peakAlpha)
+        shader.setFloatUniform("shadowAlpha", shadowAlpha)
+        shader.setFloatUniform("highlightRgb", highlightColor.red, highlightColor.green, highlightColor.blue)
+        shader.setFloatUniform("shadowRgb", shadowColor.red, shadowColor.green, shadowColor.blue)
+        return shader
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.Q)
+private fun applyRimBlendModeApi29(paint: android.graphics.Paint, additive: Boolean) {
+    paint.blendMode = if (additive) android.graphics.BlendMode.PLUS else android.graphics.BlendMode.SRC_OVER
+}
+
+private val AdditivePorterDuffXfermode = PorterDuffXfermode(PorterDuff.Mode.ADD)
+
+private fun applyRimBlendMode(paint: android.graphics.Paint, additive: Boolean) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        applyRimBlendModeApi29(paint, additive)
+    } else {
+        paint.xfermode = if (additive) AdditivePorterDuffXfermode else null
+    }
+}
 
 val LocalGlassEffectConfig = staticCompositionLocalOf { GlassEffectConfig() }
 
 /** The backdrop content (app UI) that glass surfaces sample from. */
 val LocalAppBackdrop = staticCompositionLocalOf<Backdrop> { emptyBackdrop() }
 
+private val StaticGlassTiltDeltaState: State<Float> = mutableFloatStateOf(0f)
+
 /**
- * Draws a subtle dark outer rim stroke around glass surfaces for high-contrast definition.
+ * Shared reactive tilt offset (in degrees, centered at 0°) for glass edge highlights & 3D bevels.
+ * Must be read only inside draw lambdas so tilt changes cause ZERO recompositions and ZERO
+ * backdrop blur/lens re-recordings.
  */
-private fun Modifier.outerDarkRim(
+val LocalGlassTiltDeltaState = staticCompositionLocalOf<State<Float>> { StaticGlassTiltDeltaState }
+
+/**
+ * Pure tilt-to-angle mapping for reactive glass edge highlights.
+ * Auto-calibrates pitch around [baselineY] and softly anchors roll around [baselineX],
+ * returning a responsive signed angle sweep within [-GyroMaxTiltDeltaDegrees, +GyroMaxTiltDeltaDegrees].
+ */
+internal fun computeGlassTiltDeltaDegrees(
+    gx: Float,
+    gy: Float,
+    baselineX: Float = 0f,
+    baselineY: Float = 7.0f,
+    isLandscape: Boolean = false,
+): Float {
+    val lateral = if (isLandscape) -gy else gx
+    val vertical = if (isLandscape) gx else gy
+    val relLateral = lateral - baselineX * 0.5f
+    val relVertical = vertical - baselineY
+    val rollNorm = (relLateral / 5.0f).coerceIn(-1.25f, 1.25f)
+    val pitchNorm = (relVertical / 4.0f).coerceIn(-1f, 1f)
+    return (rollNorm * 95f + pitchNorm * 35f).coerceIn(-GyroMaxTiltDeltaDegrees, GyroMaxTiltDeltaDegrees)
+}
+
+/**
+ * Registers a single low-power gravity/accelerometer listener tied to the current [Lifecycle]
+ * (active only while resumed and not in Battery Saver) and exposes a smoothed tilt offset [State].
+ *
+ * Auto-calibrates to the user's current holding posture on resume, responds immediately to wrist
+ * tilt (~50 Hz), and uses a fine deadband so stationary devices incur 0 redraws.
+ */
+@Composable
+fun rememberGlassTiltDeltaState(enabled: Boolean): State<Float> {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val tiltState = remember { mutableFloatStateOf(0f) }
+
+    DisposableEffect(context, lifecycleOwner, enabled, isLandscape) {
+        if (!enabled) {
+            if (tiltState.floatValue != 0f) tiltState.floatValue = 0f
+            return@DisposableEffect onDispose {}
+        }
+
+        val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val gravitySensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GRAVITY)
+        val sensor = gravitySensor ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+
+        if (sensorManager == null || sensor == null) {
+            if (tiltState.floatValue != 0f) tiltState.floatValue = 0f
+            return@DisposableEffect onDispose {}
+        }
+
+        val smoothingAlpha = if (gravitySensor != null) 0.34f else 0.22f
+        val baselineAdaptAlpha = 0.0025f
+        var isRegistered = false
+        var hasBaseline = false
+        var baselineX = 0f
+        var baselineY = 7.0f
+        var filteredDelta = 0f
+        var lastCommittedDelta = tiltState.floatValue
+        var lastCommitUptimeMs = 0L
+
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent) {
+                val values = event.values
+                if (values.size < 2) return
+                val gx = values[0]
+                val gy = values[1]
+                val lateral = if (isLandscape) -gy else gx
+                val vertical = if (isLandscape) gx else gy
+
+                if (!hasBaseline) {
+                    hasBaseline = true
+                    baselineX = lateral
+                    baselineY = vertical
+                    filteredDelta = 0f
+                    return
+                }
+
+                // Auto-adaptación muy lenta a cambios prolongados de postura (p. ej. recostarse o apoyar el teléfono)
+                baselineX += baselineAdaptAlpha * (lateral - baselineX)
+                baselineY += baselineAdaptAlpha * (vertical - baselineY)
+
+                val rawTarget = computeGlassTiltDeltaDegrees(
+                    gx = gx,
+                    gy = gy,
+                    baselineX = baselineX,
+                    baselineY = baselineY,
+                    isLandscape = isLandscape,
+                )
+                filteredDelta += smoothingAlpha * (rawTarget - filteredDelta)
+
+                val now = SystemClock.uptimeMillis()
+                if (now - lastCommitUptimeMs < GyroUpdateMinIntervalMs) return
+                if (abs(filteredDelta - lastCommittedDelta) < GyroDeadbandDegrees) return
+
+                lastCommitUptimeMs = now
+                lastCommittedDelta = filteredDelta
+                tiltState.floatValue = filteredDelta
+            }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+        }
+
+        fun registerIfAllowed() {
+            if (isRegistered) return
+            if (powerManager?.isPowerSaveMode == true) {
+                if (tiltState.floatValue != 0f) tiltState.floatValue = 0f
+                return
+            }
+            hasBaseline = false
+            isRegistered = sensorManager.registerListener(
+                listener,
+                sensor,
+                SensorManager.SENSOR_DELAY_UI,
+            )
+        }
+
+        fun unregisterIfNeeded() {
+            if (!isRegistered) return
+            sensorManager.unregisterListener(listener)
+            isRegistered = false
+        }
+
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> registerIfAllowed()
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> unregisterIfNeeded()
+                else -> Unit
+            }
+        }
+
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            registerIfAllowed()
+        }
+
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            unregisterIfNeeded()
+        }
+    }
+
+    return tiltState
+}
+
+/**
+ * Draws a tight, contour-exact ambient outer shadow strictly outside [shape] using
+ * `Canvas.clipOutPath` (API 26+) + analytic `drawRoundRect` blur on GPU, avoiding offscreen
+ * `GraphicsLayer` allocations and preventing square container clipping on circular buttons.
+ */
+@Composable
+private fun Modifier.iosGlassDropShadow(
     shape: Shape,
-    width: Dp,
-    alpha: Float,
+    isFrosted: Boolean,
+    isLightSurface: Boolean,
+): Modifier {
+    val shadowPath = remember { Path() }
+    val shadowPaint = remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.FILL
+        }
+    }
+    val density = LocalDensity.current
+    val blurPx = with(density) { (if (isFrosted) IosFrostedShadowBlur else IosLiquidShadowBlur).toPx() }
+    val offsetYPx = with(density) { (if (isFrosted) IosFrostedShadowOffsetY else IosLiquidShadowOffsetY).toPx() }
+    val blurMask = remember(blurPx) {
+        if (blurPx > 0.5f) BlurMaskFilter(blurPx, BlurMaskFilter.Blur.NORMAL) else null
+    }
+    val shadowAlpha = if (isFrosted) {
+        if (isLightSurface) 0.14f else 0.25f
+    } else {
+        if (isLightSurface) 0.11f else 0.22f
+    }
+    val shadowArgb = remember(shadowAlpha) { Color.Black.copy(alpha = shadowAlpha).toArgb() }
+
+    return this.drawWithContent {
+        if (size.width > 1f && size.height > 1f) {
+            val outline = shape.createOutline(size, layoutDirection, this)
+            shadowPath.reset()
+            shadowPath.addOutline(outline)
+            val androidPath = shadowPath.asAndroidPath()
+
+            shadowPaint.color = shadowArgb
+            shadowPaint.maskFilter = blurMask
+
+            drawIntoCanvas { canvas ->
+                canvas.nativeCanvas.withSave {
+                    clipOutPath(androidPath)
+                    translate(0f, offsetYPx)
+                    if (outline is Outline.Rounded) {
+                        val rr = outline.roundRect
+                        val rx = rr.topLeftCornerRadius.x
+                        val ry = rr.topLeftCornerRadius.y
+                        val uniformCorners =
+                            rx == rr.topRightCornerRadius.x &&
+                                rx == rr.bottomRightCornerRadius.x &&
+                                rx == rr.bottomLeftCornerRadius.x &&
+                                ry == rr.topRightCornerRadius.y &&
+                                ry == rr.bottomRightCornerRadius.y &&
+                                ry == rr.bottomLeftCornerRadius.y
+                        if (uniformCorners) {
+                            drawRoundRect(rr.left, rr.top, rr.right, rr.bottom, rx, ry, shadowPaint)
+                        } else {
+                            drawPath(androidPath, shadowPaint)
+                        }
+                    } else {
+                        drawPath(androidPath, shadowPaint)
+                    }
+                }
+            }
+        }
+        drawContent()
+    }
+}
+
+/**
+ * Draws a discreet dual-tone 3D beveled lip (subtle top specular transitioning to a
+ * soft underside edge) for [GlassStyle.FROSTED]. Rotates its lighting axis smoothly
+ * with [tiltDeltaState] strictly in the draw phase (zero recompositions, zero backdrop re-blur).
+ */
+private fun Modifier.frosted3DBevelRim(
+    shape: Shape,
+    isLightSurface: Boolean,
+    intensity: Float,
+    tiltDeltaState: State<Float>,
+    reactive: Boolean,
 ): Modifier = drawWithContent {
     drawContent()
-    if (alpha <= 0f) return@drawWithContent
-    val strokeWidth = width.toPx()
+    if (intensity <= 0f || size.height <= 0f || size.width <= 0f) return@drawWithContent
     val outline = shape.createOutline(size, layoutDirection, this)
+    val topAlpha = ((if (isLightSurface) 0.30f else 0.20f) * intensity).coerceIn(0f, 0.42f)
+    val midAlpha = ((if (isLightSurface) 0.08f else 0.05f) * intensity).coerceIn(0f, 0.16f)
+    val bottomAlpha = ((if (isLightSurface) 0.17f else 0.18f) * intensity).coerceIn(0f, 0.28f)
+    val shadowColor = if (isLightSurface) LightModeRefractiveInk else Color.Black
+
+    val tiltDeg = if (reactive) tiltDeltaState.value * 0.65f else 0f
+    val rad = (tiltDeg * (PI / 180.0)).toFloat()
+    val cx = size.width * 0.5f
+    val cy = size.height * 0.5f
+    val halfDiag = maxOf(size.height, size.width * 0.45f) * 0.5f
+    val dx = sin(rad) * halfDiag
+    val dy = cos(rad) * halfDiag
+
+    val bevelBrush = Brush.linearGradient(
+        colorStops = arrayOf(
+            0.0f to Color.White.copy(alpha = topAlpha),
+            0.28f to Color.White.copy(alpha = midAlpha),
+            0.62f to shadowColor.copy(alpha = bottomAlpha * 0.36f),
+            1.0f to shadowColor.copy(alpha = bottomAlpha),
+        ),
+        start = Offset(cx - dx, cy - dy),
+        end = Offset(cx + dx, cy + dy),
+    )
     drawOutline(
         outline = outline,
-        color = Color.Black.copy(alpha = alpha),
-        style = Stroke(width = strokeWidth)
+        brush = bevelBrush,
+        style = Stroke(width = FrostedBevelStrokeWidth.toPx()),
     )
 }
 
 /**
- * Renders this composable as a liquid glass surface sampling [LocalAppBackdrop].
+ * Unified iOS 26 specular rim & optional direct surface sheen rendered strictly in the GPU
+ * draw phase AFTER [drawBackdrop] (so tilt updates never trigger recomposition or backdrop
+ * blur/lens re-recordings, and no redundant offscreen Highlight GraphicsLayer is allocated):
+ *
+ * - API 33+: Uses a ping-pong AGSL [RuntimeShader] driven by the true rounded-rectangle outward
+ *   normal (`gradSdRoundedRect`), keeping specular glints razor-even on wide pills and circles.
+ * - API 31–32 (or shader fallback): Uses a rotated [android.graphics.SweepGradient] clipped to
+ *   the contour.
+ * - Dark surfaces use additive blending (`BlendMode.PLUS`) for luminous glass speculars; light
+ *   surfaces use `SRC_OVER` pairing crisp white peaks with subtle perpendicular cool-slate edges.
+ */
+@Composable
+private fun Modifier.iosGlassRimAndSheen(
+    shape: Shape,
+    isFrosted: Boolean,
+    isLightSurface: Boolean,
+    rimColorState: State<Color>,
+    rimIntensity: Float,
+    tiltDeltaState: State<Float>,
+    reactive: Boolean,
+    surfaceSheenEnabled: Boolean,
+): Modifier {
+    val clipPath = remember { Path() }
+    val shaderMatrix = remember { android.graphics.Matrix() }
+    val outlineCache = remember {
+        object {
+            var width: Float = -1f
+            var height: Float = -1f
+            var layoutDir: LayoutDirection? = null
+            var shapeRef: Shape? = null
+            var outline: Outline? = null
+            var sweepShader: android.graphics.SweepGradient? = null
+            var sweepCx: Float = -1f
+            var sweepCy: Float = -1f
+            var sweepColorArgb: Int = 0
+            var sweepIsLight: Boolean = false
+        }
+    }
+    val rimPaint = remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+        }
+    }
+    val shaderHolder = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            runCatching { IosGlassRimShaderHolder() }.getOrNull()
+        } else {
+            null
+        }
+    }
+
+    val density = LocalDensity.current
+    val rimWidthDp = if (isFrosted) IosFrostedRimWidth else IosLiquidRimWidth
+    val rimWidthPx = with(density) { rimWidthDp.toPx() }
+    val rimBlurPx = with(density) { IosRimBlurRadius.toPx() }
+    val rimBlurMask = remember(rimBlurPx) {
+        if (rimBlurPx > 0.25f) BlurMaskFilter(rimBlurPx, BlurMaskFilter.Blur.NORMAL) else null
+    }
+
+    val falloff = if (isFrosted) 2.1f else 2.4f
+    val baseAmbientAlpha = if (isFrosted) {
+        if (isLightSurface) 0.12f else 0.07f
+    } else {
+        if (isLightSurface) 0.14f else 0.08f
+    }
+    val basePeakAlpha = if (isFrosted) {
+        if (isLightSurface) 0.48f else 0.38f
+    } else {
+        if (isLightSurface) 0.58f else 0.46f
+    }
+    val baseShadowAlpha = if (!isLightSurface) {
+        0f
+    } else if (isFrosted) {
+        0.17f
+    } else {
+        0.19f
+    }
+    val ambientAlpha = (baseAmbientAlpha * rimIntensity).coerceIn(0f, 0.32f)
+    val peakAlpha = (basePeakAlpha * rimIntensity).coerceIn(0f, 0.85f)
+    val shadowAlpha = (baseShadowAlpha * rimIntensity).coerceIn(0f, 0.30f)
+
+    val sheenPeakAlpha = remember(isFrosted, isLightSurface) {
+        if (isFrosted) {
+            if (isLightSurface) 0.26f else 0.11f
+        } else {
+            if (isLightSurface) 0.24f else 0.10f
+        }
+    }
+    val baseAngle = if (isFrosted) FrostedBaseHighlightAngle else LiquidBaseHighlightAngle
+    val useAdditiveRim = !isLightSurface
+
+    return this.drawWithContent {
+        if (size.width <= 1f || size.height <= 1f) {
+            drawContent()
+            return@drawWithContent
+        }
+
+        val tiltDeg = if (reactive) tiltDeltaState.value else 0f
+        val outline = if (
+            outlineCache.outline != null &&
+            outlineCache.width == size.width &&
+            outlineCache.height == size.height &&
+            outlineCache.layoutDir == layoutDirection &&
+            outlineCache.shapeRef === shape
+        ) {
+            outlineCache.outline!!
+        } else {
+            val created = shape.createOutline(size, layoutDirection, this)
+            outlineCache.width = size.width
+            outlineCache.height = size.height
+            outlineCache.layoutDir = layoutDirection
+            outlineCache.shapeRef = shape
+            outlineCache.outline = created
+            clipPath.rewind()
+            clipPath.addOutline(created)
+            created
+        }
+        val rimColor = rimColorState.value
+        val cx = size.width * 0.5f
+        val cy = size.height * 0.5f
+
+        if (reactive && surfaceSheenEnabled) {
+            // 1) Luz directa opcional deslizándose suavemente sobre la superficie del cristal
+            val normShift = (tiltDeg / GyroMaxTiltDeltaDegrees).coerceIn(-1f, 1f)
+            val bandShiftX = normShift * size.width * 0.36f
+            val bandShiftY = normShift * size.height * 0.22f
+            val sheenHalfSpanX = size.width * 0.42f
+            val sheenHalfSpanY = size.height * 0.55f
+            val sheenBrush = if (isLightSurface) {
+                Brush.linearGradient(
+                    colorStops = arrayOf(
+                        0.00f to Color.Transparent,
+                        0.28f to LightModeRefractiveInk.copy(alpha = 0.04f),
+                        0.43f to rimColor.copy(alpha = sheenPeakAlpha * 0.68f),
+                        0.50f to rimColor.copy(alpha = sheenPeakAlpha),
+                        0.57f to rimColor.copy(alpha = sheenPeakAlpha * 0.68f),
+                        0.72f to LightModeRefractiveInk.copy(alpha = 0.04f),
+                        1.00f to Color.Transparent,
+                    ),
+                    start = Offset(cx + bandShiftX - sheenHalfSpanX, cy + bandShiftY - sheenHalfSpanY),
+                    end = Offset(cx + bandShiftX + sheenHalfSpanX, cy + bandShiftY + sheenHalfSpanY),
+                )
+            } else {
+                Brush.linearGradient(
+                    colorStops = arrayOf(
+                        0.00f to Color.Transparent,
+                        0.36f to rimColor.copy(alpha = sheenPeakAlpha * 0.40f),
+                        0.50f to rimColor.copy(alpha = sheenPeakAlpha),
+                        0.64f to rimColor.copy(alpha = sheenPeakAlpha * 0.40f),
+                        1.00f to Color.Transparent,
+                    ),
+                    start = Offset(cx + bandShiftX - sheenHalfSpanX, cy + bandShiftY - sheenHalfSpanY),
+                    end = Offset(cx + bandShiftX + sheenHalfSpanX, cy + bandShiftY + sheenHalfSpanY),
+                )
+            }
+
+            clipPath(clipPath) {
+                drawRect(brush = sheenBrush, size = size)
+            }
+        }
+
+        drawContent()
+
+        if (rimIntensity <= 0.001f) return@drawWithContent
+
+        // 2) Bisel especular único tipo iOS 26 recortado estrictamente al contorno interior
+        val angleDeg = baseAngle + tiltDeg
+        val androidPath = clipPath.asAndroidPath()
+
+        rimPaint.strokeWidth = rimWidthPx * 2f
+        rimPaint.maskFilter = rimBlurMask
+        applyRimBlendMode(rimPaint, additive = useAdditiveRim)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && shaderHolder != null) {
+            val tl: Float
+            val tr: Float
+            val br: Float
+            val bl: Float
+            if (outline is Outline.Rounded) {
+                val rr = outline.roundRect
+                tl = maxOf(rr.topLeftCornerRadius.x, rr.topLeftCornerRadius.y)
+                tr = maxOf(rr.topRightCornerRadius.x, rr.topRightCornerRadius.y)
+                br = maxOf(rr.bottomRightCornerRadius.x, rr.bottomRightCornerRadius.y)
+                bl = maxOf(rr.bottomLeftCornerRadius.x, rr.bottomLeftCornerRadius.y)
+            } else {
+                tl = 0f
+                tr = 0f
+                br = 0f
+                bl = 0f
+            }
+            rimPaint.shader = shaderHolder.acquireConfigured(
+                width = size.width,
+                height = size.height,
+                topLeft = tl,
+                topRight = tr,
+                bottomRight = br,
+                bottomLeft = bl,
+                angleRad = (angleDeg * (PI / 180.0)).toFloat(),
+                falloff = falloff,
+                ambientAlpha = ambientAlpha,
+                peakAlpha = peakAlpha,
+                shadowAlpha = shadowAlpha,
+                highlightColor = rimColor,
+                shadowColor = LightModeRefractiveInk,
+            )
+        } else {
+            val rimColorArgb = rimColor.toArgb()
+            val sweepShader = if (
+                outlineCache.sweepShader != null &&
+                outlineCache.sweepCx == cx &&
+                outlineCache.sweepCy == cy &&
+                outlineCache.sweepColorArgb == rimColorArgb &&
+                outlineCache.sweepIsLight == isLightSurface
+            ) {
+                outlineCache.sweepShader!!
+            } else {
+                val peak1 = rimColor.copy(alpha = (ambientAlpha + peakAlpha).coerceIn(0f, 1f)).toArgb()
+                val shoulder1 = rimColor.copy(alpha = (ambientAlpha + peakAlpha * 0.28f).coerceIn(0f, 1f)).toArgb()
+                val peak2 = rimColor.copy(alpha = (ambientAlpha + peakAlpha * 0.78f).coerceIn(0f, 1f)).toArgb()
+                val shoulder2 = rimColor.copy(alpha = (ambientAlpha + peakAlpha * 0.22f).coerceIn(0f, 1f)).toArgb()
+                val sweepColors = if (isLightSurface) {
+                    val darkPeak = LightModeRefractiveInk.copy(alpha = shadowAlpha).toArgb()
+                    val darkShoulder = LightModeRefractiveInk.copy(alpha = shadowAlpha * 0.34f).toArgb()
+                    intArrayOf(
+                        peak1, shoulder1, darkShoulder, darkPeak, darkShoulder,
+                        shoulder2, peak2, shoulder2,
+                        darkShoulder, darkPeak, darkShoulder, shoulder1, peak1
+                    )
+                } else {
+                    val ambient = rimColor.copy(alpha = ambientAlpha).toArgb()
+                    intArrayOf(
+                        peak1, shoulder1, ambient, ambient, ambient,
+                        shoulder2, peak2, shoulder2,
+                        ambient, ambient, ambient, shoulder1, peak1
+                    )
+                }
+                android.graphics.SweepGradient(cx, cy, sweepColors, ReactiveSweepPositions).also {
+                    outlineCache.sweepShader = it
+                    outlineCache.sweepCx = cx
+                    outlineCache.sweepCy = cy
+                    outlineCache.sweepColorArgb = rimColorArgb
+                    outlineCache.sweepIsLight = isLightSurface
+                }
+            }
+            shaderMatrix.reset()
+            shaderMatrix.setRotate(angleDeg, cx, cy)
+            sweepShader.setLocalMatrix(shaderMatrix)
+            rimPaint.shader = sweepShader
+        }
+
+        drawIntoCanvas { canvas ->
+            canvas.nativeCanvas.withClip(androidPath) {
+                drawPath(androidPath, rimPaint)
+            }
+        }
+    }
+}
+
+private fun buildFrostedColorMatrix(
+    saturation: Float,
+    brightness: Float,
+    contrast: Float,
+): ColorMatrix {
+    val invSat = 1f - saturation
+    val r = 0.213f * invSat
+    val g = 0.715f * invSat
+    val b = 0.072f * invSat
+    val c = contrast
+    val t = (0.5f - c * 0.5f + brightness) * 255f
+    val cr = c * r
+    val cg = c * g
+    val cb = c * b
+    val cs = c * saturation
+    return ColorMatrix(
+        floatArrayOf(
+            cr + cs, cg, cb, 0f, t,
+            cr, cg + cs, cb, 0f, t,
+            cr, cg, cb + cs, 0f, t,
+            0f, 0f, 0f, 1f, 0f,
+        )
+    )
+}
+
+/**
+ * Renders this composable as a liquid or 3D frosted glass surface sampling [LocalAppBackdrop].
  */
 @Composable
 fun Modifier.liquidGlass(
@@ -234,9 +936,20 @@ fun Modifier.liquidGlass(
     val glassAllowed = isGlassAllowed()
     val resolvedBackdrop = backdrop ?: if (glassAllowed) LocalAppBackdrop.current else null
     val density = LocalDensity.current
-    val resolutionScale = backdropScale.coerceIn(0.05f, 1f)
+    val isFrosted = config.style == GlassStyle.FROSTED
+    val effectiveBlurRadiusDp = if (isFrosted) {
+        maxOf(blurRadiusDp * FrostedBlurMultiplier, FrostedMinBlurDp)
+    } else {
+        blurRadiusDp
+    }
+    val effectiveBackdropScale = if (isFrosted) {
+        minOf(backdropScale, glassResolutionScale(effectiveBlurRadiusDp))
+    } else {
+        backdropScale
+    }
+    val resolutionScale = effectiveBackdropScale.coerceIn(0.05f, 1f)
     val useScaledLayer = resolutionScale < 0.999f
-    val blurPx = with(density) { blurRadiusDp.dp.toPx() } * resolutionScale
+    val blurPx = with(density) { effectiveBlurRadiusDp.dp.toPx() } * resolutionScale
     val saturation = glassSaturation(config.vibrancy)
     val lensHeightPx = with(density) { (config.lensHeight * LENS_MAX_DP).dp.toPx() }
     val lensAmountPx = with(density) { (config.lensAmount * LENS_MAX_DP).dp.toPx() }
@@ -259,11 +972,18 @@ fun Modifier.liquidGlass(
             .background(fallbackColor.copy(alpha = config.surfaceOpacity.coerceIn(0.1f, 1f)))
     }
 
+    val frostedBrightness = if (isDark) 0.03f else 0.05f
+    val frostedContrast = if (isDark) 0.94f else 0.92f
+
     val glassFade = tween<Color>(GlassThemeFadeMillis)
-    val animBaseColor = animateColorAsState(baseSurfaceColor.copy(alpha = 0.15f), glassFade, label = "glassBase")
+    val baseAlpha = if (isFrosted) {
+        if (isDark) 0.22f else 0.26f
+    } else {
+        if (isDark) 0.10f else 0.14f
+    }
+    val animBaseColor = animateColorAsState(baseSurfaceColor.copy(alpha = baseAlpha), glassFade, label = "glassBase")
     val animTintColor = animateColorAsState(surfaceTintColor.copy(alpha = config.surfaceOpacity.coerceIn(0f, 1f)), glassFade, label = "glassTint")
 
-    val animatedHighlightAngle = HighlightAngleFrozen
     val shapeBlock: () -> Shape = remember(shape) { { shape } }
 
     val scaledLayer = if (useScaledLayer) rememberGraphicsLayer() else null
@@ -279,8 +999,18 @@ fun Modifier.liquidGlass(
             null
         }
     }
-    val scaledColorFilter = remember(useScaledLayer, saturation) {
-        if (useScaledLayer && saturation != 1f) {
+    val scaledColorFilter = remember(useScaledLayer, isFrosted, saturation, frostedBrightness, frostedContrast) {
+        if (!useScaledLayer) {
+            null
+        } else if (isFrosted) {
+            ColorMatrixColorFilter(
+                buildFrostedColorMatrix(
+                    saturation = saturation,
+                    brightness = frostedBrightness,
+                    contrast = frostedContrast,
+                )
+            )
+        } else if (saturation != 1f) {
             ColorMatrixColorFilter(ColorMatrix().apply { setToSaturation(saturation) })
         } else {
             null
@@ -321,7 +1051,10 @@ fun Modifier.liquidGlass(
 
     val effectsBlock: BackdropEffectScope.() -> Unit = remember(
         useScaledLayer,
+        isFrosted,
         saturation,
+        frostedBrightness,
+        frostedContrast,
         blurPx,
         applyEdgeEffects,
         lensHeightPx,
@@ -331,14 +1064,21 @@ fun Modifier.liquidGlass(
     ) {
         {
             if (!useScaledLayer) {
-                if (saturation != 1f) {
+                if (isFrosted) {
+                    colorControls(
+                        brightness = frostedBrightness,
+                        contrast = frostedContrast,
+                        saturation = saturation,
+                    )
+                } else if (saturation != 1f) {
                     colorControls(saturation = saturation)
                 }
                 if (blurPx > 0f) {
                     blur(blurPx)
                 }
             }
-            if (applyEdgeEffects &&
+            if (!isFrosted &&
+                applyEdgeEffects &&
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 (lensHeightPx > 0f || lensAmountPx > 0f)
             ) {
@@ -352,33 +1092,61 @@ fun Modifier.liquidGlass(
         }
     }
 
+    val tiltDeltaState = LocalGlassTiltDeltaState.current
+    val reactiveBevel = config.gyroscopeHighlightEnabled
     val rimColor = if (config.highlightColor.isSpecified) config.highlightColor else Color.White
-    val rimAlpha = (highlightAlpha * (config.highlightOpacity / EdgeHighlightAlpha)).coerceIn(0f, 1f)
-    val animRimColor = animateColorAsState(rimColor.copy(alpha = rimAlpha), glassFade, label = "glassRim")
+    val animRimColor = animateColorAsState(rimColor, glassFade, label = "glassRim")
 
-    val highlightBlock: (() -> Highlight?)? = remember(applyEdgeEffects, animRimColor, animatedHighlightAngle) {
-        if (applyEdgeEffects) {
+    // Evaluar el brillo real de la superficie del botón (no solo el tema global):
+    // en modo claro un botón blanco necesita arcos refractivos grafito y sombras suaves,
+    // mientras que un botón oscuro/negro sigue usando destellos blancos aditivos puros.
+    val isLightSurface = remember(isDark, surfaceTintColor, baseSurfaceColor, config.surfaceTintColor, config.surfaceOpacity) {
+        val sampleColor = if (config.surfaceTintColor.isSpecified && config.surfaceOpacity >= 0.25f) {
+            surfaceTintColor
+        } else {
+            baseSurfaceColor
+        }
+        sampleColor.luminance() > 0.52f
+    }
+
+    val innerShadowBlock: (() -> InnerShadow?)? = remember(applyEdgeEffects, isFrosted, isLightSurface) {
+        if (!applyEdgeEffects) {
+            null
+        } else if (isFrosted) {
             {
-                Highlight(
-                    width = EdgeHighlightWidth,
-                    style = HighlightStyle.Default(
-                        color = animRimColor.value,
-                        angle = animatedHighlightAngle,
-                    ),
+                InnerShadow(
+                    radius = 7.dp,
+                    offset = DpOffset(0.dp, (-2.2).dp),
+                    color = Color.Black.copy(alpha = if (isLightSurface) 0.12f else 0.22f),
                 )
             }
         } else {
-            null
+            // Sutil brillo cáustico interior en el labio superior, característico de Liquid Glass iOS 26
+            {
+                InnerShadow(
+                    radius = 4.dp,
+                    offset = DpOffset(0.dp, 1.5.dp),
+                    color = Color.White.copy(alpha = if (isLightSurface) 0.28f else 0.11f),
+                )
+            }
         }
     }
 
-    val shadowBlock: (() -> Shadow?)? = remember(applyEdgeEffects, outerShadow) {
-        if (applyEdgeEffects && outerShadow) ({ Shadow.Default }) else null
+    val callerHighlightScale = if (highlightAlpha <= 0f) {
+        0f
+    } else {
+        (highlightAlpha / 0.30f).coerceIn(0.65f, 1.25f)
     }
+    val rimIntensity = (callerHighlightScale * (config.highlightOpacity / EdgeHighlightAlpha)).coerceIn(0f, 1.35f)
+    val bevelIntensity = (config.highlightOpacity / EdgeHighlightAlpha).coerceIn(0.30f, 1.15f)
 
-    val darkRimAlpha = (DarkRimAlpha * (config.highlightOpacity / EdgeHighlightAlpha)).coerceIn(0f, 1f)
-
-    val surfaceBlock: DrawScope.() -> Unit = remember(animBaseColor, animTintColor) {
+    val frostedSheenCache = remember(isDark) {
+        object {
+            var height: Float = -1f
+            var brush: Brush? = null
+        }
+    }
+    val surfaceBlock: DrawScope.() -> Unit = remember(animBaseColor, animTintColor, isFrosted, isDark, frostedSheenCache) {
         {
             if (animBaseColor.value.alpha > 0f) {
                 drawRect(color = animBaseColor.value, size = size)
@@ -386,24 +1154,79 @@ fun Modifier.liquidGlass(
             if (animTintColor.value.alpha > 0f) {
                 drawRect(color = animTintColor.value, size = size)
             }
+            if (isFrosted && size.height > 0f) {
+                // Brillo especular 3D superior y profundidad inferior sutiles cacheados por altura
+                val bevelSheenBrush = if (frostedSheenCache.brush != null && frostedSheenCache.height == size.height) {
+                    frostedSheenCache.brush!!
+                } else {
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0.00f to Color.White.copy(alpha = if (isDark) 0.15f else 0.26f),
+                            0.22f to Color.White.copy(alpha = if (isDark) 0.04f else 0.08f),
+                            0.58f to Color.Transparent,
+                            0.86f to Color.Black.copy(alpha = if (isDark) 0.06f else 0.03f),
+                            1.00f to Color.Black.copy(alpha = if (isDark) 0.15f else 0.08f),
+                        ),
+                        startY = 0f,
+                        endY = size.height,
+                    ).also {
+                        frostedSheenCache.height = size.height
+                        frostedSheenCache.brush = it
+                    }
+                }
+                drawRect(brush = bevelSheenBrush, size = size)
+            }
         }
     }
 
-    return drawBackdrop(
-        backdrop = resolvedBackdrop,
-        shape = shapeBlock,
-        effects = effectsBlock,
-        highlight = highlightBlock,
-        shadow = shadowBlock,
-        layerBlock = layerBlock,
-        onDrawBackdrop = onDrawBackdropBlock,
-        onDrawSurface = surfaceBlock,
-    ).then(
-        if (applyEdgeEffects && darkRimAlpha > 0f) {
-            Modifier.outerDarkRim(
+    // highlight = null y shadow = null evitan asignar GraphicsLayers offscreen extra y eliminan
+    // tanto bordes apilados como sombras recortadas en cuadrado: iosGlassDropShadow dibuja la sombra
+    // ajustada al contorno real con clipOutPath y iosGlassRimAndSheen dibuja el bisel AGSL en fase GPU.
+    return this
+        .then(
+            if (applyEdgeEffects && outerShadow) {
+                Modifier.iosGlassDropShadow(
+                    shape = shape,
+                    isFrosted = isFrosted,
+                    isLightSurface = isLightSurface,
+                )
+            } else {
+                Modifier
+            }
+        )
+        .drawBackdrop(
+            backdrop = resolvedBackdrop,
+            shape = shapeBlock,
+            effects = effectsBlock,
+            highlight = null,
+            shadow = null,
+            innerShadow = innerShadowBlock,
+            layerBlock = layerBlock,
+            onDrawBackdrop = onDrawBackdropBlock,
+            onDrawSurface = surfaceBlock,
+        ).then(
+        if (applyEdgeEffects && isFrosted) {
+            Modifier.frosted3DBevelRim(
                 shape = shape,
-                width = DarkRimWidth,
-                alpha = darkRimAlpha,
+                isLightSurface = isLightSurface,
+                intensity = bevelIntensity,
+                tiltDeltaState = tiltDeltaState,
+                reactive = reactiveBevel,
+            )
+        } else {
+            Modifier
+        }
+    ).then(
+        if (applyEdgeEffects) {
+            Modifier.iosGlassRimAndSheen(
+                shape = shape,
+                isFrosted = isFrosted,
+                isLightSurface = isLightSurface,
+                rimColorState = animRimColor,
+                rimIntensity = rimIntensity,
+                tiltDeltaState = tiltDeltaState,
+                reactive = reactiveBevel,
+                surfaceSheenEnabled = config.gyroscopeSurfaceSheenEnabled,
             )
         } else {
             Modifier

@@ -3,6 +3,7 @@ package com.example.mantiskeyboard.ui.keyboard.panels
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -19,21 +20,21 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.rounded.Extension
@@ -47,8 +48,8 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -65,10 +66,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
@@ -83,6 +86,7 @@ import com.example.mantiskeyboard.data.repository.KeyboardTheme
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.data.repository.ThemeUtils.getKeyboardString
 import com.example.mantiskeyboard.logic.managers.FeedbackManager
+import com.example.mantiskeyboard.ui.component.GlassEffectConfig
 import com.example.mantiskeyboard.ui.component.LiquidGlassSurfaceBox
 import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
 import com.example.mantiskeyboard.ui.component.LocalGlassEffectConfig
@@ -95,6 +99,14 @@ import com.example.mantiskeyboard.ui.keyboard.components.rememberKeyBorderStroke
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
+
+private class FunctionsDragCoordsHolder {
+    var rootCoords: LayoutCoordinates? = null
+    var gridCoords: LayoutCoordinates? = null
+    val itemCoords = HashMap<QuickActionId, LayoutCoordinates>(16)
+    val frozenGridSlotRects = ArrayList<Rect>(16)
+    val barSlotCoords = HashMap<Int, LayoutCoordinates>(QuickActionId.BAR_SLOT_COUNT)
+}
 
 @Composable
 fun FunctionsPanel(
@@ -162,11 +174,7 @@ fun FunctionsPanel(
         }
     }
 
-    var rootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    var gridCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    val itemBoundsInRoot = remember { mutableStateMapOf<QuickActionId, Rect>() }
-    val frozenGridSlotRects = remember { mutableStateListOf<Rect>() }
-    val barSlotBoundsInRoot = remember { mutableStateMapOf<Int, Rect>() }
+    val coordsHolder = remember { FunctionsDragCoordsHolder() }
 
     val latestWorkingOrder by rememberUpdatedState(workingPanelOrder)
     val slotHitPaddingPx = with(density) { 10.dp.toPx() }
@@ -232,7 +240,34 @@ fun FunctionsPanel(
 
     val topPadding = 54.dp
     val bottomPadding = (70 + bottomOffset + navBarBottomDp).dp
-    val gridState = rememberLazyGridState()
+    val scrollState = rememberScrollState()
+
+    val tileShape = remember { RoundedCornerShape(18.dp) }
+    val tileTintColor = if (isGlassTheme) glassConfig.surfaceTintColor else Color(theme.keyBackgroundColor)
+    val tileGlassConfig = remember(glassConfig, tileTintColor) {
+        glassConfig.copy(surfaceTintColor = tileTintColor)
+    }
+    val tileFallbackBgColor = remember(theme.keyBackgroundColor, theme.keysOpacity) {
+        val baseColor = Color(theme.keyBackgroundColor)
+        if (baseColor.alpha == 0f || baseColor == Color.Transparent) {
+            Color.Transparent
+        } else {
+            baseColor.copy(alpha = (baseColor.alpha * theme.keysOpacity).coerceIn(0f, 1f))
+        }
+    }
+    val tileBehindColor = remember(theme) { keyboardGlassBehindColor(theme) }
+    val tileIconColor = rememberAdaptiveGlassContentColor(
+        preferredContentColor = Color(theme.keyboardIconTint),
+        tintColor = tileTintColor,
+        config = tileGlassConfig,
+        behindColor = tileBehindColor
+    )
+    val tileTextColor = remember(theme.keyTextColor) { Color(theme.keyTextColor) }
+    val tileBorderStroke = rememberKeyBorderStroke(theme)
+    val stablePanelItems = remember(workingPanelOrder) {
+        val extras = workingPanelOrder.filter { it !in QuickActionId.DEFAULT_PANEL_ORDER }
+        if (extras.isEmpty()) QuickActionId.DEFAULT_PANEL_ORDER else QuickActionId.DEFAULT_PANEL_ORDER + extras
+    }
 
     CompositionLocalProvider(
         LocalAppBackdrop provides if (glassConfig.globalEnabled) combinedBackdrop else parentBackdrop,
@@ -243,7 +278,7 @@ fun FunctionsPanel(
                 .fillMaxSize()
                 .background(Color.Transparent)
                 .onGloballyPositioned { coords ->
-                    rootCoords = coords
+                    coordsHolder.rootCoords = coords
                 }
         ) {
             Box(
@@ -253,29 +288,37 @@ fun FunctionsPanel(
                         if (glassConfig.globalEnabled) Modifier.layerBackdrop(scrollBackdrop) else Modifier
                     )
             ) {
-                LazyVerticalGrid(
-                    state = gridState,
-                    columns = GridCells.Fixed(4),
-                    userScrollEnabled = !isDragging,
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
                         .onGloballyPositioned { coords ->
-                            gridCoords = coords
+                            coordsHolder.gridCoords = coords
                         }
                         .pointerInput(viewModel) {
                             detectDragGesturesAfterLongPress(
                                 onDragStart = { startOffsetInGrid ->
-                                    val root = rootCoords ?: return@detectDragGesturesAfterLongPress
-                                    val grid = gridCoords ?: return@detectDragGesturesAfterLongPress
+                                    val root = coordsHolder.rootCoords ?: return@detectDragGesturesAfterLongPress
+                                    val grid = coordsHolder.gridCoords ?: return@detectDragGesturesAfterLongPress
                                     if (!root.isAttached || !grid.isAttached) return@detectDragGesturesAfterLongPress
 
                                     val startInRoot = root.localPositionOf(grid, startOffsetInGrid)
                                     val currentOrder = latestWorkingOrder
+                                    val currentBounds = HashMap<QuickActionId, Rect>(currentOrder.size)
+                                    currentOrder.forEach { id ->
+                                        val itemCoords = coordsHolder.itemCoords[id]
+                                        if (itemCoords != null && itemCoords.isAttached) {
+                                            currentBounds[id] = root.localBoundingBoxOf(
+                                                sourceCoordinates = itemCoords,
+                                                clipBounds = false
+                                            )
+                                        }
+                                    }
+
                                     val hitAction = currentOrder.firstOrNull { actionId ->
-                                        itemBoundsInRoot[actionId]?.contains(startInRoot) == true
+                                        currentBounds[actionId]?.contains(startInRoot) == true
                                     } ?: return@detectDragGesturesAfterLongPress
 
-                                    val hitRect = itemBoundsInRoot[hitAction]
+                                    val hitRect = currentBounds[hitAction]
                                     dragTouchOffsetInItem = if (hitRect != null) {
                                         startInRoot - hitRect.center
                                     } else {
@@ -283,9 +326,9 @@ fun FunctionsPanel(
                                     }
 
                                     // Congelar la geometría de las casillas de la cuadrícula al inicio del gesto
-                                    frozenGridSlotRects.clear()
+                                    coordsHolder.frozenGridSlotRects.clear()
                                     currentOrder.forEach { id ->
-                                        itemBoundsInRoot[id]?.let { frozenGridSlotRects.add(it) }
+                                        currentBounds[id]?.let { coordsHolder.frozenGridSlotRects.add(it) }
                                     }
 
                                     initialDragOrder = currentOrder
@@ -296,8 +339,8 @@ fun FunctionsPanel(
                                 },
                                 onDrag = { change, _ ->
                                     val activeDragged = draggedAction ?: return@detectDragGesturesAfterLongPress
-                                    val root = rootCoords ?: return@detectDragGesturesAfterLongPress
-                                    val grid = gridCoords ?: return@detectDragGesturesAfterLongPress
+                                    val root = coordsHolder.rootCoords ?: return@detectDragGesturesAfterLongPress
+                                    val grid = coordsHolder.gridCoords ?: return@detectDragGesturesAfterLongPress
                                     if (!root.isAttached || !grid.isAttached) return@detectDragGesturesAfterLongPress
 
                                     change.consume()
@@ -306,7 +349,12 @@ fun FunctionsPanel(
 
                                     // 1. Verificar si el dedo está sobre alguno de los 3 espacios de la Barra de Sugerencias
                                     val hitBarSlot = (0 until QuickActionId.BAR_SLOT_COUNT).firstOrNull { slotIdx ->
-                                        val rect = barSlotBoundsInRoot[slotIdx] ?: return@firstOrNull false
+                                        val slotCoords = coordsHolder.barSlotCoords[slotIdx] ?: return@firstOrNull false
+                                        if (!slotCoords.isAttached) return@firstOrNull false
+                                        val rect = root.localBoundingBoxOf(
+                                            sourceCoordinates = slotCoords,
+                                            clipBounds = false
+                                        )
                                         rect.inflate(slotHitPaddingPx).contains(pointerInRoot)
                                     }
 
@@ -327,7 +375,7 @@ fun FunctionsPanel(
                                     }
 
                                     // 2. Verificar si el dedo está sobre otra casilla de la cuadrícula del Panel
-                                    val targetGridIndex = frozenGridSlotRects.indexOfFirst { slotRect ->
+                                    val targetGridIndex = coordsHolder.frozenGridSlotRects.indexOfFirst { slotRect ->
                                         slotRect.contains(pointerInRoot)
                                     }
                                     if (targetGridIndex != -1 && targetGridIndex in workingPanelOrder.indices) {
@@ -364,66 +412,114 @@ fun FunctionsPanel(
                                     hoveredBarSlot = null
                                 }
                             )
-                        },
-                    contentPadding = PaddingValues(
-                        start = 12.dp,
-                        end = 12.dp,
-                        top = topPadding,
-                        bottom = bottomPadding
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                        }
+                        .verticalScroll(scrollState, enabled = !isDragging)
                 ) {
-                    items(
-                        items = workingPanelOrder,
-                        key = { it.key }
-                    ) { actionId ->
-                        val visuals = actionId.resolveVisuals(
-                            currentLocale = currentLocale,
-                            isQwerty = isQwerty,
-                            isFloatingMode = isFloatingMode,
-                            isSplitMode = isSplitMode,
-                            isOneHandedMode = isOneHandedMode,
-                            isIncognitoMode = isIncognitoMode
-                        )
-                        val isBeingDragged = draggedAction == actionId
-                        val isInSuggestionsBar = isDragging && actionId in barQuickActions
+                    val columns = 4
+                    val horizontalPaddingDp = 12.dp
+                    val horizontalSpacingDp = 8.dp
+                    val verticalSpacingDp = 16.dp
+                    val cellWidthDp = ((maxWidth - horizontalPaddingDp * 2 - horizontalSpacingDp * (columns - 1)) / columns)
+                        .coerceAtLeast(1.dp)
+                    val horizontalPaddingPx = with(density) { horizontalPaddingDp.roundToPx() }
+                    val topPaddingPx = with(density) { topPadding.roundToPx() }
+                    val horizontalSpacingPx = with(density) { horizontalSpacingDp.roundToPx() }
+                    val verticalSpacingPx = with(density) { verticalSpacingDp.roundToPx() }
+                    val cellWidthPx = with(density) { cellWidthDp.roundToPx() }
+                    val defaultRowHeightPx = with(density) { 80.dp.roundToPx() }
+                    var measuredRowHeightPx by remember { mutableIntStateOf(defaultRowHeightPx) }
 
-                        Box(
-                            modifier = Modifier
-                                .animateItem(
-                                    placementSpec = spring(
-                                        dampingRatio = 0.78f,
-                                        stiffness = 520f
+                    val rowCount = (workingPanelOrder.size + columns - 1) / columns
+                    val totalGridHeightDp = with(density) {
+                        val contentH = if (rowCount > 0) {
+                            rowCount * measuredRowHeightPx + (rowCount - 1) * verticalSpacingPx
+                        } else {
+                            0
+                        }
+                        contentH.toDp()
+                    } + topPadding + bottomPadding
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(totalGridHeightDp)
+                    ) {
+                        stablePanelItems.forEach { actionId ->
+                            val slotIndex = workingPanelOrder.indexOf(actionId)
+                            if (slotIndex >= 0) {
+                                key(actionId.key) {
+                                    val visuals = actionId.resolveVisuals(
+                                        currentLocale = currentLocale,
+                                        isQwerty = isQwerty,
+                                        isFloatingMode = isFloatingMode,
+                                        isSplitMode = isSplitMode,
+                                        isOneHandedMode = isOneHandedMode,
+                                        isIncognitoMode = isIncognitoMode
                                     )
-                                )
-                                .onGloballyPositioned { coords ->
-                                    val root = rootCoords
-                                    if (root != null && root.isAttached && coords.isAttached) {
-                                        itemBoundsInRoot[actionId] = root.localBoundingBoxOf(
-                                            sourceCoordinates = coords,
-                                            clipBounds = false
+                                    val isBeingDragged = draggedAction == actionId
+                                    val isInSuggestionsBar = isDragging && actionId in barQuickActions
+
+                                    val targetOffset = IntOffset(
+                                        x = horizontalPaddingPx + (slotIndex % columns) * (cellWidthPx + horizontalSpacingPx),
+                                        y = topPaddingPx + (slotIndex / columns) * (measuredRowHeightPx + verticalSpacingPx)
+                                    )
+                                    val offsetAnim = remember { Animatable(targetOffset, IntOffset.VectorConverter) }
+                                    var lastSlotIndex by remember { mutableIntStateOf(slotIndex) }
+
+                                    LaunchedEffect(targetOffset, slotIndex) {
+                                        if (lastSlotIndex != slotIndex) {
+                                            lastSlotIndex = slotIndex
+                                            offsetAnim.animateTo(
+                                                targetValue = targetOffset,
+                                                animationSpec = spring(
+                                                    dampingRatio = 0.78f,
+                                                    stiffness = 520f
+                                                )
+                                            )
+                                        } else if (offsetAnim.value != targetOffset) {
+                                            offsetAnim.snapTo(targetOffset)
+                                        }
+                                    }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .width(cellWidthDp)
+                                            .offset { offsetAnim.value }
+                                            .onSizeChanged { size ->
+                                                if (size.height > measuredRowHeightPx) {
+                                                    measuredRowHeightPx = size.height
+                                                }
+                                            }
+                                            .onGloballyPositioned { coords ->
+                                                coordsHolder.itemCoords[actionId] = coords
+                                            }
+                                            .alpha(if (isBeingDragged) 0.25f else 1f)
+                                    ) {
+                                        FunctionItem(
+                                            icon = visuals.icon,
+                                            label = visuals.label,
+                                            clickEnabled = !isDragging,
+                                            isPinnedToBarHint = isInSuggestionsBar,
+                                            accentColor = accentColor,
+                                            backdrop = parentBackdrop,
+                                            shape = tileShape,
+                                            tileGlassConfig = tileGlassConfig,
+                                            fallbackBgColor = tileFallbackBgColor,
+                                            iconColor = tileIconColor,
+                                            textColor = tileTextColor,
+                                            borderStroke = tileBorderStroke,
+                                            onClick = {
+                                                actionId.execute(
+                                                    context = context,
+                                                    viewModel = viewModel,
+                                                    onSettings = onSettings
+                                                )
+                                            },
+                                            theme = theme
                                         )
                                     }
                                 }
-                                .alpha(if (isBeingDragged) 0.25f else 1f)
-                        ) {
-                            FunctionItem(
-                                icon = visuals.icon,
-                                label = visuals.label,
-                                clickEnabled = !isDragging,
-                                isPinnedToBarHint = isInSuggestionsBar,
-                                accentColor = accentColor,
-                                backdrop = parentBackdrop,
-                                onClick = {
-                                    actionId.execute(
-                                        context = context,
-                                        viewModel = viewModel,
-                                        onSettings = onSettings
-                                    )
-                                },
-                                theme = theme
-                            )
+                            }
                         }
                     }
                 }
@@ -482,13 +578,7 @@ fun FunctionsPanel(
                         theme = theme,
                         accentColor = accentColor,
                         onSlotPositioned = { slotIndex, coords ->
-                            val root = rootCoords
-                            if (root != null && root.isAttached && coords.isAttached) {
-                                barSlotBoundsInRoot[slotIndex] = root.localBoundingBoxOf(
-                                    sourceCoordinates = coords,
-                                    clipBounds = false
-                                )
-                            }
+                            coordsHolder.barSlotCoords[slotIndex] = coords
                         }
                     )
                 } else {
@@ -816,32 +906,44 @@ fun FunctionItem(
     clickEnabled: Boolean = true,
     isPinnedToBarHint: Boolean = false,
     accentColor: Color = Color.Unspecified,
-    backdrop: Backdrop = LocalAppBackdrop.current
+    backdrop: Backdrop = LocalAppBackdrop.current,
+    shape: RoundedCornerShape = remember { RoundedCornerShape(18.dp) },
+    tileGlassConfig: GlassEffectConfig? = null,
+    fallbackBgColor: Color = Color.Unspecified,
+    iconColor: Color = Color.Unspecified,
+    textColor: Color = Color.Unspecified,
+    borderStroke: BorderStroke? = rememberKeyBorderStroke(theme),
 ) {
     val context = LocalContext.current
-    val shape = remember { RoundedCornerShape(18.dp) }
-    val baseGlassConfig = LocalGlassEffectConfig.current
-    val isGlassTheme = theme.id == "glass"
-    val tintColor = if (isGlassTheme) baseGlassConfig.surfaceTintColor else Color(theme.keyBackgroundColor)
-    val tileGlassConfig = remember(baseGlassConfig, tintColor) {
-        baseGlassConfig.copy(surfaceTintColor = tintColor)
+    val resolvedTileGlassConfig = tileGlassConfig ?: run {
+        val baseGlassConfig = LocalGlassEffectConfig.current
+        val isGlassTheme = theme.id == "glass"
+        val tintColor = if (isGlassTheme) baseGlassConfig.surfaceTintColor else Color(theme.keyBackgroundColor)
+        remember(baseGlassConfig, tintColor) {
+            baseGlassConfig.copy(surfaceTintColor = tintColor)
+        }
     }
-
-    val baseColor = Color(theme.keyBackgroundColor)
-    val fallbackBgColor = if (baseColor.alpha == 0f || baseColor == Color.Transparent) {
-        Color.Transparent
+    val resolvedFallbackBgColor = if (fallbackBgColor != Color.Unspecified) {
+        fallbackBgColor
     } else {
-        baseColor.copy(alpha = (baseColor.alpha * theme.keysOpacity).coerceIn(0f, 1f))
+        val baseColor = Color(theme.keyBackgroundColor)
+        if (baseColor.alpha == 0f || baseColor == Color.Transparent) {
+            Color.Transparent
+        } else {
+            baseColor.copy(alpha = (baseColor.alpha * theme.keysOpacity).coerceIn(0f, 1f))
+        }
     }
-    val iconColor = rememberAdaptiveGlassContentColor(
-        preferredContentColor = Color(theme.keyboardIconTint),
-        tintColor = tintColor,
-        config = tileGlassConfig,
-        behindColor = keyboardGlassBehindColor(theme)
-    )
-    val textColor = Color(theme.keyTextColor)
-
-    val borderStroke = rememberKeyBorderStroke(theme)
+    val resolvedIconColor = if (iconColor != Color.Unspecified) {
+        iconColor
+    } else {
+        rememberAdaptiveGlassContentColor(
+            preferredContentColor = Color(theme.keyboardIconTint),
+            tintColor = resolvedTileGlassConfig.surfaceTintColor,
+            config = resolvedTileGlassConfig,
+            behindColor = keyboardGlassBehindColor(theme)
+        )
+    }
+    val resolvedTextColor = if (textColor != Color.Unspecified) textColor else Color(theme.keyTextColor)
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -857,17 +959,18 @@ fun FunctionItem(
                 enabled = clickEnabled,
                 dimWhenDisabled = false,
                 backdrop = backdrop,
-                config = tileGlassConfig,
+                config = resolvedTileGlassConfig,
                 shape = shape,
                 highlightAlpha = 0.30f,
                 pressScaleDp = 3.dp,
-                fallbackColor = fallbackBgColor,
+                pressDelayMillis = 75L,
+                fallbackColor = resolvedFallbackBgColor,
                 modifier = Modifier
                     .size(56.dp)
                     .then(
                         if (isPinnedToBarHint && accentColor != Color.Unspecified) {
                             Modifier.border(1.dp, accentColor.copy(alpha = 0.55f), shape)
-                        } else if (!tileGlassConfig.globalEnabled && borderStroke != null) {
+                        } else if (!resolvedTileGlassConfig.globalEnabled && borderStroke != null) {
                             Modifier.border(borderStroke, shape)
                         } else {
                             Modifier
@@ -877,7 +980,7 @@ fun FunctionItem(
                 QuickActionIconView(
                     icon = icon,
                     contentDescription = null,
-                    tint = iconColor,
+                    tint = resolvedIconColor,
                     modifier = Modifier.size(24.dp)
                 )
             }
@@ -896,7 +999,7 @@ fun FunctionItem(
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            color = textColor,
+            color = resolvedTextColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center

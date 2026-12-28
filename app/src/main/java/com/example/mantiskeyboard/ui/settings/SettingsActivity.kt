@@ -296,11 +296,14 @@ fun SettingsScreen(onBack: () -> Unit) {
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         uri?.let { sourceUri ->
-            if (!BackupManager.isMantisDataFile(context, sourceUri)) {
-                Toast.makeText(context, R.string.backup_invalid_file, Toast.LENGTH_LONG).show()
-                return@rememberLauncherForActivityResult
-            }
             scope.launch {
+                val isValid = withContext(Dispatchers.IO) {
+                    BackupManager.isMantisDataFile(context, sourceUri)
+                }
+                if (!isValid) {
+                    Toast.makeText(context, R.string.backup_invalid_file, Toast.LENGTH_LONG).show()
+                    return@launch
+                }
                 val encrypted = withContext(Dispatchers.IO) {
                     BackupManager.isEncryptedBackup(context, sourceUri)
                 }

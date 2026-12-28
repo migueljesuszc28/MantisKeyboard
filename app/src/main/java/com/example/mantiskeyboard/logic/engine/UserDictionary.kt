@@ -114,15 +114,26 @@ class UserDictionary(private val context: Context) {
         evictOldAutoLearnedWords()
     }
 
+    private val saveJobLock = Any()
+    private val fileWriteLock = Any()
+
     fun saveUserDictionaryDebounced() {
-        saveJob?.cancel()
-        saveJob = ioScope.launch {
-            delay(DEBOUNCE_DELAY_MS)
-            saveUserDictionaryNow()
+        synchronized(saveJobLock) {
+            saveJob?.cancel()
+            saveJob = ioScope.launch {
+                delay(DEBOUNCE_DELAY_MS)
+                saveUserDictionaryNow()
+            }
         }
     }
 
     fun saveUserDictionaryNow() {
+        synchronized(fileWriteLock) {
+            saveUserDictionaryLocked()
+        }
+    }
+
+    private fun saveUserDictionaryLocked() {
         val now = System.currentTimeMillis()
         val entriesSnapshot = rwLock.read {
             val list = ArrayList<Quadruple<String, Int, Long, Int>>(userWordsMap.size + pendingTimestamps.size)
@@ -267,6 +278,55 @@ class UserDictionary(private val context: Context) {
         if (modified) {
             saveUserDictionaryDebounced()
         }
+    }
+
+    fun updateUserWord(oldWord: String, newWord: String, immediateSave: Boolean = false): Boolean {
+        val oldLower = oldWord.lowercase(Locale.ROOT).trim()
+        val newTrimmed = newWord.trim()
+        val newLower = newTrimmed.lowercase(Locale.ROOT)
+        if (oldLower.isEmpty() || newLower.isEmpty() || !WordSanitizer.hasLetter(newTrimmed)) {
+            return false
+        }
+
+        val modified = rwLock.write {
+            val existingOld = userWordsMap[oldLower]
+            val preservedFreq = maxOf(existingOld?.frequency ?: 380, 380)
+            val preservedTimestamp = existingOld?.timestamp ?: System.currentTimeMillis()
+
+            if (oldLower != newLower) {
+                if (userWordsMap.remove(oldLower) != null) {
+                    unmarkAndPruneLocked(oldLower)
+                }
+                wordCounts.remove(oldLower)
+                fastUserWords.remove(oldLower)
+                fastWordCounts.remove(oldLower)
+                pendingTimestamps.remove(oldLower)
+            }
+
+            val existingTarget = userWordsMap[newLower]
+            val effectiveFreq = if (existingTarget != null) {
+                maxOf(existingTarget.frequency, preservedFreq)
+            } else {
+                preservedFreq
+            }
+            if (existingTarget == null) {
+                evictIfOverCapacity()
+            }
+            pendingTimestamps.remove(newLower)
+            insertLocked(newLower, effectiveFreq, isUser = true, originalWord = newTrimmed)
+            userWordsMap[newLower] = UserWordData(effectiveFreq, preservedTimestamp, originalWord = newTrimmed)
+            fastUserWords[newLower] = true
+            true
+        }
+
+        if (modified) {
+            if (immediateSave) {
+                saveUserDictionaryNow()
+            } else {
+                saveUserDictionaryDebounced()
+            }
+        }
+        return modified
     }
 
     fun removeUserWords(words: Collection<String>, immediateSave: Boolean = false): Boolean {

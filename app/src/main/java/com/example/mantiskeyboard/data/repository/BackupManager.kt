@@ -161,6 +161,8 @@ object BackupManager {
         ThemeUtils.GLASS_PREVIOUS_LIQUID_OPACITY.name,
         ThemeUtils.GLASS_DEPTH_EFFECT.name,
         ThemeUtils.GLASS_CHROMATIC_ABERRATION.name,
+        ThemeUtils.GLASS_GYROSCOPE_HIGHLIGHT.name,
+        ThemeUtils.GLASS_GYROSCOPE_SURFACE_SHEEN.name,
         ThemeUtils.CUSTOM_FONT_PATH.name,
         ThemeUtils.FLOATING_KEYBOARD_ENABLED.name,
         ThemeUtils.FLOATING_KEYBOARD_X.name,
@@ -619,9 +621,9 @@ object BackupManager {
                 try {
                     val credsJson = String(bytes, Charsets.UTF_8)
                     val credentials = ThemeUtils.json.decodeFromString<List<CredentialItem>>(credsJson)
-                    credentials.forEach { item ->
-                        CredentialsManager.saveCredential(context, item)
-                        credentialsCount++
+                    if (credentials.isNotEmpty()) {
+                        CredentialsManager.saveCredentialsBatch(context, credentials)
+                        credentialsCount = credentials.size
                     }
                 } catch (e: Exception) {
                     Log.e(TAG, "Error restaurando credenciales", e)

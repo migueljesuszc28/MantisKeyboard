@@ -35,7 +35,7 @@ class KeyPreviewManager(private val context: Context) {
         private const val MAX_SLOTS = 4
         private const val ENTRY_DURATION_MS = 55L
         private const val EXIT_DURATION_MS = 60L
-        private const val IDLE_DISMISS_DELAY_MS = 1500L
+        private const val IDLE_DISMISS_DELAY_MS = 30_000L
     }
 
     private class PreviewSlot {
@@ -410,6 +410,7 @@ class KeyPreviewManager(private val context: Context) {
     }
 
     fun release() {
+        mainHandler.removeCallbacksAndMessages(null)
         for (i in 0 until MAX_SLOTS) {
             slots[i].reset()
         }

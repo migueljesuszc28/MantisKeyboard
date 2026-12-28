@@ -146,8 +146,8 @@ private val SYMBOL_CATEGORIES: List<Pair<Int, List<String>>> = listOf(
     R.string.symbol_cat_bullets to listOf(
         "•", "·", "‣", "◦", "★", "☆", "✓", "✗", "✔", "✘", "♥", "♦", "♣", "♠", "©", "®", "™", "§", "¶", "†", "‡", "№", "…"
     ),
-    R.string.symbol_cat_special to LayoutRegistry.symbolPages["special"].orEmpty().distinct(),
-    R.string.symbol_cat_extra to LayoutRegistry.symbolPages["extra"].orEmpty().distinct()
+    R.string.symbol_cat_special to LayoutRegistry.specialSymbols.distinct(),
+    R.string.symbol_cat_extra to LayoutRegistry.extraSymbols.distinct()
 )
 
 private val EmptyStringFlow = MutableStateFlow("")
@@ -1151,11 +1151,10 @@ fun EmojiCategoryTabs(
             ) {
                 val horizontalPadding = 4.dp
                 val availableWidth = (maxWidth - horizontalPadding * 2).coerceAtLeast(0.dp)
-                val tabWidth = maxOf(34.dp, availableWidth / categories.size)
-                val pillWidth = (tabWidth - 4.dp).coerceIn(28.dp, 38.dp)
-                val pillHeight = 32.dp
+                val tabWidth = maxOf(36.dp, availableWidth / categories.size)
+                val pillSize = 34.dp
                 val tabWidthPx = with(density) { tabWidth.toPx() }
-                val pillWidthPx = with(density) { pillWidth.toPx() }
+                val pillWidthPx = with(density) { pillSize.toPx() }
                 val containerWidthPx = with(density) { maxWidth.toPx() }
                 val horizontalPaddingPx = with(density) { horizontalPadding.toPx() }
 
@@ -1206,8 +1205,8 @@ fun EmojiCategoryTabs(
                                 .graphicsLayer {
                                     translationX = animatedTabIndex * tabWidthPx + (tabWidthPx - pillWidthPx) / 2f
                                 }
-                                .size(width = pillWidth, height = pillHeight)
-                                .background(color = selectedPillBg, shape = RoundedCornerShape(16.dp))
+                                .size(pillSize)
+                                .background(color = selectedPillBg, shape = CircleShape)
                         )
 
                         Row(

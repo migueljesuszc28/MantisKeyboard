@@ -9,6 +9,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -18,6 +19,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import com.example.mantiskeyboard.data.repository.ThemeUtils
+import com.example.mantiskeyboard.ui.component.GlassEffectConfig
+import com.example.mantiskeyboard.ui.component.GlassStyle
+import com.example.mantiskeyboard.ui.component.LocalGlassTiltDeltaState
+import com.example.mantiskeyboard.ui.component.rememberGlassTiltDeltaState
+import com.example.mantiskeyboard.ui.component.rememberSavedGlassEffectConfig
 
 private val DarkColorScheme = darkColorScheme(
     primary = Color.White,
@@ -91,7 +97,8 @@ fun MantisKeyboardTheme(
 ) {
     val context = LocalContext.current
     val initialAppTheme = remember(context) { ThemeUtils.getAppThemeSync(context) }
-    val appTheme by ThemeUtils.getAppThemeFlow(context).collectAsState(initial = initialAppTheme)
+    val appThemeFlow = remember(context) { ThemeUtils.getAppThemeFlow(context) }
+    val appTheme by appThemeFlow.collectAsState(initial = initialAppTheme)
 
     val isDark = when (appTheme) {
         "light" -> false
@@ -121,9 +128,23 @@ fun MantisKeyboardTheme(
         }
     }
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = getTypography(),
-        content = content
+    val savedGlassConfig = if (view.isInEditMode) {
+        GlassEffectConfig()
+    } else {
+        rememberSavedGlassEffectConfig()
+    }
+    val glassTiltDeltaState = rememberGlassTiltDeltaState(
+        enabled = !view.isInEditMode &&
+            savedGlassConfig.globalEnabled &&
+            savedGlassConfig.gyroscopeHighlightEnabled &&
+            savedGlassConfig.style != GlassStyle.TRANSPARENT
     )
+
+    CompositionLocalProvider(LocalGlassTiltDeltaState provides glassTiltDeltaState) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = getTypography(),
+            content = content
+        )
+    }
 }

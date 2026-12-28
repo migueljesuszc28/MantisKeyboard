@@ -8,6 +8,7 @@ import android.util.Log
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import com.example.mantiskeyboard.data.repository.TextShortcutsManager
 import com.example.mantiskeyboard.logic.engine.PredictionEngine
@@ -19,7 +20,6 @@ import com.example.mantiskeyboard.logic.managers.KeyboardSoundSynthesizer
 import com.example.mantiskeyboard.ui.keyboard.components.KeyboardLayoutEngine
 import com.example.mantiskeyboard.ui.keyboard.components.KeyboardView
 import java.text.BreakIterator
-import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Encapsula y desacopla la lógica de manipulación de texto, autocorrección
@@ -33,6 +33,27 @@ class TextEditingEngine(
 
     companion object {
         private const val TAG = "TextEditingEngine"
+        private const val MAX_UNDO_STACK_SIZE = 50
+        private const val MAX_UNDO_SNAPSHOT_CHARS = 2_000
+        private const val UNDO_COALESCE_TIMEOUT_MS = 1000L
+        private const val UNDO_DELETE_CHUNK_CHARS = 12
+        private val PUNCTUATION_STRINGS = setOf(".", ",", "!", "?", ";", ":")
+
+        private fun isBoundaryChar(ch: Char): Boolean = when (ch) {
+            '.', ',', '!', '?', ';', ':', '\n' -> true
+            else -> ch.isWhitespace()
+        }
+
+        private fun extractLastToken(text: String): String {
+            var end = text.length
+            while (end > 0 && text[end - 1].isWhitespace()) end--
+            if (end == 0) return ""
+            var start = end - 1
+            while (start >= 0 && text[start] != ' ' && text[start] != '\n' && text[start] != '\t') {
+                start--
+            }
+            return text.substring(start + 1, end)
+        }
         private val charBreakIterator: ThreadLocal<BreakIterator> = ThreadLocal.withInitial {
             BreakIterator.getCharacterInstance()
         }
@@ -82,7 +103,28 @@ class TextEditingEngine(
             dy > 0 -> KeyEvent.KEYCODE_DPAD_DOWN
             else -> return false
         }
+        if (!canMoveCursorDirection(ic, dx, dy)) {
+            return false
+        }
         return sendNavigationKeyWithOptionalShift(ic, keyCode, extendSelection)
+    }
+
+    private fun canMoveCursorDirection(ic: InputConnection, dx: Int, dy: Int): Boolean {
+        val surrounding = safeGetSurroundingOrNull(ic, 1, 1)
+        if (surrounding != null) {
+            val hasSelection = surrounding.selected.isNotEmpty()
+            return when {
+                dx < 0 || dy < 0 -> hasSelection || surrounding.before.isNotEmpty()
+                dx > 0 || dy > 0 -> hasSelection || surrounding.after.isNotEmpty()
+                else -> false
+            }
+        }
+        if (!safeGetSelectedText(ic).isNullOrEmpty()) return true
+        return when {
+            dx < 0 || dy < 0 -> !safeGetTextBeforeCursor(ic, 1).isNullOrEmpty()
+            dx > 0 || dy > 0 -> !safeGetTextAfterCursor(ic, 1).isNullOrEmpty()
+            else -> false
+        }
     }
 
     fun moveCursorLineEdge(ic: InputConnection, toEnd: Boolean, extendSelection: Boolean): Boolean {
@@ -129,6 +171,343 @@ class TextEditingEngine(
         }
     }
 
+    data class UndoSnapshot(
+        val text: String,
+        val selectionStart: Int,
+        val selectionEnd: Int
+    )
+
+    private enum class UndoEditKind { NONE, TYPING, DELETING }
+
+    private val undoStack = ArrayDeque<UndoSnapshot>()
+    private val redoStack = ArrayDeque<UndoSnapshot>()
+    private var lastUndoEditKind = UndoEditKind.NONE
+    private var lastUndoRecordUptimeMs = 0L
+    private var startNewTypingGroupOnNextChar = false
+    private var coalescedDeleteCount = 0
+
+    private data class CachedAutocorrect(
+        val typedWord: String,
+        val prev1: String,
+        val prev2: String,
+        val correctedText: String?
+    )
+
+    @Volatile
+    private var cachedAutocorrect: CachedAutocorrect? = null
+
+    fun cacheAutocorrection(typedWord: String, prev1: String, prev2: String, correctedText: String?) {
+        cachedAutocorrect = CachedAutocorrect(typedWord, prev1, prev2, correctedText)
+    }
+
+    fun clearAutocorrectionCache() {
+        cachedAutocorrect = null
+    }
+
+    fun clearUndoHistory() {
+        undoStack.clear()
+        redoStack.clear()
+        breakUndoCoalescing()
+    }
+
+    fun breakUndoCoalescing() {
+        lastUndoEditKind = UndoEditKind.NONE
+        startNewTypingGroupOnNextChar = false
+        coalescedDeleteCount = 0
+    }
+
+    fun recordUndoBeforeChar(ic: InputConnection, text: String, isPasswordField: Boolean = false) {
+        if (isPasswordField || text.isEmpty()) return
+        val now = SystemClock.uptimeMillis()
+        val isBoundary = text.length > 1 || isBoundaryChar(text[0])
+        val shouldCapture = lastUndoEditKind != UndoEditKind.TYPING ||
+            startNewTypingGroupOnNextChar ||
+            (now - lastUndoRecordUptimeMs) > UNDO_COALESCE_TIMEOUT_MS
+
+        if (shouldCapture) {
+            pushUndoSnapshot(captureEditorSnapshot(ic))
+        } else {
+            redoStack.clear()
+        }
+        lastUndoEditKind = UndoEditKind.TYPING
+        lastUndoRecordUptimeMs = now
+        startNewTypingGroupOnNextChar = isBoundary
+        coalescedDeleteCount = 0
+    }
+
+    fun recordUndoBeforeDelete(
+        ic: InputConnection,
+        isPasswordField: Boolean = false,
+        knownHasSelection: Boolean? = null
+    ) {
+        if (isPasswordField) return
+        val now = SystemClock.uptimeMillis()
+        val baseShouldCapture = lastUndoEditKind != UndoEditKind.DELETING ||
+            coalescedDeleteCount >= UNDO_DELETE_CHUNK_CHARS ||
+            (now - lastUndoRecordUptimeMs) > UNDO_COALESCE_TIMEOUT_MS
+
+        if (knownHasSelection != null && !knownHasSelection && !baseShouldCapture) {
+            redoStack.clear()
+            coalescedDeleteCount++
+            lastUndoEditKind = UndoEditKind.DELETING
+            lastUndoRecordUptimeMs = now
+            startNewTypingGroupOnNextChar = false
+            return
+        }
+
+        val current = captureEditorSnapshot(ic) ?: return
+        val hasSelection = knownHasSelection ?: (current.selectionStart != current.selectionEnd)
+        val shouldCapture = hasSelection || baseShouldCapture
+
+        if (shouldCapture) {
+            pushUndoSnapshot(current)
+            coalescedDeleteCount = 1
+        } else {
+            redoStack.clear()
+            coalescedDeleteCount++
+        }
+        lastUndoEditKind = UndoEditKind.DELETING
+        lastUndoRecordUptimeMs = now
+        startNewTypingGroupOnNextChar = false
+    }
+
+    fun recordUndoBeforeAtomicEdit(ic: InputConnection, isPasswordField: Boolean = false) {
+        if (isPasswordField) return
+        pushUndoSnapshot(captureEditorSnapshot(ic))
+        breakUndoCoalescing()
+    }
+
+    private fun pushUndoSnapshot(snapshot: UndoSnapshot?) {
+        if (snapshot == null) return
+        redoStack.clear()
+        if (undoStack.lastOrNull() == snapshot) return
+        if (undoStack.size >= MAX_UNDO_STACK_SIZE) {
+            undoStack.removeFirst()
+        }
+        undoStack.addLast(snapshot)
+    }
+
+    fun performUndo(ic: InputConnection): Boolean {
+        breakUndoCoalescing()
+        lastAutoCorrection = null
+        lastUndoneCorrection = null
+        lastSwipedWord = null
+        lastKeyWasSpace = false
+
+        val current = captureEditorSnapshot(ic)
+        if (current != null) {
+            while (undoStack.isNotEmpty()) {
+                val target = undoStack.removeLast()
+                if (target.text != current.text ||
+                    target.selectionStart != current.selectionStart ||
+                    target.selectionEnd != current.selectionEnd
+                ) {
+                    if (applySnapshotDiff(ic, current, target)) {
+                        if (redoStack.size >= MAX_UNDO_STACK_SIZE) {
+                            redoStack.removeFirst()
+                        }
+                        redoStack.addLast(current)
+                        return true
+                    } else {
+                        undoStack.addLast(target)
+                        break
+                    }
+                }
+            }
+        }
+        return performSystemUndoRedoFallback(ic, isUndo = true, beforeSnapshot = current)
+    }
+
+    fun performRedo(ic: InputConnection): Boolean {
+        breakUndoCoalescing()
+        lastAutoCorrection = null
+        lastUndoneCorrection = null
+        lastSwipedWord = null
+        lastKeyWasSpace = false
+
+        val current = captureEditorSnapshot(ic)
+        if (current != null) {
+            while (redoStack.isNotEmpty()) {
+                val target = redoStack.removeLast()
+                if (target.text != current.text ||
+                    target.selectionStart != current.selectionStart ||
+                    target.selectionEnd != current.selectionEnd
+                ) {
+                    if (applySnapshotDiff(ic, current, target)) {
+                        if (undoStack.size >= MAX_UNDO_STACK_SIZE) {
+                            undoStack.removeFirst()
+                        }
+                        undoStack.addLast(current)
+                        return true
+                    } else {
+                        redoStack.addLast(target)
+                        break
+                    }
+                }
+            }
+        }
+        return performSystemUndoRedoFallback(ic, isUndo = false, beforeSnapshot = current)
+    }
+
+    private fun performSystemUndoRedoFallback(
+        ic: InputConnection,
+        isUndo: Boolean,
+        beforeSnapshot: UndoSnapshot?
+    ): Boolean {
+        val actionId = if (isUndo) android.R.id.undo else android.R.id.redo
+        val handled = try {
+            ic.performContextMenuAction(actionId)
+        } catch (t: Throwable) {
+            Log.w(TAG, "performContextMenuAction($actionId) failed", t)
+            false
+        }
+        if (handled) {
+            val afterContextAction = captureEditorSnapshot(ic)
+            if (beforeSnapshot == null || afterContextAction == null || afterContextAction.text != beforeSnapshot.text) {
+                return true
+            }
+        }
+        val ctrlMeta = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
+        if (isUndo) {
+            return sendSoftDownUpKeyEvents(ic, KeyEvent.KEYCODE_Z, ctrlMeta)
+        }
+        val sentCtrlY = sendSoftDownUpKeyEvents(ic, KeyEvent.KEYCODE_Y, ctrlMeta)
+        val afterCtrlY = captureEditorSnapshot(ic)
+        if (sentCtrlY && (beforeSnapshot == null || afterCtrlY == null || afterCtrlY.text != beforeSnapshot.text)) {
+            return true
+        }
+        val ctrlShiftMeta = ctrlMeta or KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
+        return sendSoftDownUpKeyEvents(ic, KeyEvent.KEYCODE_Z, ctrlShiftMeta)
+    }
+
+    internal fun captureEditorSnapshot(ic: InputConnection): UndoSnapshot? {
+        try {
+            val req = ExtractedTextRequest().apply {
+                flags = 0
+                hintMaxChars = MAX_UNDO_SNAPSHOT_CHARS
+            }
+            val et = ic.getExtractedText(req, 0)
+            if (et != null && et.text != null && et.startOffset == 0) {
+                val str = et.text.toString()
+                if (str.length <= MAX_UNDO_SNAPSHOT_CHARS) {
+                    val rawStart = if (et.selectionStart >= 0) et.selectionStart else str.length
+                    val rawEnd = if (et.selectionEnd >= 0) et.selectionEnd else rawStart
+                    return UndoSnapshot(
+                        text = str,
+                        selectionStart = rawStart.coerceIn(0, str.length),
+                        selectionEnd = rawEnd.coerceIn(0, str.length)
+                    )
+                }
+                return null
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "getExtractedText failed for undo snapshot", t)
+        }
+
+        val fallbackLimit = 2000
+        val surrounding = safeGetSurroundingOrNull(ic, fallbackLimit, fallbackLimit)
+        if (surrounding != null) {
+            if (surrounding.before.length < fallbackLimit && surrounding.after.length < fallbackLimit) {
+                val combined = surrounding.before + surrounding.selected + surrounding.after
+                if (combined.length <= MAX_UNDO_SNAPSHOT_CHARS) {
+                    val start = surrounding.before.length
+                    return UndoSnapshot(
+                        text = combined,
+                        selectionStart = start,
+                        selectionEnd = start + surrounding.selected.length
+                    )
+                }
+            }
+            return null
+        }
+
+        val before = safeGetTextBeforeCursor(ic, fallbackLimit)?.toString() ?: return null
+        val after = safeGetTextAfterCursor(ic, fallbackLimit)?.toString() ?: ""
+        if (before.length >= fallbackLimit || after.length >= fallbackLimit) return null
+        val selected = safeGetSelectedText(ic)?.toString() ?: ""
+        val combined = before + selected + after
+        if (combined.length > MAX_UNDO_SNAPSHOT_CHARS) return null
+        val start = before.length
+        return UndoSnapshot(
+            text = combined,
+            selectionStart = start,
+            selectionEnd = start + selected.length
+        )
+    }
+
+    private fun applySnapshotDiff(
+        ic: InputConnection,
+        current: UndoSnapshot,
+        target: UndoSnapshot
+    ): Boolean {
+        val oldText = current.text
+        val newText = target.text
+        val targetStart = target.selectionStart.coerceIn(0, newText.length)
+        val targetEnd = target.selectionEnd.coerceIn(0, newText.length)
+
+        if (oldText == newText) {
+            return try {
+                ic.setSelection(targetStart, targetEnd)
+            } catch (t: Throwable) {
+                Log.w(TAG, "setSelection failed during undo/redo", t)
+                false
+            }
+        }
+
+        var prefix = 0
+        val minLen = minOf(oldText.length, newText.length)
+        while (prefix < minLen && oldText[prefix] == newText[prefix]) {
+            prefix++
+        }
+        if (prefix > 0 && (
+                Character.isHighSurrogate(oldText[prefix - 1]) ||
+                    Character.isHighSurrogate(newText[prefix - 1])
+                )
+        ) {
+            prefix--
+        }
+
+        var suffix = 0
+        val maxSuffix = minLen - prefix
+        while (suffix < maxSuffix &&
+            oldText[oldText.length - 1 - suffix] == newText[newText.length - 1 - suffix]
+        ) {
+            suffix++
+        }
+        if (suffix > 0 && (
+                Character.isLowSurrogate(oldText[oldText.length - suffix]) ||
+                    Character.isLowSurrogate(newText[newText.length - suffix])
+                )
+        ) {
+            suffix--
+        }
+
+        val oldReplaceEnd = oldText.length - suffix
+        val replacement = newText.substring(prefix, newText.length - suffix)
+
+        return withBatchEdit(ic) {
+            try {
+                ic.finishComposingText()
+            } catch (_: Throwable) {
+            }
+            val selected = try {
+                ic.setSelection(prefix, oldReplaceEnd)
+            } catch (t: Throwable) {
+                Log.w(TAG, "setSelection($prefix, $oldReplaceEnd) failed during undo/redo", t)
+                false
+            }
+            if (!selected) return@withBatchEdit false
+            val committed = safeCommitText(ic, replacement)
+            if (!committed) return@withBatchEdit false
+            try {
+                ic.setSelection(targetStart, targetEnd)
+            } catch (t: Throwable) {
+                Log.w(TAG, "Final setSelection($targetStart, $targetEnd) failed during undo/redo", t)
+            }
+            true
+        }
+    }
+
     private fun dispatchLearning(block: () -> Unit) {
         if (runAsync != null) {
             runAsync.invoke(block)
@@ -157,6 +536,9 @@ class TextEditingEngine(
         lastSwipedWord = null
         lastKeyTime = 0L
         lastKeyWasSpace = false
+        undoStack.clear()
+        redoStack.clear()
+        breakUndoCoalescing()
     }
 
     private inline fun withBatchEdit(ic: InputConnection, block: () -> Boolean): Boolean {
@@ -264,20 +646,7 @@ class TextEditingEngine(
         return last - previous
     }
 
-    fun calculateGraphemeLengthInChars(text: String): Int {
-        if (text.isEmpty()) return 0
-        var length = 0
-        val it = charBreakIterator.get()!!
-        it.setText(text)
-        var start = it.first()
-        var end = it.next()
-        while (end != BreakIterator.DONE) {
-            length += (end - start)
-            start = end
-            end = it.next()
-        }
-        return length
-    }
+    fun calculateGraphemeLengthInChars(text: String): Int = text.length
 
     fun getEffectiveImeAction(info: EditorInfo?): Int {
         if (info == null) return EditorInfo.IME_ACTION_NONE
@@ -317,7 +686,7 @@ class TextEditingEngine(
         doubleSpacePeriod: Boolean,
         allowPersonalizedLearning: Boolean,
         allowEmailLearning: Boolean = allowPersonalizedLearning,
-        currentWordTouchPoints: CopyOnWriteArrayList<TouchPoint>,
+        currentWordTouchPoints: MutableList<TouchPoint>,
         symbolsTypedCount: Int,
         onSymbolsTypedCountChanged: (Int) -> Unit,
         onStateUpdated: () -> Unit
@@ -343,7 +712,7 @@ class TextEditingEngine(
         }
         lastSwipedWord = null
 
-        val isPunctuation = text in listOf(".", ",", "!", "?", ";", ":")
+        val isPunctuation = text in PUNCTUATION_STRINGS
         val isSeparator = text == " " || isPunctuation || text == "\n"
 
         // Doble espacio -> ". " (única operación atómica delete + commit)
@@ -410,14 +779,24 @@ class TextEditingEngine(
                 if (rawActiveToken == lastUndoneCorrection || currentClean == lastUndoneCorrection) {
                     lastUndoneCorrection = null
                 } else {
-                    val correction = predictionEngine.getAutocorrection(
-                        typedWord = rawActiveToken,
-                        previousWord = prev1Clean,
-                        prev2 = prev2Clean,
-                        touchPoints = ArrayList(currentWordTouchPoints)
-                    )
-                    if (correction != null && correction.text != currentClean) {
-                        pendingCorrection = currentClean to correction.text
+                    val cached = cachedAutocorrect
+                    val correctedText = if (
+                        cached != null &&
+                        cached.typedWord == rawActiveToken &&
+                        cached.prev1 == prev1Clean &&
+                        cached.prev2 == prev2Clean
+                    ) {
+                        cached.correctedText
+                    } else {
+                        predictionEngine.getAutocorrection(
+                            typedWord = rawActiveToken,
+                            previousWord = prev1Clean,
+                            prev2 = prev2Clean,
+                            touchPoints = ArrayList(currentWordTouchPoints)
+                        )?.text
+                    }
+                    if (correctedText != null && correctedText != currentClean) {
+                        pendingCorrection = currentClean to correctedText
                         pendingPrev1 = prev1Clean
                         pendingPrev2 = prev2Clean
                     }
@@ -542,7 +921,7 @@ class TextEditingEngine(
         ic: InputConnection,
         keyboardView: KeyboardView?,
         undoCorrectionOnBackspace: Boolean,
-        currentWordTouchPoints: CopyOnWriteArrayList<TouchPoint>,
+        currentWordTouchPoints: MutableList<TouchPoint>,
         symbolsTypedCount: Int,
         allowPersonalizedLearning: Boolean = true,
         onDeleteFeedbackFallback: (() -> Unit)? = null,
@@ -608,14 +987,15 @@ class TextEditingEngine(
         val textBefore: CharSequence? = deleteSurrounding?.before ?: safeGetTextBeforeCursor(ic, 40)
         val hasTextBefore = !textBefore.isNullOrEmpty()
 
+        var lastGraphemeLen = 0
         if (hasSelection || hasTextBefore) {
             triggerDeleteFeedback(keyboardView, onDeleteFeedbackFallback)
             val beforeAfterDelete = if (hasSelection) {
                 ""
             } else {
                 val textStr = textBefore.toString()
-                val len = calculateLastGraphemeLength(textStr)
-                textStr.dropLast(len)
+                lastGraphemeLen = calculateLastGraphemeLength(textStr)
+                textStr.dropLast(lastGraphemeLen)
             }
             if (hasSelection || beforeAfterDelete.isEmpty() || beforeAfterDelete.last().isWhitespace()) {
                 currentWordTouchPoints.clear()
@@ -634,11 +1014,8 @@ class TextEditingEngine(
         val succeeded = if (hasSelection) {
             safeCommitText(ic, "")
         } else {
-            val textStr = textBefore.toString()
-            val len = calculateLastGraphemeLength(textStr)
-
-            if (len > 1) {
-                safeDeleteSurroundingText(ic, len, 0)
+            if (lastGraphemeLen > 1) {
+                safeDeleteSurroundingText(ic, lastGraphemeLen, 0)
             } else {
                 sendSoftDownUpKeyEvents(ic, KeyEvent.KEYCODE_DEL)
             }
@@ -656,7 +1033,7 @@ class TextEditingEngine(
     fun handleDeleteWord(
         ic: InputConnection,
         keyboardView: KeyboardView?,
-        currentWordTouchPoints: CopyOnWriteArrayList<TouchPoint>,
+        currentWordTouchPoints: MutableList<TouchPoint>,
         onDeleteFeedbackFallback: (() -> Unit)? = null,
         onStateUpdated: () -> Unit
     ): Boolean {
@@ -672,7 +1049,7 @@ class TextEditingEngine(
     fun handleDeleteWordReturningDeleted(
         ic: InputConnection,
         keyboardView: KeyboardView?,
-        currentWordTouchPoints: CopyOnWriteArrayList<TouchPoint>,
+        currentWordTouchPoints: MutableList<TouchPoint>,
         onDeleteFeedbackFallback: (() -> Unit)? = null,
         onStateUpdated: () -> Unit
     ): Pair<Boolean, String?> {
@@ -823,21 +1200,20 @@ class TextEditingEngine(
         allowEmailLearning: Boolean = allowPersonalizedLearning,
         autoCorrect: Boolean = false,
         autoCorrectForField: Boolean = true,
-        currentWordTouchPoints: CopyOnWriteArrayList<TouchPoint>? = null,
+        currentWordTouchPoints: MutableList<TouchPoint>? = null,
         onStateUpdated: () -> Unit
     ): Boolean {
         val surrounding = safeGetSurroundingOrNull(ic, 80, 8)
         val before = surrounding?.before ?: safeGetTextBeforeCursor(ic, 80)?.toString() ?: ""
         val hasPendingToken = before.isNotEmpty() && !before.last().isWhitespace()
-        val rawTokens = before.split(" ", "\n", "\t").filter { it.isNotEmpty() }
+        val rawOriginalToken = if (hasPendingToken) extractLastToken(before) else ""
 
         var pendingCorrection: Triple<String, String, Pair<String?, String?>>? = null
         var pendingLearnToken: Triple<String, String, Pair<String?, String?>>? = null
         val touchSnapshot = currentWordTouchPoints?.let { ArrayList(it) } ?: emptyList()
         var cachedTextAfter: String? = surrounding?.after
 
-        if (hasPendingToken && rawTokens.isNotEmpty()) {
-            val rawOriginalToken = rawTokens.last()
+        if (hasPendingToken && rawOriginalToken.isNotEmpty()) {
             val currentClean = WordSanitizer.sanitizeToken(rawOriginalToken).cleanWord
             val (prev1Clean, prev2Clean) = WordSanitizer.extractPreviousContext(before, hasActiveCurrentToken = true)
 
@@ -845,14 +1221,24 @@ class TextEditingEngine(
                 val textAfter = cachedTextAfter ?: (safeGetTextAfterCursor(ic, 1)?.toString() ?: "").also { cachedTextAfter = it }
                 val isMidWord = textAfter.firstOrNull()?.isLetterOrDigit() == true
                 if (!isMidWord && rawOriginalToken != lastUndoneCorrection && !(currentClean.isNotEmpty() && currentClean == lastUndoneCorrection)) {
-                    val correction = predictionEngine.getAutocorrection(
-                        typedWord = rawOriginalToken,
-                        previousWord = prev1Clean,
-                        prev2 = prev2Clean,
-                        touchPoints = touchSnapshot
-                    )
-                    if (correction != null && currentClean.isNotEmpty() && correction.text != currentClean) {
-                        pendingCorrection = Triple(currentClean, correction.text, prev1Clean to prev2Clean)
+                    val cached = cachedAutocorrect
+                    val correctedText = if (
+                        cached != null &&
+                        cached.typedWord == rawOriginalToken &&
+                        cached.prev1 == prev1Clean &&
+                        cached.prev2 == prev2Clean
+                    ) {
+                        cached.correctedText
+                    } else {
+                        predictionEngine.getAutocorrection(
+                            typedWord = rawOriginalToken,
+                            previousWord = prev1Clean,
+                            prev2 = prev2Clean,
+                            touchPoints = touchSnapshot
+                        )?.text
+                    }
+                    if (correctedText != null && currentClean.isNotEmpty() && correctedText != currentClean) {
+                        pendingCorrection = Triple(currentClean, correctedText, prev1Clean to prev2Clean)
                     }
                 }
             }

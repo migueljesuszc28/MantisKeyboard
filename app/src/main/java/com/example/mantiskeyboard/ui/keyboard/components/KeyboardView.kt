@@ -80,16 +80,24 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
             if (field != value) {
                 field = value
                 if (!value) capsLock = false
-                if ((layoutMode == KeyboardLayoutEngine.LayoutMode.FONTS) && (width > 0)) buildLayout(width.toFloat())
-                invalidateKeysCache()
+                if ((layoutMode == KeyboardLayoutEngine.LayoutMode.FONTS) && (width > 0)) {
+                    buildLayout(width.toFloat())
+                    invalidateKeysCache()
+                } else {
+                    onShiftCacheStateChanged()
+                }
             }
         }
     var capsLock = false
         set(value) {
             if (field != value) {
                 field = value
-                if ((layoutMode == KeyboardLayoutEngine.LayoutMode.FONTS) && (width > 0)) buildLayout(width.toFloat())
-                invalidateKeysCache()
+                if ((layoutMode == KeyboardLayoutEngine.LayoutMode.FONTS) && (width > 0)) {
+                    buildLayout(width.toFloat())
+                    invalidateKeysCache()
+                } else {
+                    onShiftCacheStateChanged()
+                }
             }
         }
 
@@ -208,7 +216,14 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         }
     var fontPages: List<List<String>> = emptyList()
         set(value) {
-            field = value; engine.fontPages = value
+            if (field != value) {
+                field = value
+                engine.fontPages = value
+                if (layoutMode == KeyboardLayoutEngine.LayoutMode.FONTS && width > 0) {
+                    buildLayout(width.toFloat())
+                    invalidateKeysCache()
+                }
+            }
         }
 
     var keyboardTheme: KeyboardTheme? = null
@@ -484,7 +499,6 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
             ThemeUtils.getDataStore(context).data
                 .map { prefs -> buildPrefsSnapshot(prefs) to prefs }
                 .distinctUntilChanged { a, b -> a.first == b.first }
-                .flowOn(Dispatchers.Default)
                 .collect { (snapshot, prefs) ->
                     ThemeUtils.updateCachedPrefs(prefs)
                     lastViewPrefsSnapshot = snapshot
@@ -523,8 +537,7 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         longPressPopupManager.release()
         keyPreviewManager.release()
         keysCanvas.setBitmap(null)
-        keysBitmap?.recycle()
-        keysBitmap = null
+        recycleShiftBitmaps()
         cachedActiveKeys.clear()
         activeOverlayDirty = true
         pendingDirtyRect.setEmpty()
@@ -598,6 +611,7 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
 
     fun clearCaches() {
         renderer.clearCaches()
+        recycleShiftBitmaps()
         invalidateKeysCache()
     }
 
@@ -964,7 +978,62 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
     }
 
     private var keysBitmap: Bitmap? = null
+    private var keysBitmapLower: Bitmap? = null
+    private var keysBitmapUpper: Bitmap? = null
+    private var lowerCacheValid: Boolean = false
+    private var upperCacheValid: Boolean = false
+    private var upperCacheCapsLock: Boolean = false
     private val keysCanvas = Canvas()
+    private val floatingFontMetrics = Paint.FontMetrics()
+    private var cachedLiveWordRaw: String = ""
+    private var cachedLiveWordShiftKey: Int = -1
+    private var cachedLiveWordFormatted: String = ""
+    private var cachedLiveWordWidth: Float = 0f
+    private var cachedLiveWordTextSize: Float = -1f
+
+    private fun recycleShiftBitmaps() {
+        keysCanvas.setBitmap(null)
+        val lower = keysBitmapLower
+        val upper = keysBitmapUpper
+        val current = keysBitmap
+        keysBitmapLower = null
+        keysBitmapUpper = null
+        keysBitmap = null
+        lowerCacheValid = false
+        upperCacheValid = false
+        if (lower != null && !lower.isRecycled) lower.recycle()
+        if (upper != null && upper !== lower && !upper.isRecycled) upper.recycle()
+        if (current != null && current !== lower && current !== upper && !current.isRecycled) current.recycle()
+    }
+
+    private fun onShiftCacheStateChanged() {
+        val theme = keyboardTheme
+        if (layoutMode == KeyboardLayoutEngine.LayoutMode.ALPHA && (theme?.keysBlur ?: 0f) <= 0.1f && width > 0 && height > 0) {
+            if (!shifted) {
+                val lower = keysBitmapLower
+                if (lowerCacheValid && lower != null && !lower.isRecycled && lower.width == width && lower.height == height) {
+                    keysBitmap = lower
+                    needsRedraw = false
+                    activeOverlayDirty = true
+                    invalidate()
+                    return
+                }
+            } else {
+                val upper = keysBitmapUpper
+                if (upperCacheValid && upperCacheCapsLock == capsLock && upper != null && !upper.isRecycled && upper.width == width && upper.height == height) {
+                    keysBitmap = upper
+                    needsRedraw = false
+                    activeOverlayDirty = true
+                    invalidate()
+                    return
+                }
+            }
+        }
+        needsRedraw = true
+        activeOverlayDirty = true
+        pendingDirtyRect.setEmpty()
+        invalidate()
+    }
     private val clipOutPathScratch = Path()
     private val clipOutMatrixScratch = Matrix()
     private val windowLocScratch = IntArray(2)
@@ -1036,6 +1105,8 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
     private var activeOverlayDirty = true
 
     private fun invalidateKeysCache() {
+        lowerCacheValid = false
+        upperCacheValid = false
         needsRedraw = true
         activeOverlayDirty = true
         pendingDirtyRect.setEmpty()
@@ -1082,7 +1153,7 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
 
     @Suppress("DEPRECATION")
     private fun invalidateDirtyRegion() {
-        if (needsRedraw || isGestureActive || isDissolvingTrail || layoutTransitionProgress < 1f) {
+        if (isHardwareAccelerated || needsRedraw || isGestureActive || isDissolvingTrail || layoutTransitionProgress < 1f) {
             pendingDirtyRect.setEmpty()
             invalidate()
             return
@@ -1318,15 +1389,42 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
     private fun drawKeysToCache() {
         val w = width; val h = height
         if (w <= 0 || h <= 0) return
-        if (keysBitmap == null || keysBitmap?.width != w || keysBitmap?.height != h) {
-            keysBitmap?.recycle()
-            keysBitmap = createBitmap(w, h)
-            keysCanvas.setBitmap(keysBitmap)
+        val hasKeysBlur = (keyboardTheme?.keysBlur ?: 0f) > 0.1f
+        val useDualShiftCache = layoutMode == KeyboardLayoutEngine.LayoutMode.ALPHA && !hasKeysBlur
+
+        val targetBitmap: Bitmap = if (useDualShiftCache) {
+            if (!shifted) {
+                var bmp = keysBitmapLower
+                if (bmp == null || bmp.isRecycled || bmp.width != w || bmp.height != h) {
+                    if (bmp != null && !bmp.isRecycled) bmp.recycle()
+                    bmp = createBitmap(w, h)
+                    keysBitmapLower = bmp
+                }
+                bmp
+            } else {
+                var bmp = keysBitmapUpper
+                if (bmp == null || bmp.isRecycled || bmp.width != w || bmp.height != h) {
+                    if (bmp != null && !bmp.isRecycled) bmp.recycle()
+                    bmp = createBitmap(w, h)
+                    keysBitmapUpper = bmp
+                }
+                bmp
+            }
+        } else {
+            var bmp = keysBitmapLower
+            if (bmp == null || bmp.isRecycled || bmp.width != w || bmp.height != h) {
+                if (bmp != null && !bmp.isRecycled) bmp.recycle()
+                bmp = createBitmap(w, h)
+                keysBitmapLower = bmp
+            }
+            bmp
         }
+
+        keysBitmap = targetBitmap
+        keysCanvas.setBitmap(targetBitmap)
         keysCanvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
         cachedActiveKeys.clear()
         activeOverlayDirty = false
-        val hasKeysBlur = (keyboardTheme?.keysBlur ?: 0f) > 0.1f
         for (i in keys.indices) {
             val key = keys[i]
             val active = isKeyActiveForOverlay(key)
@@ -1337,6 +1435,14 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
                 renderer.drawSingleKey(keysCanvas, key, keyboardTheme, false, shifted, capsLock, 1.0f, getGroupCenter(key))
             }
         }
+        if (useDualShiftCache) {
+            if (!shifted) {
+                lowerCacheValid = true
+            } else {
+                upperCacheValid = true
+                upperCacheCapsLock = capsLock
+            }
+        }
         needsRedraw = false
     }
 
@@ -1345,10 +1451,27 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
             canvas.drawBitmap(bitmap, 0f, 0f, paint)
             return
         }
+        // Si las teclas son opacas y ninguna tecla activa está encogida (< 1.0), la tecla activa
+        // dibujada encima cubre completamente la tecla en caché: evitamos clipOutPath() en GPU.
+        val isOpaqueKeys = theme.keysOpacity >= 0.99f && theme.id != "glass"
+        if (isOpaqueKeys) {
+            var needsClip = false
+            for (i in cachedActiveKeys.indices) {
+                if (cachedActiveKeys[i].currentScale < 0.999f) {
+                    needsClip = true
+                    break
+                }
+            }
+            if (!needsClip) {
+                canvas.drawBitmap(bitmap, 0f, 0f, paint)
+                return
+            }
+        }
         canvas.withSave {
             val strokePad = if (renderer.strokeWidth > 0f) renderer.strokeWidth * 0.5f + 1.5f else 0.5f
             for (i in cachedActiveKeys.indices) {
                 val activeKey = cachedActiveKeys[i]
+                if (isOpaqueKeys && activeKey.currentScale >= 0.999f) continue
                 if (strokePad > 0.5f && activeKey.rx > 1f && activeKey.ry > 1f) {
                     val sx = (activeKey.rx + strokePad) / activeKey.rx
                     val sy = (activeKey.ry + strokePad) / activeKey.ry
@@ -1450,30 +1573,41 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
 
     private fun drawFloatingLiveBubble(canvas: Canvas) {
         val tip = gesturePoints.lastOrNull() ?: return
-        val rawText = livePredictedWord.trim()
-        if (rawText.isEmpty()) return
-
-        val text = when {
-            capsLock -> rawText.uppercase(Locale.getDefault())
-            isShiftGesture || shifted -> rawText.replaceFirstChar {
-                if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString()
-            }
-            else -> rawText
-        }
+        if (livePredictedWord.isBlank()) return
 
         val density = resources.displayMetrics.density
+        val textSize = maxOf(34f, 15.5f * density)
         pFloatingText.typeface = renderer.sharedTypeface
-        pFloatingText.textSize = maxOf(34f, 15.5f * density)
+        pFloatingText.textSize = textSize
         pFloatingText.color = if (renderer.colorPopupText != 0) renderer.colorPopupText else Color.WHITE
         pFloatingBg.color = if (renderer.colorPopupBg != 0) renderer.colorPopupBg else 0xEE2B2E36.toInt()
         pFloatingShadow.color = if (renderer.colorPopupShadow != 0) renderer.colorPopupShadow else 0x40000000
         pFloatingStroke.color = if (renderer.colorShiftActive != 0) renderer.colorShiftActive else Color.GRAY
 
-        val textWidth = pFloatingText.measureText(text)
+        val shiftKey = (if (capsLock) 2 else 0) or (if (isShiftGesture || shifted) 1 else 0)
+        if (livePredictedWord != cachedLiveWordRaw || shiftKey != cachedLiveWordShiftKey || textSize != cachedLiveWordTextSize) {
+            val rawText = livePredictedWord.trim()
+            val formatted = when {
+                capsLock -> rawText.uppercase(Locale.getDefault())
+                isShiftGesture || shifted -> rawText.replaceFirstChar {
+                    if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString()
+                }
+                else -> rawText
+            }
+            cachedLiveWordRaw = livePredictedWord
+            cachedLiveWordShiftKey = shiftKey
+            cachedLiveWordTextSize = textSize
+            cachedLiveWordFormatted = formatted
+            cachedLiveWordWidth = pFloatingText.measureText(formatted)
+        }
+        val text = cachedLiveWordFormatted
+        if (text.isEmpty()) return
+
+        val textWidth = cachedLiveWordWidth
         val paddingH = maxOf(32f, 14f * density)
         val paddingV = maxOf(16f, 7f * density)
         val bubbleW = textWidth + paddingH * 2f
-        val bubbleH = pFloatingText.textSize + paddingV * 2f
+        val bubbleH = textSize + paddingV * 2f
 
         val cx = tip.x.coerceIn(bubbleW / 2f + 16f, (width.toFloat() - bubbleW / 2f - 16f).coerceAtLeast(bubbleW / 2f + 16f))
         val cy = (tip.y - maxOf(118f, 52f * density)).coerceAtLeast(bubbleH / 2f + 8f)
@@ -1487,8 +1621,8 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         canvas.drawRoundRect(floatingRect, bubbleH / 2f, bubbleH / 2f, pFloatingBg)
         canvas.drawRoundRect(floatingRect, bubbleH / 2f, bubbleH / 2f, pFloatingStroke)
 
-        val fontMetrics = pFloatingText.fontMetrics
-        val textY = cy - (fontMetrics.ascent + fontMetrics.descent) / 2f
+        pFloatingText.getFontMetrics(floatingFontMetrics)
+        val textY = cy - (floatingFontMetrics.ascent + floatingFontMetrics.descent) / 2f
         canvas.drawText(text, cx, textY, pFloatingText)
     }
 
@@ -1765,6 +1899,8 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
                 hasDraggedSinceLongPress = false
                 if (keys.isEmpty() && width > 0) buildLayout(width.toFloat())
                 if (e.pointerCount > 1 || activePointers.size >= 1) {
+                    // Cancelar long-press en rollover multitáctil rápido para evitar popups accidentales
+                    cancelKeyLongPress()
                     isGestureActive = false
                     livePredictedWord = ""
                     gesturePathLength = 0f
@@ -2307,10 +2443,10 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
         when (key.type) {
             KeyboardLayoutEngine.KeyType.LANGUAGE -> listener?.onSwitchLanguage()
             KeyboardLayoutEngine.KeyType.SHIFT -> {
-                val n = System.currentTimeMillis()
+                val n = SystemClock.uptimeMillis()
                 if (n - lastShiftClickTime <= doubleClickThreshold) { capsLock = true; shifted = true }
                 else { if (capsLock) { capsLock = false; shifted = false } else shifted = !shifted }
-                lastShiftClickTime = n; invalidateKeysCache()
+                lastShiftClickTime = n
             }
             KeyboardLayoutEngine.KeyType.ENTER -> listener?.onEnter()
             KeyboardLayoutEngine.KeyType.SPACE -> listener?.onChar(" ")
@@ -2331,13 +2467,13 @@ class KeyboardView(context: Context, attrs: AttributeSet? = null) : View(context
                     listener?.onSymbolPageChange(symbolPage); buildLayout(width.toFloat()); invalidateKeysCache()
                 }
             }
-            KeyboardLayoutEngine.KeyType.FONT_PAGE -> { fontPage = (fontPage + 1) % 10; buildLayout(width.toFloat()); invalidateKeysCache() }
+            KeyboardLayoutEngine.KeyType.FONT_PAGE -> { fontPage = (fontPage + 1) % fontPages.size.coerceAtLeast(1); buildLayout(width.toFloat()); invalidateKeysCache() }
             KeyboardLayoutEngine.KeyType.CHAR -> {
-                val displayLocale = Locale.forLanguageTag(language.ifEmpty { "es" })
+                val displayLocale = ThemeUtils.getCachedLocale(language.ifEmpty { "es" })
                 val o = if (shifted && key.value.length == 1 && key.value[0].isLetter()) key.value.uppercase(displayLocale) else key.value
                 listener?.onCharWithPoint(o, touchX, touchY)
                 listener?.onChar(o)
-                if (shifted && !capsLock) { shifted = false; invalidateKeysCache() }
+                if (shifted && !capsLock) { shifted = false }
             }
             else -> {}
         }

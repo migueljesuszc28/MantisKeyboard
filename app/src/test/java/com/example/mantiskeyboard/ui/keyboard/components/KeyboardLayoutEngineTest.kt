@@ -509,7 +509,34 @@ class KeyboardLayoutEngineTest {
 
                 assertEquals(rows[2].first().cx, rows[0].first().cx, epsilon)
                 assertEquals(rows[2].last().cx, rows[0].last().cx, epsilon)
+
+                assertTrue(
+                    "Bottom row should contain comma instead of SYMBOL_PAGE",
+                    rows[4].none { it.type == KeyboardLayoutEngine.KeyType.SYMBOL_PAGE } &&
+                        rows[4].any { it.type == KeyboardLayoutEngine.KeyType.CHAR && it.value == "," }
+                )
             }
+        }
+    }
+
+    @Test
+    fun qwertySymbolLayout_usesSingleBasicPageAndCommaInBottomRow() {
+        assertEquals(listOf("basic"), LayoutRegistry.symbolPages.keys.toList())
+        for (split in listOf(false, true)) {
+            val engine = qwertyEngine(split = split).apply {
+                symbolPages = LayoutRegistry.symbolPages
+                longPressAlternatives = LayoutRegistry.longPressAlternatives
+            }
+            val keys = engine.buildLayout(width, LayoutMode.SYMBOLS, "basic", 0, shifted = false, capsLock = false)
+            val rows = keys.groupBy { kotlin.math.round(it.cy * 10f) / 10f }
+                .entries
+                .sortedBy { it.key }
+                .map { entry -> entry.value.sortedBy { it.cx } }
+
+            assertEquals(4, rows.size)
+            assertTrue(rows[3].none { it.type == KeyboardLayoutEngine.KeyType.SYMBOL_PAGE })
+            assertEquals(",", rows[3][1].value)
+            assertEquals(KeyboardLayoutEngine.KeyType.CHAR, rows[3][1].type)
         }
     }
 

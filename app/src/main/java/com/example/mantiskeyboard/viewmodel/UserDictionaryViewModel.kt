@@ -35,6 +35,7 @@ data class UserDictionaryUiState(
     val sortType: UserDictionarySortType = UserDictionarySortType.ALPHABETICAL,
     val isLoading: Boolean = true,
     val isAddDialogOpen: Boolean = false,
+    val editingWord: String? = null,
     val newWordErrorResId: Int? = null,
     val isShortcutDialogOpen: Boolean = false,
     val editingShortcut: TextShortcut? = null,
@@ -118,6 +119,10 @@ class UserDictionaryViewModel(
     }
 
     fun addWord(word: String) {
+        saveWord(word)
+    }
+
+    fun saveWord(word: String) {
         val trimmed = word.trim()
         if (trimmed.isEmpty()) {
             _uiState.update { it.copy(newWordErrorResId = R.string.error_word_empty) }
@@ -127,15 +132,35 @@ class UserDictionaryViewModel(
             _uiState.update { it.copy(newWordErrorResId = R.string.error_word_invalid) }
             return
         }
-        if (_uiState.value.words.any { it.equals(trimmed, ignoreCase = true) }) {
-            _uiState.update { it.copy(newWordErrorResId = R.string.error_word_exists) }
-            return
-        }
 
-        viewModelScope.launch {
-            engine.addUserWord(trimmed)
-            loadWords(showLoading = false)
-            _uiState.update { it.copy(isAddDialogOpen = false, newWordErrorResId = null) }
+        val editing = _uiState.value.editingWord
+        if (editing != null) {
+            if (trimmed == editing) {
+                closeWordDialog()
+                return
+            }
+            val duplicateExists = _uiState.value.words.any {
+                !it.equals(editing, ignoreCase = true) && it.equals(trimmed, ignoreCase = true)
+            }
+            if (duplicateExists) {
+                _uiState.update { it.copy(newWordErrorResId = R.string.error_word_exists) }
+                return
+            }
+            viewModelScope.launch {
+                engine.updateUserWord(editing, trimmed)
+                loadWords(showLoading = false)
+                closeWordDialog()
+            }
+        } else {
+            if (_uiState.value.words.any { it.equals(trimmed, ignoreCase = true) }) {
+                _uiState.update { it.copy(newWordErrorResId = R.string.error_word_exists) }
+                return
+            }
+            viewModelScope.launch {
+                engine.addUserWord(trimmed)
+                loadWords(showLoading = false)
+                closeWordDialog()
+            }
         }
     }
 
@@ -153,8 +178,28 @@ class UserDictionaryViewModel(
         }
     }
 
+    fun openWordDialog(editing: String? = null) {
+        _uiState.update {
+            it.copy(
+                isAddDialogOpen = true,
+                editingWord = editing,
+                newWordErrorResId = null
+            )
+        }
+    }
+
+    fun closeWordDialog() {
+        _uiState.update {
+            it.copy(
+                isAddDialogOpen = false,
+                editingWord = null,
+                newWordErrorResId = null
+            )
+        }
+    }
+
     fun toggleAddDialog(open: Boolean) {
-        _uiState.update { it.copy(isAddDialogOpen = open, newWordErrorResId = null) }
+        if (open) openWordDialog(null) else closeWordDialog()
     }
 
     fun openShortcutDialog(editing: TextShortcut? = null) {
@@ -197,6 +242,14 @@ class UserDictionaryViewModel(
         }
 
         val editing = _uiState.value.editingShortcut
+        val duplicateTrigger = _uiState.value.shortcuts.any {
+            it.id != editing?.id && it.trigger.equals(cleanTrigger, ignoreCase = true)
+        }
+        if (duplicateTrigger) {
+            _uiState.update { it.copy(shortcutErrorResId = R.string.error_shortcut_trigger_exists) }
+            return
+        }
+
         val item = if (editing != null) {
             editing.copy(trigger = cleanTrigger, expansion = cleanExpansion)
         } else {

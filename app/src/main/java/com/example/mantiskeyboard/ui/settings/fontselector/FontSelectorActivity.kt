@@ -375,20 +375,23 @@ fun FontSelectorScreen(onBack: () -> Unit) {
                                         )
                                     }
                                 } else {
-                                    val customFontTypefaces by produceState<Map<File, Typeface?>>(
+                                    val customFontFamilies by produceState<Map<String, FontFamily>>(
                                         initialValue = emptyMap(),
-                                        key1 = filteredCustomFonts
+                                        key1 = customFonts
                                     ) {
                                         value = withContext(Dispatchers.IO) {
-                                            filteredCustomFonts.associateWith { FontManager.loadTypeface(it) }
+                                            customFonts.associate { file ->
+                                                val tf = FontManager.loadTypeface(file)
+                                                file.absolutePath to (if (tf != null) FontFamily(tf) else FontFamily.Default)
+                                            }
                                         }
                                     }
                                     filteredCustomFonts.forEachIndexed { index, fontFile ->
-                                        val tf = customFontTypefaces[fontFile]
+                                        val fontFamily = customFontFamilies[fontFile.absolutePath] ?: FontFamily.Default
                                         FontOptionItem(
                                             name = fontFile.name,
                                             isSelected = selectedFontPath == fontFile.absolutePath,
-                                            fontFamily = if (tf != null) FontFamily(tf) else FontFamily.Default,
+                                            fontFamily = fontFamily,
                                             onDelete = {
                                                 scope.launch {
                                                     withContext(Dispatchers.IO) {

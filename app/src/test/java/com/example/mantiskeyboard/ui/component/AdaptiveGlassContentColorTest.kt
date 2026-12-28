@@ -121,4 +121,46 @@ class AdaptiveGlassContentColorTest {
         )
         assertEquals(Color.White, resolved)
     }
+
+    @Test
+    fun frostedStyle_usesRealBackdropWhenSupportedAndPreservesContrast() {
+        assertEquals(false, shouldUseTranslucentGlassFallback(GlassStyle.FROSTED, renderEffectSupported = true))
+        assertEquals(true, shouldUseTranslucentGlassFallback(GlassStyle.FROSTED, renderEffectSupported = false))
+        assertEquals(true, shouldUseTranslucentGlassFallback(GlassStyle.TRANSPARENT, renderEffectSupported = true))
+
+        val resolved = resolveAdaptiveGlassContentColor(
+            preferredContentColor = Color.White,
+            tintColor = Color(0xFFFAFAFA),
+            config = GlassEffectConfig(
+                globalEnabled = true,
+                style = GlassStyle.FROSTED,
+                surfaceOpacity = 0.25f,
+            ),
+            behindColor = Color.White,
+            isDarkAppearance = false,
+            onSurfaceColor = Color(0xFF1C1B1F),
+        )
+        assertEquals(Color(0xFF1C1B1F), resolved)
+    }
+
+    @Test
+    fun glassTiltDeltaDegrees_isZeroAtNeutralAndSymmetricAcrossLeftRightAndClamped() {
+        val neutral = computeGlassTiltDeltaDegrees(gx = 0f, gy = 7.0f, baselineX = 0f, baselineY = 7.0f, isLandscape = false)
+        assertEquals(0f, neutral, 0.01f)
+
+        val flatOnDeskNeutral = computeGlassTiltDeltaDegrees(gx = 0f, gy = 0f, baselineX = 0f, baselineY = 0f, isLandscape = false)
+        assertEquals(0f, flatOnDeskNeutral, 0.01f)
+
+        val tiltLeft = computeGlassTiltDeltaDegrees(gx = 3.0f, gy = 7.0f, baselineX = 0f, baselineY = 7.0f, isLandscape = false)
+        val tiltRight = computeGlassTiltDeltaDegrees(gx = -3.0f, gy = 7.0f, baselineX = 0f, baselineY = 7.0f, isLandscape = false)
+        assertEquals(-tiltRight, tiltLeft, 0.01f)
+
+        val extremePositive = computeGlassTiltDeltaDegrees(gx = 20f, gy = 20f, isLandscape = false)
+        val extremeNegative = computeGlassTiltDeltaDegrees(gx = -20f, gy = -20f, isLandscape = false)
+        assertEquals(135f, extremePositive, 0.01f)
+        assertEquals(-135f, extremeNegative, 0.01f)
+
+        val landscapeNeutral = computeGlassTiltDeltaDegrees(gx = 7.0f, gy = 0f, baselineX = 0f, baselineY = 7.0f, isLandscape = true)
+        assertEquals(0f, landscapeNeutral, 0.01f)
+    }
 }

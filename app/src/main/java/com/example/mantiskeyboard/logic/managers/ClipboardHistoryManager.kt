@@ -462,7 +462,16 @@ object ClipboardHistoryManager {
             }
         }
 
-        return deduplicated.take(50)
+        if (deduplicated.size > 50) {
+            for (i in 50 until deduplicated.size) {
+                val evictedUri = deduplicated[i].imageUri
+                if (!evictedUri.isNullOrEmpty()) {
+                    filesToDelete.add(evictedUri)
+                }
+            }
+            return deduplicated.subList(0, 50).toList()
+        }
+        return deduplicated
     }
 
     suspend fun cleanUpExpiredItems(context: Context) {

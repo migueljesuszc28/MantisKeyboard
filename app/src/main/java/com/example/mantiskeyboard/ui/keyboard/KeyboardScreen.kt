@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -37,12 +38,15 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -54,11 +58,13 @@ import com.example.mantiskeyboard.logic.managers.ClipboardHistoryManager
 import com.example.mantiskeyboard.logic.managers.FeedbackManager
 import com.example.mantiskeyboard.service.KeyboardService
 import com.example.mantiskeyboard.ui.keyboard.panels.ClipboardImageThumbnail
+import com.example.mantiskeyboard.viewmodel.ClipboardMenuAnchor
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
+import com.example.mantiskeyboard.ui.component.GlassEffectConfig
 import com.example.mantiskeyboard.ui.component.InteractiveHighlight
 import com.example.mantiskeyboard.ui.component.LiquidGlassSurfaceBox
 import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
@@ -248,7 +254,7 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
     val isCredentialsSearchActive by viewModel.isCredentialsSearchActive.collectAsState()
     val editingClipboardItem by viewModel.editingClipboardItem.collectAsState()
     val isClipboardEditActive = currentView == "clipboard" && editingClipboardItem != null
-    val isFullPanel = currentView == "emoji" || currentView == "credentials" || currentView == "languages" || currentView == "clipboard" || currentView == "functions" || currentView == "text_edit"
+    val isFullPanel = currentView == "emoji" || currentView == "credentials" || currentView == "languages" || currentView == "clipboard" || currentView == "functions" || currentView == "text_edit" || currentView == "calculator"
     val isInlineSearchOverlay = (currentView == "emoji" && isEmojiSearchActive) || (currentView == "credentials" && isCredentialsSearchActive)
     val isSearchActive = isInlineSearchOverlay || isClipboardEditActive
     val inlineSearchOverlayHeightState = animateDpAsState(
@@ -262,6 +268,8 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
         else -> PanelOverlayMode.FULL_PANEL
     }
     val clipboardItemWithOptions by viewModel.clipboardItemWithOptions.collectAsState()
+    val clipboardMenuAnchor by viewModel.clipboardMenuAnchor.collectAsState()
+    var isClipboardOverlayMounted by remember { mutableStateOf(false) }
 
     val isFloatingMode by viewModel.isFloatingMode.collectAsState()
     var lastFloatingMode by remember { mutableStateOf(isFloatingMode) }
@@ -310,10 +318,11 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                 theme = keyboardTheme,
                 modifier = Modifier.fillMaxSize(),
                 backgroundImage = backgroundBitmap,
-                recordOverlayBackdrop = isResizeModeFloating || clipboardItemWithOptions != null,
+                recordOverlayBackdrop = isResizeModeFloating || clipboardItemWithOptions != null || isClipboardOverlayMounted,
                 overlay = {
                     ClipboardOptionsMenuOverlay(
                         item = clipboardItemWithOptions,
+                        anchor = clipboardMenuAnchor,
                         keyboardTheme = keyboardTheme,
                         currentLocale = currentLocaleFloating,
                         context = context,
@@ -321,6 +330,7 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                         scope = scope,
                         viewModel = viewModel,
                         isFloating = true,
+                        onMountedChanged = { isClipboardOverlayMounted = it },
                         modifier = Modifier.matchParentSize()
                     )
 
@@ -544,7 +554,7 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                     contentAlignment = Alignment.BottomCenter
                 ) {
                     val dockedOverlayBackdrop = rememberLayerBackdrop()
-                    val shouldRecordOverlayBackdrop = isResizeMode || clipboardItemWithOptions != null
+                    val shouldRecordOverlayBackdrop = isResizeMode || clipboardItemWithOptions != null || isClipboardOverlayMounted
                     val dockedEnterProgress = remember { Animatable(if (animateDockedReturn) 0f else 1f) }
                     LaunchedEffect(Unit) {
                         if (dockedEnterProgress.value < 1f) {
@@ -765,6 +775,7 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                     val currentLocaleDocked by viewModel.currentLocale.collectAsState()
                     ClipboardOptionsMenuOverlay(
                         item = clipboardItemWithOptions,
+                        anchor = clipboardMenuAnchor,
                         keyboardTheme = keyboardTheme,
                         currentLocale = currentLocaleDocked,
                         context = context,
@@ -772,6 +783,7 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                         scope = scope,
                         viewModel = viewModel,
                         isFloating = false,
+                        onMountedChanged = { isClipboardOverlayMounted = it },
                         modifier = Modifier
                             .matchParentSize()
                             .clip(glassShape)
@@ -900,9 +912,14 @@ private fun OneHandedControlRail(
     }
 }
 
+private class ClipboardRectRef {
+    var rect: Rect? = null
+}
+
 @Composable
 private fun ClipboardOptionsMenuOverlay(
     item: com.example.mantiskeyboard.logic.managers.ClipboardItem?,
+    anchor: ClipboardMenuAnchor?,
     keyboardTheme: KeyboardTheme,
     currentLocale: String,
     context: Context,
@@ -910,11 +927,57 @@ private fun ClipboardOptionsMenuOverlay(
     scope: CoroutineScope,
     viewModel: KeyboardViewModel,
     isFloating: Boolean,
+    onMountedChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var lastItem by remember { mutableStateOf(item) }
-    if (item != null) lastItem = item
+    var lastAnchor by remember { mutableStateOf(anchor) }
+    var isMounted by remember { mutableStateOf(item != null) }
+
+    if (item != null) {
+        lastItem = item
+        lastAnchor = anchor
+        if (!isMounted) isMounted = true
+    }
+
+    val progressAnim = remember { Animatable(0f) }
+    val previewBoundsRef = remember { ClipboardRectRef() }
+    val currentOnMountedChanged by rememberUpdatedState(onMountedChanged)
+
+    DisposableEffect(Unit) {
+        onDispose { currentOnMountedChanged(false) }
+    }
+
+    LaunchedEffect(item) {
+        if (item != null) {
+            currentOnMountedChanged(true)
+            progressAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = 0.82f,
+                    stiffness = 480f
+                )
+            )
+        } else if (isMounted) {
+            val enteringInlineEdit = viewModel.editingClipboardItem.value != null
+            progressAnim.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(
+                    durationMillis = if (enteringInlineEdit) 110 else 170,
+                    easing = if (enteringInlineEdit) FastOutLinearInEasing else FastOutSlowInEasing
+                )
+            )
+            isMounted = false
+            previewBoundsRef.rect = null
+            currentOnMountedChanged(false)
+        }
+    }
+
+    if (!isMounted) return
     val activeItem = lastItem ?: return
+    val activeAnchor = lastAnchor
+    val isItemOnRight = activeAnchor?.isOnRight ?: true
+    val isInteractive = item != null
 
     val isGlassTheme = keyboardTheme.id == "glass"
     val isDark = Color(keyboardTheme.keyTextColor).luminance() > 0.5f
@@ -943,7 +1006,7 @@ private fun ClipboardOptionsMenuOverlay(
         )
     }
     val behindScrimColor = remember(keyboardTheme) {
-        lerp(keyboardGlassBehindColor(keyboardTheme), Color.Black, 0.55f)
+        lerp(keyboardGlassBehindColor(keyboardTheme), Color.Black, 0.52f)
     }
     val resolvedMenuTextColor = rememberAdaptiveGlassContentColor(
         preferredContentColor = Color(keyboardTheme.keyTextColor),
@@ -952,190 +1015,266 @@ private fun ClipboardOptionsMenuOverlay(
         behindColor = behindScrimColor
     )
     val cardShape = remember { RoundedCornerShape(18.dp) }
+    val buttonShape = remember { RoundedCornerShape(15.dp) }
+    val nonGlassBorderColor = remember(keyboardTheme.keyTextColor) {
+        Color(keyboardTheme.keyTextColor).copy(alpha = 0.12f)
+    }
+    val deleteActionTint = remember(keyboardTheme.deletePressedIconColor, isDark) {
+        keyboardTheme.deletePressedIconColor?.let { Color(it) }
+            ?: if (isDark) Color(0xFFFF5252) else Color(0xFFD32F2F)
+    }
+    val density = LocalDensity.current
+    val actionSlideOffsetPx = remember(density) { with(density) { 18.dp.toPx() } }
+    // Si el ítem está a la derecha, los botones salen a la izquierda (deslizando desde +X hacia 0)
+    // Si el ítem está a la izquierda, los botones salen a la derecha (deslizando desde -X hacia 0)
+    val actionSlideDirection = if (isItemOnRight) 1f else -1f
 
-    AnimatedVisibility(
-        visible = item != null,
-        enter = fadeIn(animationSpec = tween(150, easing = FastOutSlowInEasing)),
-        exit = fadeOut(animationSpec = tween(130, easing = FastOutLinearInEasing)),
-        modifier = modifier
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center
     ) {
+        // Scrim oscurecido animado solo en fase GPU (sin recomposición)
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.55f))
+                .graphicsLayer { alpha = progressAnim.value.coerceIn(0f, 1f) }
+                .background(Color.Black.copy(alpha = 0.52f))
                 .clickable(
+                    enabled = isInteractive,
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
-                ) { viewModel.setClipboardItemWithOptions(null) },
+                ) { viewModel.setClipboardItemWithOptions(null) }
+        )
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = if (isFloating) 6.dp else 12.dp)
+                .clickable(enabled = false) {},
             contentAlignment = Alignment.Center
         ) {
-            Box(
+            Row(
                 modifier = Modifier
-                    .animateEnterExit(
-                        enter = scaleIn(
-                            initialScale = 0.84f,
-                            animationSpec = spring(
-                                dampingRatio = 0.76f,
-                                stiffness = 520f
-                            )
-                        ),
-                        exit = scaleOut(
-                            targetScale = 0.88f,
-                            animationSpec = tween(120, easing = FastOutLinearInEasing)
-                        )
-                    )
                     .fillMaxWidth()
-                    .padding(horizontal = if (isFloating) 6.dp else 12.dp)
-                    .clickable(enabled = false) {},
-                contentAlignment = Alignment.Center
+                    .height(if (isFloating) 185.dp else 195.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (isFloating) 6.dp else 10.dp)
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(if (isFloating) 185.dp else 195.dp),
-                    horizontalArrangement = Arrangement.spacedBy(if (isFloating) 6.dp else 10.dp)
-                ) {
-                    // Columna Izquierda: Menú de Acciones estilo Gboard con Liquid Glass
-                    Box(
+                @Composable
+                fun ActionsColumn() {
+                    Column(
                         modifier = Modifier
-                            .width(if (isFloating) 125.dp else 145.dp)
-                            .fillMaxHeight()
-                            .liquidGlassSurface(
-                                config = menuGlassConfig,
-                                shape = cardShape,
-                                highlightAlpha = 0.30f,
-                                fallbackColor = menuBgColor
-                            )
-                            .then(
-                                if (!menuGlassConfig.globalEnabled) {
-                                    Modifier.border(
-                                        1.dp,
-                                        Color(keyboardTheme.keyTextColor).copy(alpha = 0.12f),
-                                        cardShape
-                                    )
-                                } else {
-                                    Modifier
-                                }
-                            )
+                            .width(if (isFloating) 128.dp else 148.dp)
+                            .fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(if (isFloating) 6.dp else 7.dp)
                     ) {
-                        Column(
+                        fun Modifier.staggeredActionMotion(index: Int): Modifier = this.graphicsLayer {
+                            val rawP = progressAnim.value
+                            val staggerStart = index * 0.055f
+                            val localP = ((rawP - staggerStart) / (1f - staggerStart)).coerceIn(0f, 1.06f)
+                            val clampedLocal = localP.coerceIn(0f, 1f)
+                            val s = 0.86f + 0.14f * localP
+                            scaleX = s
+                            scaleY = s
+                            translationX = actionSlideDirection * actionSlideOffsetPx * (1f - localP)
+                            alpha = clampedLocal
+                        }
+
+                        var actionIndex = 0
+
+                        // Botón 1: Pegar
+                        ClipboardMenuRow(
+                            icon = Icons.AutoMirrored.Outlined.Assignment,
+                            label = keyboardStringResource(R.string.menu_paste),
+                            tint = resolvedMenuTextColor,
+                            glassConfig = menuGlassConfig,
+                            fallbackColor = menuBgColor,
+                            borderColor = nonGlassBorderColor,
+                            shape = buttonShape,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(cardShape)
+                                .weight(1f)
+                                .staggeredActionMotion(actionIndex++)
                         ) {
-                            // Row 1: Pegar
-                            ClipboardMenuRow(
-                                icon = Icons.AutoMirrored.Outlined.Assignment,
-                                label = keyboardStringResource(R.string.menu_paste),
-                                tint = resolvedMenuTextColor
-                            ) {
-                                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                viewModel.onClipboardItemClick(activeItem)
-                                viewModel.setClipboardItemWithOptions(null)
+                            if (!isInteractive) return@ClipboardMenuRow
+                            FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                            viewModel.onClipboardItemClick(activeItem)
+                            viewModel.setClipboardItemWithOptions(null)
+                        }
+
+                        // Botón 2: Fijar / Desfijar
+                        ClipboardMenuRow(
+                            icon = if (activeItem.isPinned) Icons.Default.PushPin else Icons.Outlined.PushPin,
+                            label = keyboardStringResource(if (activeItem.isPinned) R.string.menu_unpin else R.string.menu_pin),
+                            tint = resolvedMenuTextColor,
+                            glassConfig = menuGlassConfig,
+                            fallbackColor = menuBgColor,
+                            borderColor = nonGlassBorderColor,
+                            shape = buttonShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .staggeredActionMotion(actionIndex++)
+                        ) {
+                            if (!isInteractive) return@ClipboardMenuRow
+                            FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.TICK)
+                            scope.launch {
+                                ClipboardHistoryManager.togglePin(context, activeItem)
+                                service?.refreshClipboardHistory(triggerSuggestionsUpdate = true)
                             }
+                            viewModel.setClipboardItemWithOptions(null)
+                        }
 
-                            HorizontalDivider(color = resolvedMenuTextColor.copy(alpha = 0.14f))
-
-                            // Row 2: Fijar / Desfijar
+                        if (!activeItem.isImage) {
+                            // Botón 3: Editar
                             ClipboardMenuRow(
-                                icon = if (activeItem.isPinned) Icons.Default.PushPin else Icons.Outlined.PushPin,
-                                label = keyboardStringResource(if (activeItem.isPinned) R.string.menu_unpin else R.string.menu_pin),
-                                tint = resolvedMenuTextColor
+                                icon = Icons.Outlined.Edit,
+                                label = keyboardStringResource(R.string.menu_edit),
+                                tint = resolvedMenuTextColor,
+                                glassConfig = menuGlassConfig,
+                                fallbackColor = menuBgColor,
+                                borderColor = nonGlassBorderColor,
+                                shape = buttonShape,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .staggeredActionMotion(actionIndex++)
                             ) {
+                                if (!isInteractive) return@ClipboardMenuRow
                                 FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.TICK)
-                                scope.launch {
-                                    ClipboardHistoryManager.togglePin(context, activeItem)
-                                    service?.refreshClipboardHistory(triggerSuggestionsUpdate = true)
-                                }
-                                viewModel.setClipboardItemWithOptions(null)
-                            }
-
-                            if (!activeItem.isImage) {
-                                HorizontalDivider(color = resolvedMenuTextColor.copy(alpha = 0.14f))
-
-                                // Row 3: Editar
-                                ClipboardMenuRow(
-                                    icon = Icons.Outlined.Edit,
-                                    label = keyboardStringResource(R.string.menu_edit),
-                                    tint = resolvedMenuTextColor
-                                ) {
-                                    FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.TICK)
-                                    viewModel.startClipboardEdit(activeItem)
-                                }
-                            }
-
-                            HorizontalDivider(color = resolvedMenuTextColor.copy(alpha = 0.14f))
-
-                            // Row 4: Borrar
-                            ClipboardMenuRow(
-                                icon = Icons.Outlined.Delete,
-                                label = keyboardStringResource(R.string.menu_delete),
-                                tint = Color.Red
-                            ) {
-                                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.DELETE)
-                                scope.launch {
-                                    if (service != null) {
-                                        service.deleteClipboardItem(activeItem)
-                                    } else {
-                                        ClipboardHistoryManager.deleteItem(context, activeItem)
-                                    }
-                                }
-                                viewModel.setClipboardItemWithOptions(null)
+                                viewModel.startClipboardEdit(activeItem)
                             }
                         }
-                    }
 
-                    // Columna Derecha: Tarjeta de Vista Previa del Texto / Imagen Copiada con Liquid Glass
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .liquidGlassSurface(
-                                config = menuGlassConfig,
-                                shape = cardShape,
-                                highlightAlpha = 0.30f,
-                                fallbackColor = menuBgColor
-                            )
-                            .then(
-                                if (!menuGlassConfig.globalEnabled) {
-                                    Modifier.border(
-                                        1.dp,
-                                        Color(keyboardTheme.keyTextColor).copy(alpha = 0.12f),
-                                        cardShape
-                                    )
+                        // Botón 4: Borrar
+                        ClipboardMenuRow(
+                            icon = Icons.Outlined.Delete,
+                            label = keyboardStringResource(R.string.menu_delete),
+                            tint = deleteActionTint,
+                            glassConfig = menuGlassConfig,
+                            fallbackColor = menuBgColor,
+                            borderColor = nonGlassBorderColor,
+                            shape = buttonShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .staggeredActionMotion(actionIndex)
+                        ) {
+                            if (!isInteractive) return@ClipboardMenuRow
+                            FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.DELETE)
+                            scope.launch {
+                                if (service != null) {
+                                    service.deleteClipboardItem(activeItem)
                                 } else {
-                                    Modifier
+                                    ClipboardHistoryManager.deleteItem(context, activeItem)
                                 }
-                            )
+                            }
+                            viewModel.setClipboardItemWithOptions(null)
+                        }
+                    }
+                }
+
+                @Composable
+                fun PreviewCardSlot(slotModifier: Modifier) {
+                    // Contenedor estático que captura las coordenadas finales exactas (sin incluir graphicsLayer)
+                    Box(
+                        modifier = slotModifier.onGloballyPositioned { coords ->
+                            if (coords.isAttached) {
+                                previewBoundsRef.rect = coords.boundsInRoot()
+                            }
+                        }
                     ) {
+                        // Tarjeta transformada únicamente en GPU desde el ítem origen hacia su posición final
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(14.dp)
-                        ) {
-                            if (activeItem.isImage && !activeItem.imageUri.isNullOrEmpty()) {
-                                ClipboardImageThumbnail(
-                                    imageUriString = activeItem.imageUri,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .clip(RoundedCornerShape(12.dp))
+                                .graphicsLayer {
+                                    val p = progressAnim.value
+                                    val clamped = p.coerceIn(0f, 1f)
+                                    val src = activeAnchor?.boundsInRoot
+                                    val dst = previewBoundsRef.rect
+                                    if (src != null && dst != null && dst.width > 1f && dst.height > 1f) {
+                                        val startScaleX = (src.width / dst.width).coerceIn(0.42f, 1.15f)
+                                        val startScaleY = (src.height / dst.height).coerceIn(0.30f, 1.15f)
+                                        val startTx = src.center.x - dst.center.x
+                                        val startTy = src.center.y - dst.center.y
+                                        scaleX = startScaleX + (1f - startScaleX) * p
+                                        scaleY = startScaleY + (1f - startScaleY) * p
+                                        translationX = startTx * (1f - p)
+                                        translationY = startTy * (1f - p)
+                                        alpha = (clamped / 0.28f).coerceIn(0f, 1f)
+                                    } else {
+                                        val s = 0.86f + 0.14f * p
+                                        scaleX = s
+                                        scaleY = s
+                                        alpha = clamped
+                                    }
+                                }
+                                .liquidGlassSurface(
+                                    config = menuGlassConfig,
+                                    shape = cardShape,
+                                    highlightAlpha = 0.30f,
+                                    fallbackColor = menuBgColor
                                 )
-                            } else {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .verticalScroll(rememberScrollState())
-                                ) {
-                                    Text(
-                                        text = activeItem.text,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = resolvedMenuTextColor,
-                                        lineHeight = 20.sp
+                                .then(
+                                    if (!menuGlassConfig.globalEnabled) {
+                                        Modifier.border(
+                                            1.dp,
+                                            nonGlassBorderColor,
+                                            cardShape
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(14.dp)
+                            ) {
+                                if (activeItem.isImage && !activeItem.imageUri.isNullOrEmpty()) {
+                                    ClipboardImageThumbnail(
+                                        imageUriString = activeItem.imageUri,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clip(RoundedCornerShape(12.dp))
                                     )
+                                } else {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .verticalScroll(rememberScrollState())
+                                    ) {
+                                        Text(
+                                            text = activeItem.text,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = resolvedMenuTextColor,
+                                            lineHeight = 20.sp
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
+                }
+
+                // Orden espejo dinámico según el lado donde estaba el elemento en el grid:
+                // - Elemento a la derecha -> Botones a la izquierda, Vista previa a la derecha
+                // - Elemento a la izquierda -> Vista previa a la izquierda, Botones a la derecha
+                if (isItemOnRight) {
+                    ActionsColumn()
+                    PreviewCardSlot(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    )
+                } else {
+                    PreviewCardSlot(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    )
+                    ActionsColumn()
                 }
             }
         }
@@ -1147,61 +1286,49 @@ fun ClipboardMenuRow(
     icon: ImageVector,
     label: String,
     tint: Color,
+    glassConfig: GlassEffectConfig = LocalGlassEffectConfig.current,
+    fallbackColor: Color = glassConfig.surfaceTintColor,
+    borderColor: Color = tint.copy(alpha = 0.12f),
+    shape: RoundedCornerShape = RoundedCornerShape(15.dp),
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val animationScope = rememberCoroutineScope()
-    val interactiveHighlight = remember(animationScope) {
-        InteractiveHighlight(
-            animationScope = animationScope,
-            sheenAlpha = 0.10f,
-            spotAlpha = 0.22f
-        )
-    }
-    val rowBgColor by animateColorAsState(
-        targetValue = if (isPressed) tint.copy(alpha = 0.12f) else Color.Transparent,
-        animationSpec = tween(120),
-        label = "expressive_menu_row_bg"
-    )
-
-    val rowLayerBlock = rememberInteractiveLayerBlock(interactiveHighlight, 1.5.dp)
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .graphicsLayer(rowLayerBlock)
-            .background(rowBgColor)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            )
-            .then(interactiveHighlight.gestureModifier)
+    LiquidGlassSurfaceBox(
+        onClick = onClick,
+        modifier = modifier.then(
+            if (!glassConfig.globalEnabled) {
+                Modifier.border(1.dp, borderColor, shape)
+            } else {
+                Modifier
+            }
+        ),
+        config = glassConfig,
+        shape = shape,
+        highlightAlpha = 0.30f,
+        pressScaleDp = 3.dp,
+        fallbackColor = fallbackColor,
+        contentAlignment = Alignment.CenterStart
     ) {
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .then(interactiveHighlight.modifier)
-        )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 13.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = tint,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(19.dp)
             )
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(10.dp))
             Text(
                 text = label,
                 color = tint,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

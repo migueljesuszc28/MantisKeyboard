@@ -198,7 +198,9 @@ fun DimensionsSettingsScreen(onBack: () -> Unit) {
             Typeface.DEFAULT
         } else {
             when (fontPath) {
-                "nunito" -> ResourcesCompat.getFont(context, R.font.nunito) ?: Typeface.DEFAULT
+                "nunito" -> withContext(Dispatchers.IO) {
+                    ResourcesCompat.getFont(context, R.font.nunito) ?: Typeface.DEFAULT
+                }
                 "system" -> Typeface.DEFAULT
                 else -> withContext(Dispatchers.IO) {
                     try {

@@ -38,6 +38,7 @@ import com.example.mantiskeyboard.ui.keyboard.panels.CredentialsPanel
 import com.example.mantiskeyboard.ui.keyboard.panels.LanguagePanel
 import com.example.mantiskeyboard.ui.keyboard.panels.TextEditPanel
 import com.example.mantiskeyboard.service.KeyboardService
+import com.example.mantiskeyboard.ui.keyboard.panels.CalculatorPanel
 import com.example.mantiskeyboard.ui.keyboard.panels.ClipboardPanel
 import com.example.mantiskeyboard.ui.keyboard.panels.EmojiPanel
 import com.example.mantiskeyboard.ui.keyboard.panels.FunctionsPanel
@@ -111,7 +112,9 @@ fun KeyboardMainSection(
 
     val selectedTypeface by produceState(initialValue = Typeface.DEFAULT, key1 = fontPath) {
         value = when (fontPath) {
-            "nunito" -> ResourcesCompat.getFont(context, R.font.nunito) ?: Typeface.DEFAULT
+            "nunito" -> withContext(Dispatchers.IO) {
+                ResourcesCompat.getFont(context, R.font.nunito) ?: Typeface.DEFAULT
+            }
             "system" -> Typeface.DEFAULT
             else -> withContext(Dispatchers.IO) {
                 try {
@@ -320,7 +323,6 @@ fun BoxScope.PanelsSection(
     isInlineSlot: Boolean = false
 ) {
     val currentView by viewModel.currentView.collectAsState()
-    val clipboardHistory by viewModel.clipboardHistory.collectAsState()
     val isEmojiSearchActive by viewModel.isEmojiSearchActive.collectAsState()
     val isCredentialsSearchActive by viewModel.isCredentialsSearchActive.collectAsState()
     val editingClipboardItem by viewModel.editingClipboardItem.collectAsState()
@@ -405,17 +407,21 @@ fun BoxScope.PanelsSection(
                 navBarBottomDp = navBarBottomDp,
                 isInlineSlot = isInlineSlot
             )
-            "clipboard" -> ClipboardPanel(
-                history = clipboardHistory,
-                onItemSelected = { item -> viewModel.onClipboardItemClick(item) },
-                onLongPress = { item -> viewModel.setClipboardItemWithOptions(item) },
-                onBack = { viewModel.setCurrentView("keyboard") },
-                theme = theme,
-                viewModel = viewModel,
-                bottomOffset = bottomOffset,
-                navBarBottomDp = navBarBottomDp,
-                isInlineSlot = isInlineSlot
-            )
+            "clipboard" -> {
+                val clipboardHistory by viewModel.clipboardHistory.collectAsState()
+                ClipboardPanel(
+                    history = clipboardHistory,
+                    onItemSelected = { item -> viewModel.onClipboardItemClick(item) },
+                    onLongPress = { item -> viewModel.setClipboardItemWithOptions(item) },
+                    onLongPressWithAnchor = { item, anchor -> viewModel.setClipboardItemWithOptions(item, anchor) },
+                    onBack = { viewModel.setCurrentView("keyboard") },
+                    theme = theme,
+                    viewModel = viewModel,
+                    bottomOffset = bottomOffset,
+                    navBarBottomDp = navBarBottomDp,
+                    isInlineSlot = isInlineSlot
+                )
+            }
             "functions" -> FunctionsPanel(
                 onBack = { viewModel.setCurrentView("keyboard") },
                 onSettings = { viewModel.onSettingsClick() },
@@ -453,6 +459,16 @@ fun BoxScope.PanelsSection(
                 navBarBottomDp = navBarBottomDp
             )
             "text_edit" -> TextEditPanel(
+                onBack = { viewModel.setCurrentView("keyboard") },
+                theme = theme,
+                viewModel = viewModel,
+                bottomOffset = bottomOffset,
+                navBarBottomDp = navBarBottomDp
+            )
+            "calculator" -> CalculatorPanel(
+                onInsertText = { text ->
+                    viewModel.onActionRequested?.invoke(KeyboardViewModel.Action.InsertText(text))
+                },
                 onBack = { viewModel.setCurrentView("keyboard") },
                 theme = theme,
                 viewModel = viewModel,

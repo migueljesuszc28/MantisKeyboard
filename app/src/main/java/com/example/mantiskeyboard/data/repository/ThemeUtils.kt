@@ -243,6 +243,8 @@ object ThemeUtils {
     val GLASS_PREVIOUS_LIQUID_OPACITY = floatPreferencesKey("glass_previous_liquid_opacity")
     val GLASS_DEPTH_EFFECT = booleanPreferencesKey("glass_depth_effect")
     val GLASS_CHROMATIC_ABERRATION = booleanPreferencesKey("glass_chromatic_aberration")
+    val GLASS_GYROSCOPE_HIGHLIGHT = booleanPreferencesKey("glass_gyroscope_highlight")
+    val GLASS_GYROSCOPE_SURFACE_SHEEN = booleanPreferencesKey("glass_gyroscope_surface_sheen")
     val CUSTOM_FONT_PATH = stringPreferencesKey("custom_font_path")
 
     // Floating & Split Keyboard Keys
@@ -1624,13 +1626,15 @@ object ThemeUtils {
         val enabled = prefs[GLASS_GLOBAL_ENABLED] ?: true
         val styleStr = prefs[GLASS_STYLE] ?: "LIQUID"
         val style = try { GlassStyle.valueOf(styleStr) } catch (_: Exception) { GlassStyle.LIQUID }
-        val blurRadius = prefs[GLASS_BLUR_RADIUS] ?: 0f
-        val vibrancy = prefs[GLASS_VIBRANCY] ?: 1.2f
-        val lensHeight = prefs[GLASS_LENS_HEIGHT] ?: 0.4f
-        val lensAmount = prefs[GLASS_LENS_AMOUNT] ?: 0.6f
-        val surfaceOpacity = prefs[GLASS_SURFACE_OPACITY] ?: 0.8f
+        val blurRadius = prefs[GLASS_BLUR_RADIUS] ?: 3f
+        val vibrancy = prefs[GLASS_VIBRANCY] ?: 1.4f
+        val lensHeight = prefs[GLASS_LENS_HEIGHT] ?: 0.38f
+        val lensAmount = prefs[GLASS_LENS_AMOUNT] ?: 0.55f
+        val surfaceOpacity = prefs[GLASS_SURFACE_OPACITY] ?: 0.80f
         val depthEffect = prefs[GLASS_DEPTH_EFFECT] ?: false
         val chromaticAberration = prefs[GLASS_CHROMATIC_ABERRATION] ?: false
+        val gyroscopeHighlight = prefs[GLASS_GYROSCOPE_HIGHLIGHT] ?: true
+        val gyroscopeSurfaceSheen = prefs[GLASS_GYROSCOPE_SURFACE_SHEEN] ?: false
 
         return GlassEffectConfig(
             globalEnabled = enabled,
@@ -1641,11 +1645,13 @@ object ThemeUtils {
             lensAmount = lensAmount,
             surfaceOpacity = surfaceOpacity,
             depthEffect = depthEffect,
-            chromaticAberration = chromaticAberration
+            chromaticAberration = chromaticAberration,
+            gyroscopeHighlightEnabled = gyroscopeHighlight,
+            gyroscopeSurfaceSheenEnabled = gyroscopeSurfaceSheen
         )
     }
 
-    private val defaultGlassConfig = GlassEffectConfig(blurRadius = 0f, surfaceOpacity = 0.8f)
+    private val defaultGlassConfig = GlassEffectConfig()
     private val _glassEffectConfigFlow = MutableStateFlow(defaultGlassConfig)
     private val glassConfigCollectorStarted = AtomicBoolean(false)
 
@@ -1701,6 +1707,8 @@ object ThemeUtils {
             prefs[GLASS_SURFACE_OPACITY] = config.surfaceOpacity
             prefs[GLASS_DEPTH_EFFECT] = config.depthEffect
             prefs[GLASS_CHROMATIC_ABERRATION] = config.chromaticAberration
+            prefs[GLASS_GYROSCOPE_HIGHLIGHT] = config.gyroscopeHighlightEnabled
+            prefs[GLASS_GYROSCOPE_SURFACE_SHEEN] = config.gyroscopeSurfaceSheenEnabled
         }
     }
 
@@ -1715,7 +1723,7 @@ object ThemeUtils {
                     prefs[GLASS_PREVIOUS_LIQUID_OPACITY] = current.surfaceOpacity
                     0.90f
                 }
-                GlassStyle.LIQUID -> {
+                GlassStyle.LIQUID, GlassStyle.FROSTED -> {
                     val previousOpacity = prefs[GLASS_PREVIOUS_LIQUID_OPACITY]
                     prefs.remove(GLASS_PREVIOUS_LIQUID_OPACITY)
                     previousOpacity ?: current.surfaceOpacity
@@ -1745,6 +1753,8 @@ object ThemeUtils {
             prefs.remove(GLASS_PREVIOUS_LIQUID_OPACITY)
             prefs.remove(GLASS_DEPTH_EFFECT)
             prefs.remove(GLASS_CHROMATIC_ABERRATION)
+            prefs.remove(GLASS_GYROSCOPE_HIGHLIGHT)
+            prefs.remove(GLASS_GYROSCOPE_SURFACE_SHEEN)
         }
     }
 
@@ -1819,6 +1829,8 @@ object ThemeUtils {
             prefs.remove(GLASS_PREVIOUS_LIQUID_OPACITY)
             prefs.remove(GLASS_DEPTH_EFFECT)
             prefs.remove(GLASS_CHROMATIC_ABERRATION)
+            prefs.remove(GLASS_GYROSCOPE_HIGHLIGHT)
+            prefs.remove(GLASS_GYROSCOPE_SURFACE_SHEEN)
             prefs.remove(CUSTOM_FONT_PATH)
         }
     }

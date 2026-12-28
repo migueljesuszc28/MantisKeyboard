@@ -6,6 +6,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Assignment
 import androidx.compose.material.icons.automirrored.outlined.CallMerge
 import androidx.compose.material.icons.automirrored.outlined.CallSplit
+import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.OpenWith
@@ -80,6 +81,7 @@ enum class QuickActionId(val key: String) {
     SPLIT_MODE("split_mode"),
     ONE_HANDED("one_handed"),
     TEXT_EDIT("text_edit"),
+    CALCULATOR("calculator"),
     INCOGNITO("incognito"),
     RESIZE("resize");
 
@@ -240,6 +242,10 @@ fun QuickActionId.resolveVisuals(
             icon = QuickActionIcon.Vector(Icons.Default.TextFields),
             label = context.getKeyboardString(R.string.fn_text_edit, currentLocale)
         )
+        QuickActionId.CALCULATOR -> QuickActionVisuals(
+            icon = QuickActionIcon.Vector(Icons.Default.Calculate),
+            label = context.getKeyboardString(R.string.fn_calculator, currentLocale)
+        )
         QuickActionId.INCOGNITO -> QuickActionVisuals(
             icon = QuickActionIcon.Vector(Icons.Default.VisibilityOff),
             label = if (isIncognitoMode) {
@@ -304,6 +310,9 @@ fun QuickActionId.execute(
         }
         QuickActionId.TEXT_EDIT -> {
             viewModel?.setCurrentView("text_edit", context)
+        }
+        QuickActionId.CALCULATOR -> {
+            viewModel?.setCurrentView("calculator", context)
         }
         QuickActionId.INCOGNITO -> {
             viewModel?.toggleIncognitoMode()

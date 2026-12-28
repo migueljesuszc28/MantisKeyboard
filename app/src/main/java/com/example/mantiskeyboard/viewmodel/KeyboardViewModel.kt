@@ -12,6 +12,7 @@ import com.example.mantiskeyboard.data.repository.CredentialsManager
 import com.example.mantiskeyboard.data.repository.EmojiProvider
 import com.example.mantiskeyboard.data.repository.KeyboardTheme
 import com.example.mantiskeyboard.data.repository.ThemeUtils
+import com.example.mantiskeyboard.logic.engine.QuickMathEvaluator
 import com.example.mantiskeyboard.logic.managers.ClipboardItem
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +42,11 @@ sealed class TextEditCommand {
     object DeleteBackward : TextEditCommand()
 }
 
+data class ClipboardMenuAnchor(
+    val boundsInRoot: androidx.compose.ui.geometry.Rect? = null,
+    val isOnRight: Boolean = true
+)
+
 @HiltViewModel
 class KeyboardViewModel @Inject constructor() : ViewModel() {
 
@@ -50,6 +56,15 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
 
     private val _undoDeletedText = MutableStateFlow<String?>(null)
     val undoDeletedText: StateFlow<String?> = _undoDeletedText.asStateFlow()
+
+    private val _hasTextSelection = MutableStateFlow(false)
+    val hasTextSelection: StateFlow<Boolean> = _hasTextSelection.asStateFlow()
+
+    fun setHasTextSelection(hasSelection: Boolean) {
+        if (_hasTextSelection.value != hasSelection) {
+            _hasTextSelection.value = hasSelection
+        }
+    }
 
     fun setUndoDeletedText(text: String?) {
         _undoDeletedText.value = text?.takeIf { it.isNotEmpty() }
@@ -64,13 +79,23 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     private val _inlineSuggestionViews = MutableStateFlow<List<android.view.View>>(emptyList())
     val inlineSuggestionViews: StateFlow<List<android.view.View>> = _inlineSuggestionViews.asStateFlow()
 
-    fun updateInlineSuggestionViews(views: List<android.view.View>) {
+    private val _pinnedInlineSuggestionView = MutableStateFlow<android.view.View?>(null)
+    val pinnedInlineSuggestionView: StateFlow<android.view.View?> = _pinnedInlineSuggestionView.asStateFlow()
+
+    fun updateInlineSuggestionViews(
+        views: List<android.view.View>,
+        pinnedView: android.view.View? = null
+    ) {
         _inlineSuggestionViews.value = views
+        _pinnedInlineSuggestionView.value = pinnedView
     }
 
     fun clearInlineSuggestionViews() {
         if (_inlineSuggestionViews.value.isNotEmpty()) {
             _inlineSuggestionViews.value = emptyList()
+        }
+        if (_pinnedInlineSuggestionView.value != null) {
+            _pinnedInlineSuggestionView.value = null
         }
     }
 
@@ -80,7 +105,13 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     private val _clipboardItemWithOptions = MutableStateFlow<ClipboardItem?>(null)
     val clipboardItemWithOptions: StateFlow<ClipboardItem?> = _clipboardItemWithOptions.asStateFlow()
 
-    fun setClipboardItemWithOptions(item: ClipboardItem?) {
+    private val _clipboardMenuAnchor = MutableStateFlow<ClipboardMenuAnchor?>(null)
+    val clipboardMenuAnchor: StateFlow<ClipboardMenuAnchor?> = _clipboardMenuAnchor.asStateFlow()
+
+    fun setClipboardItemWithOptions(item: ClipboardItem?, anchor: ClipboardMenuAnchor? = null) {
+        if (item != null) {
+            _clipboardMenuAnchor.value = anchor
+        }
         _clipboardItemWithOptions.value = item
     }
 
@@ -128,6 +159,179 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
 
     private val _isCredentialsSearchActive = MutableStateFlow(false)
     val isCredentialsSearchActive: StateFlow<Boolean> = _isCredentialsSearchActive.asStateFlow()
+
+    // --- Estado del Panel de Calculadora ---
+    private val _calculatorExpression = MutableStateFlow("")
+    val calculatorExpression: StateFlow<String> = _calculatorExpression.asStateFlow()
+
+    private val _calculatorLastAnswer = MutableStateFlow("")
+    val calculatorLastAnswer: StateFlow<String> = _calculatorLastAnswer.asStateFlow()
+
+    private val _calculatorIsScientific = MutableStateFlow(false)
+    val calculatorIsScientific: StateFlow<Boolean> = _calculatorIsScientific.asStateFlow()
+
+    private val _calculatorAngleUnit = MutableStateFlow(QuickMathEvaluator.AngleUnit.DEG)
+    val calculatorAngleUnit: StateFlow<QuickMathEvaluator.AngleUnit> = _calculatorAngleUnit.asStateFlow()
+
+    private var calculatorJustEvaluated: Boolean = false
+
+    fun onCalculatorAppend(token: String) {
+        val current = _calculatorExpression.value
+        val isOperator = token in setOf("+", "-", "×", "÷", "^", "%", "²", "³", "!")
+        val base = if (calculatorJustEvaluated && !isOperator) "" else current
+        calculatorJustEvaluated = false
+
+        // Evitar duplicar operadores binarios consecutivos (reemplazar el anterior)
+        val binaryOps = setOf('+', '-', '×', '÷', '^')
+        val updated = if (token.length == 1 && token[0] in binaryOps) {
+            when {
+                base.isEmpty() -> if (token == "-") "-" else ""
+                base.last() in binaryOps -> {
+                    if (token == "-" && base.last() in setOf('×', '÷', '^')) {
+                        base + token
+                    } else if (base.length > 1 || token != "-") {
+                        base.dropLast(1) + token
+                    } else {
+                        base
+                    }
+                }
+                base.last() == '(' && token != "-" -> base
+                else -> base + token
+            }
+        } else if (token == ".") {
+            val lastSeg = base.takeLastWhile { it.isDigit() || it == '.' }
+            when {
+                lastSeg.contains('.') -> base
+                lastSeg.isEmpty() -> "${base}0."
+                else -> "$base."
+            }
+        } else {
+            base + token
+        }
+
+        if (updated.length <= 120) {
+            _calculatorExpression.value = updated
+        }
+    }
+
+    fun onCalculatorBackspace(): Boolean {
+        calculatorJustEvaluated = false
+        val current = _calculatorExpression.value
+        if (current.isEmpty()) return false
+        // Borrar funciones completas como "sin(", "cos(", "tan(", "sqrt(", "log(", "ln(", "abs("
+        val funcSuffix = listOf("sqrt(", "sin(", "cos(", "tan(", "log(", "abs(", "ln(")
+            .firstOrNull { current.endsWith(it) }
+        _calculatorExpression.value = if (funcSuffix != null) {
+            current.dropLast(funcSuffix.length)
+        } else {
+            current.dropLast(1)
+        }
+        return true
+    }
+
+    fun onCalculatorClear(): String? {
+        calculatorJustEvaluated = false
+        val previous = _calculatorExpression.value
+        if (previous.isEmpty()) return null
+        _calculatorExpression.value = ""
+        return previous
+    }
+
+    fun onCalculatorRestoreExpression(expression: String) {
+        calculatorJustEvaluated = false
+        _calculatorExpression.value = expression
+    }
+
+    fun onCalculatorSmartParenthesis() {
+        val current = if (calculatorJustEvaluated) {
+            calculatorJustEvaluated = false
+            ""
+        } else {
+            _calculatorExpression.value
+        }
+        val openCount = current.count { it == '(' }
+        val closeCount = current.count { it == ')' }
+        val last = current.lastOrNull()
+        val canClose = openCount > closeCount && last != null &&
+            (last.isDigit() || last == ')' || last == 'π' || last == 'e' ||
+                last == '%' || last == '²' || last == '³' || last == '!')
+        val token = if (canClose) ")" else "("
+        if (current.length < 120) {
+            _calculatorExpression.value = current + token
+        }
+    }
+
+    fun onCalculatorToggleSign() {
+        calculatorJustEvaluated = false
+        val current = _calculatorExpression.value
+        if (current.isEmpty()) {
+            _calculatorExpression.value = "-"
+            return
+        }
+        if (current == "-") {
+            _calculatorExpression.value = ""
+            return
+        }
+        val eval = QuickMathEvaluator.evaluatePanel(
+            current,
+            angleUnit = _calculatorAngleUnit.value,
+            allowSingleConstantOrNumber = true
+        )
+        if (eval != null && current.all { it.isDigit() || it == '.' || it == '-' }) {
+            _calculatorExpression.value = if (current.startsWith("-")) current.drop(1) else "-$current"
+            return
+        }
+        _calculatorExpression.value = if (current.endsWith("(-")) {
+            current.dropLast(2)
+        } else {
+            "$current(-"
+        }
+    }
+
+    /**
+     * Evalúa la expresión activa. Si ya es un número plano evaluado, devuelve ese número para
+     * insertarlo en el campo de texto; si acaba de evaluar una operación, retorna null.
+     */
+    fun onCalculatorEqualsOrInsert(): String? {
+        val current = _calculatorExpression.value
+        if (current.isEmpty()) return null
+        val opEval = QuickMathEvaluator.evaluatePanel(
+            current,
+            angleUnit = _calculatorAngleUnit.value,
+            allowSingleConstantOrNumber = false
+        )
+        if (opEval != null) {
+            _calculatorLastAnswer.value = opEval.formattedResult
+            _calculatorExpression.value = opEval.formattedResult
+            calculatorJustEvaluated = true
+            return null
+        }
+        val plainEval = QuickMathEvaluator.evaluatePanel(
+            current,
+            angleUnit = _calculatorAngleUnit.value,
+            allowSingleConstantOrNumber = true
+        )
+        return plainEval?.formattedResult
+    }
+
+    fun onCalculatorInsertAnswer() {
+        val ans = _calculatorLastAnswer.value
+        if (ans.isNotEmpty()) {
+            onCalculatorAppend(ans)
+        }
+    }
+
+    fun onCalculatorToggleScientific() {
+        _calculatorIsScientific.value = !_calculatorIsScientific.value
+    }
+
+    fun onCalculatorToggleAngleUnit() {
+        _calculatorAngleUnit.value = if (_calculatorAngleUnit.value == QuickMathEvaluator.AngleUnit.DEG) {
+            QuickMathEvaluator.AngleUnit.RAD
+        } else {
+            QuickMathEvaluator.AngleUnit.DEG
+        }
+    }
 
     private val _editingClipboardItem = MutableStateFlow<ClipboardItem?>(null)
     val editingClipboardItem: StateFlow<ClipboardItem?> = _editingClipboardItem.asStateFlow()
@@ -272,6 +476,7 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         object DeleteSwipeEnd : Action()
         data class RestoreDeletedText(val text: String) : Action()
         data class PerformTextEdit(val command: TextEditCommand) : Action()
+        object RefreshSelectionState : Action()
         object InsertNewLine : Action()
         data class ReplaceLastWord(val newWord: String, val isLiteralFallback: Boolean = false) : Action()
         data class DeleteLearnedWord(val word: String) : Action()
@@ -551,12 +756,8 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
                 (prefs[ThemeUtils.KEYBOARD_HEIGHT] ?: 50) == h &&
                     (prefs[ThemeUtils.KEYBOARD_BOTTOM_OFFSET] ?: offset) == offset
             }
-            if (_committedKeyboardHeight.value == h) {
-                _committedKeyboardHeight.value = null
-            }
-            if (_committedBottomOffset.value == offset) {
-                _committedBottomOffset.value = null
-            }
+            _committedKeyboardHeight.compareAndSet(h, null)
+            _committedBottomOffset.compareAndSet(offset, null)
         }
     }
 
@@ -565,15 +766,20 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         _lockedResizeCardHeightPx.value = 0
     }
 
+    private var floatingPositionPersistJob: kotlinx.coroutines.Job? = null
+    private var floatingScalePersistJob: kotlinx.coroutines.Job? = null
+
     fun updateFloatingPosition(x: Float, y: Float, context: Context? = null) {
         _floatingOffsetX.value = x
         _floatingOffsetY.value = y
         val appContext = context?.applicationContext
         if (appContext != null) {
-            viewModelScope.launch(Dispatchers.IO) {
+            floatingPositionPersistJob?.cancel()
+            floatingPositionPersistJob = viewModelScope.launch(Dispatchers.IO) {
+                kotlinx.coroutines.delay(250L)
                 ThemeUtils.getDataStore(appContext).edit { prefs ->
-                    prefs[ThemeUtils.FLOATING_KEYBOARD_X] = x
-                    prefs[ThemeUtils.FLOATING_KEYBOARD_Y] = y
+                    prefs[ThemeUtils.FLOATING_KEYBOARD_X] = _floatingOffsetX.value
+                    prefs[ThemeUtils.FLOATING_KEYBOARD_Y] = _floatingOffsetY.value
                 }
             }
         }
@@ -584,9 +790,11 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         _floatingScale.value = clampedScale
         val appContext = context?.applicationContext
         if (appContext != null) {
-            viewModelScope.launch(Dispatchers.IO) {
+            floatingScalePersistJob?.cancel()
+            floatingScalePersistJob = viewModelScope.launch(Dispatchers.IO) {
+                kotlinx.coroutines.delay(250L)
                 ThemeUtils.getDataStore(appContext).edit { prefs ->
-                    prefs[ThemeUtils.FLOATING_KEYBOARD_SCALE] = clampedScale
+                    prefs[ThemeUtils.FLOATING_KEYBOARD_SCALE] = _floatingScale.value
                 }
             }
         }
@@ -627,6 +835,9 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         _clipboardItemWithOptions.value = null
         if (view == "clipboard") {
             onActionRequested?.invoke(Action.RefreshClipboard)
+        }
+        if (view == "text_edit") {
+            onActionRequested?.invoke(Action.RefreshSelectionState)
         }
         if (view == "credentials" && context != null) {
             loadCredentials(context)
@@ -835,7 +1046,7 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
             } else {
                 setCredentialsSearchActive(false)
             }
-        } else if (_currentView.value == "keyboard") {
+        } else if (_currentView.value == "keyboard" || _currentView.value == "text_edit") {
             clearStaleCaptureIfOnKeyboard()
             clearUndoDeletedText()
             onActionRequested?.invoke(Action.DeleteBackward)
@@ -843,20 +1054,20 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     }
 
     fun onDeleteSwipeStart() {
-        if (_currentView.value == "keyboard" && !isSearchModeActive()) {
+        if ((_currentView.value == "keyboard" || _currentView.value == "text_edit") && !isSearchModeActive()) {
             clearUndoDeletedText()
             onActionRequested?.invoke(Action.DeleteSwipeStart)
         }
     }
 
     fun onDeleteSwipeUndoStep() {
-        if (_currentView.value == "keyboard" && !isSearchModeActive()) {
+        if ((_currentView.value == "keyboard" || _currentView.value == "text_edit") && !isSearchModeActive()) {
             onActionRequested?.invoke(Action.DeleteSwipeUndoStep)
         }
     }
 
     fun onDeleteSwipeEnd() {
-        if (_currentView.value == "keyboard" && !isSearchModeActive()) {
+        if ((_currentView.value == "keyboard" || _currentView.value == "text_edit") && !isSearchModeActive()) {
             onActionRequested?.invoke(Action.DeleteSwipeEnd)
         }
     }
@@ -898,7 +1109,7 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
             }
         } else if (isSearchModeActive()) {
             onDelete()
-        } else if (_currentView.value == "keyboard") {
+        } else if (_currentView.value == "keyboard" || _currentView.value == "text_edit") {
             clearStaleCaptureIfOnKeyboard()
             onActionRequested?.invoke(Action.DeleteWordBackward)
         }

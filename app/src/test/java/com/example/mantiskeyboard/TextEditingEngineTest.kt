@@ -693,4 +693,66 @@ class TextEditingEngineTest {
             assertEquals(expectedFlags, ev.flags and expectedFlags)
         }
     }
+
+    @Test
+    fun testMoveCursorDirectionSkipsWhenNoTextOrAtBoundary() {
+        val sentEvents = mutableListOf<KeyEvent>()
+        fun createIc(text: String, selStart: Int, selEnd: Int = selStart): BaseInputConnection {
+            return object : BaseInputConnection(View(context), true) {
+                init {
+                    editable?.append(text)
+                    setSelection(selStart, selEnd)
+                }
+
+                override fun sendKeyEvent(event: KeyEvent): Boolean {
+                    sentEvents.add(event)
+                    return true
+                }
+            }
+        }
+
+        // Campo vacío: ninguno de los 4 botones direccionales debe mover ni disparar feedback
+        val emptyIc = createIc("", 0)
+        assertFalse(textEditingEngine.moveCursorDirection(emptyIc, -1, 0, false))
+        assertFalse(textEditingEngine.moveCursorDirection(emptyIc, 1, 0, false))
+        assertFalse(textEditingEngine.moveCursorDirection(emptyIc, 0, -1, false))
+        assertFalse(textEditingEngine.moveCursorDirection(emptyIc, 0, 1, false))
+        assertTrue(sentEvents.isEmpty())
+
+        // Inicio del texto ("|hola"): izquierda y arriba bloqueados; derecha y abajo permitidos
+        val startIc = createIc("hola", 0)
+        assertFalse(textEditingEngine.moveCursorDirection(startIc, -1, 0, false))
+        assertFalse(textEditingEngine.moveCursorDirection(startIc, 0, -1, false))
+        assertTrue(sentEvents.isEmpty())
+        assertTrue(textEditingEngine.moveCursorDirection(startIc, 1, 0, false))
+        assertTrue(textEditingEngine.moveCursorDirection(startIc, 0, 1, false))
+        assertEquals(4, sentEvents.size)
+
+        // Final del texto ("hola|"): derecha y abajo bloqueados; izquierda y arriba permitidos
+        sentEvents.clear()
+        val endIc = createIc("hola", 4)
+        assertFalse(textEditingEngine.moveCursorDirection(endIc, 1, 0, false))
+        assertFalse(textEditingEngine.moveCursorDirection(endIc, 0, 1, false))
+        assertTrue(sentEvents.isEmpty())
+        assertTrue(textEditingEngine.moveCursorDirection(endIc, -1, 0, false))
+        assertTrue(textEditingEngine.moveCursorDirection(endIc, 0, -1, false))
+        assertEquals(4, sentEvents.size)
+
+        // Medio del texto ("ho|la") y texto seleccionado ("[hola]"): las 4 direcciones permitidas
+        sentEvents.clear()
+        val middleIc = createIc("hola", 2)
+        assertTrue(textEditingEngine.moveCursorDirection(middleIc, -1, 0, false))
+        assertTrue(textEditingEngine.moveCursorDirection(middleIc, 1, 0, false))
+        assertTrue(textEditingEngine.moveCursorDirection(middleIc, 0, -1, false))
+        assertTrue(textEditingEngine.moveCursorDirection(middleIc, 0, 1, false))
+        assertEquals(8, sentEvents.size)
+
+        sentEvents.clear()
+        val selectedIc = createIc("hola", 0, 4)
+        assertTrue(textEditingEngine.moveCursorDirection(selectedIc, -1, 0, true))
+        assertTrue(textEditingEngine.moveCursorDirection(selectedIc, 1, 0, true))
+        assertTrue(textEditingEngine.moveCursorDirection(selectedIc, 0, -1, true))
+        assertTrue(textEditingEngine.moveCursorDirection(selectedIc, 0, 1, true))
+        assertTrue(sentEvents.isNotEmpty())
+    }
 }

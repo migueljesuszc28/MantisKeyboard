@@ -39,13 +39,13 @@ class PredictionEngine(private val context: Context) {
         internal fun shouldSuggestEmail(
             emailLower: String,
             targetLower: String,
-            isEmailField: Boolean
+            isEmailField: Boolean,
         ): Boolean {
             if (targetLower.isEmpty()) return false
             if (targetLower.contains('@')) return true
             val atIdx = emailLower.indexOf('@')
             if (atIdx < 2) return false
-            if (!isEmailField && atIdx < 3) return false
+            if ((!isEmailField) && (atIdx < 3)) return false
             val minChars = if (isEmailField) {
                 minOf(3, atIdx)
             } else {
@@ -79,8 +79,8 @@ class PredictionEngine(private val context: Context) {
         fun stripAccents(str: String): String {
             if (str.isEmpty()) return str
             var hasNonAscii = false
-            for (i in 0 until str.length) {
-                if (str[i].code >= 128) {
+            for (ch in str) {
+                if (ch.code >= 128) {
                     hasNonAscii = true
                     break
                 }
@@ -88,8 +88,7 @@ class PredictionEngine(private val context: Context) {
             if (!hasNonAscii) return str
 
             val sb = java.lang.StringBuilder(str.length)
-            for (i in 0 until str.length) {
-                val ch = str[i]
+            for (ch in str) {
                 val replacement = when (ch) {
                     'á', 'à', 'ä', 'â', 'ã', 'å' -> 'a'
                     'Á', 'À', 'Ä', 'Â', 'Ã', 'Å' -> 'A'
@@ -141,8 +140,7 @@ class PredictionEngine(private val context: Context) {
         isKnownWordExactFn = { isKnownWordExact(it) },
         weightedDistanceFn = { s1, s2 -> weightedDistance(s1, s2) },
         isSpanishActiveFn = { isSpanishActive() },
-        isSentenceSpanishFn = { prev1, prev2 -> isSpanishForContext(prev1, prev2) }
-    )
+    ) { prev1, prev2 -> isSpanishForContext(prev1, prev2) }
 
     @Volatile private var keyCenters: Map<Char, PointF> = emptyMap()
     @Volatile private var avgKeyPitch: Float = 100.0f
@@ -214,7 +212,7 @@ class PredictionEngine(private val context: Context) {
     private fun isSpanishActive(): Boolean {
         val buffers = binaryDictionary.activeBuffers
         return if (buffers.isNotEmpty()) {
-            buffers.any { it.langCode.startsWith("es", ignoreCase = true) }
+            buffers.any { (langCode) -> langCode.startsWith("es", ignoreCase = true) }
         } else {
             currentLanguage.startsWith("es", ignoreCase = true)
         }
@@ -237,7 +235,7 @@ class PredictionEngine(private val context: Context) {
         this.keyCenters = centers
 
         var effectivePitch = avgKeyPitch
-        val letterCenters = centers.entries.filter { it.key.isLetter() }.map { it.value }
+        val letterCenters = centers.entries.asSequence().filter { it.key.isLetter() }.map { it.value }.toList()
         val pitchPoints = if (letterCenters.size >= 2) letterCenters else centers.values.toList()
 
         if (pitchPoints.isNotEmpty()) {
@@ -321,12 +319,12 @@ class PredictionEngine(private val context: Context) {
             val rawChar = letters[i].lowercaseChar()
             val normChar = stripAccents(rawChar.toString()).firstOrNull() ?: rawChar
             val center = centers[rawChar] ?: centers[normChar] ?: if (rawChar == 'ñ') centers['n'] else null
-            if (center != null) {
+            center?.let {
                 calibrationManager.registerTouchSample(
                     touchX = touchPoints[i].x,
                     touchY = touchPoints[i].y,
-                    keyCenterX = center.x,
-                    keyCenterY = center.y,
+                    keyCenterX = it.x,
+                    keyCenterY = it.y,
                     avgKeyPitch = pitch
                 )
             }
@@ -395,7 +393,7 @@ class PredictionEngine(private val context: Context) {
 
     private fun sbEqualsLower(sb: StringBuilder, targetLower: String): Boolean {
         if (sb.length != targetLower.length) return false
-        for (i in 0 until sb.length) {
+        for (i in sb.indices) {
             if (sb[i].lowercaseChar() != targetLower[i]) return false
         }
         return true
@@ -403,7 +401,7 @@ class PredictionEngine(private val context: Context) {
 
     private fun sbEqualsNorm(sb: StringBuilder, targetNorm: String): Boolean {
         if (sb.length != targetNorm.length) return false
-        for (i in 0 until sb.length) {
+        for (i in sb.indices) {
             if (normalizeCharFast(sb[i]) != targetNorm[i]) return false
         }
         return true
@@ -411,7 +409,7 @@ class PredictionEngine(private val context: Context) {
 
     private fun targetStartsWithSbLower(targetLower: String, sb: StringBuilder): Boolean {
         if (sb.length > targetLower.length) return false
-        for (i in 0 until sb.length) {
+        for (i in sb.indices) {
             if (sb[i].lowercaseChar() != targetLower[i]) return false
         }
         return true
@@ -419,7 +417,7 @@ class PredictionEngine(private val context: Context) {
 
     private fun targetStartsWithSbNorm(targetNorm: String, sb: StringBuilder): Boolean {
         if (sb.length > targetNorm.length) return false
-        for (i in 0 until sb.length) {
+        for (i in sb.indices) {
             if (normalizeCharFast(sb[i]) != targetNorm[i]) return false
         }
         return true
@@ -427,7 +425,7 @@ class PredictionEngine(private val context: Context) {
 
     private fun sbStartsWithLower(sb: StringBuilder, prefixLower: String): Boolean {
         if (sb.length < prefixLower.length) return false
-        for (i in 0 until prefixLower.length) {
+        for (i in prefixLower.indices) {
             if (sb[i].lowercaseChar() != prefixLower[i]) return false
         }
         return true
@@ -435,7 +433,7 @@ class PredictionEngine(private val context: Context) {
 
     private fun sbStartsWithNorm(sb: StringBuilder, prefixNorm: String): Boolean {
         if (sb.length < prefixNorm.length) return false
-        for (i in 0 until prefixNorm.length) {
+        for (i in prefixNorm.indices) {
             if (normalizeCharFast(sb[i]) != prefixNorm[i]) return false
         }
         return true
@@ -443,7 +441,7 @@ class PredictionEngine(private val context: Context) {
 
     private fun getWordFrequencyInBuffer(langBuf: BinaryDictionary.LanguageBuffer, targetLower: String): Int {
         val key = "${langBuf.langCode}|$targetLower"
-        binaryFreqCache.get(key)?.let { return it }
+        binaryFreqCache[key]?.let { return it }
         val buffer = langBuf.buffer.duplicate().order(ByteOrder.BIG_ENDIAN)
         buffer.position(langBuf.headerSize)
         val sb = StringBuilder(targetLower.length + 8)
@@ -529,8 +527,7 @@ class PredictionEngine(private val context: Context) {
     private fun isSpanishForContext(previousWord: String?, prev2: String?, currentWord: String? = null): Boolean {
         if (!isSpanishActive()) return false
         val buffers = binaryDictionary.activeBuffers
-        if (buffers.size <= 1) return true
-        return when (detectSentenceLanguage(previousWord, prev2)) {
+        return buffers.size <= 1 || when (detectSentenceLanguage(previousWord, prev2)) {
             "en" -> false
             "es" -> true
             else -> {
@@ -575,10 +572,10 @@ class PredictionEngine(private val context: Context) {
         val lower = word.lowercase(Locale.ROOT)
         val norm = stripAccents(lower)
 
-        if (userDictionary.isWordInTrie(lower) || (norm != lower && userDictionary.isWordInTrie(norm))) {
-            return true
-        }
-        return isKnownWordInBinary(lower) || (norm != lower && isKnownWordInBinary(norm))
+        return userDictionary.isWordInTrie(lower) ||
+            (norm != lower && userDictionary.isWordInTrie(norm)) ||
+            isKnownWordInBinary(lower) ||
+            (norm != lower && isKnownWordInBinary(norm))
     }
 
     /**
@@ -602,7 +599,11 @@ class PredictionEngine(private val context: Context) {
         val langsKey = activeLangsKey
         val cacheKey = "$langsKey|$lower"
         baseWordCache.get(cacheKey)?.let { return it }
-        val found = isKnownWordExactInBinary(lower) || isKnownWordInBinary(lower)
+        if (knownExactCache.get(cacheKey) == true) {
+            baseWordCache.put(cacheKey, true)
+            return true
+        }
+        val found = isKnownWordInBinary(lower)
         baseWordCache.put(cacheKey, found)
         return found
     }
@@ -611,9 +612,9 @@ class PredictionEngine(private val context: Context) {
         val targetNorm = stripAccents(targetLower)
         val sb = StringBuilder(targetNorm.length + 8)
         val cursor = BinaryDictionary.NodeCursor()
-        for (langBuf in binaryDictionary.activeBuffers) {
-            val buffer = langBuf.buffer.duplicate().order(ByteOrder.BIG_ENDIAN)
-            buffer.position(langBuf.headerSize)
+        for ((_, rawBuffer, headerSize) in binaryDictionary.activeBuffers) {
+            val buffer = rawBuffer.duplicate().order(ByteOrder.BIG_ENDIAN)
+            buffer.position(headerSize)
             sb.setLength(0)
             if (isKnownWordExactInBinaryRecursive(buffer, targetLower, targetNorm, sb, cursor)) return true
         }
@@ -659,9 +660,9 @@ class PredictionEngine(private val context: Context) {
         val targetNorm = stripAccents(targetLower)
         val sb = StringBuilder(targetNorm.length + 8)
         val cursor = BinaryDictionary.NodeCursor()
-        for (langBuf in binaryDictionary.activeBuffers) {
-            val buffer = langBuf.buffer.duplicate().order(ByteOrder.BIG_ENDIAN)
-            buffer.position(langBuf.headerSize)
+        for ((_, rawBuffer, headerSize) in binaryDictionary.activeBuffers) {
+            val buffer = rawBuffer.duplicate().order(ByteOrder.BIG_ENDIAN)
+            buffer.position(headerSize)
             sb.setLength(0)
             if (isKnownWordInBinaryRecursive(buffer, targetLower, targetNorm, sb, cursor)) return true
         }
@@ -831,7 +832,7 @@ class PredictionEngine(private val context: Context) {
             .sortedByDescending { it.score }
             .toMutableList()
 
-        // 5. Re-evaluación probabilística con Beam Search, Modelo Espacial y Unigramas frecuentes
+        // 5. Reevaluación probabilística con Beam Search, Modelo Espacial y Unigramas frecuentes
         val centers = keyCenters
         val letterCount = lowPrefix.count { it.isLetter() }
         if (touchPoints.isNotEmpty() && touchPoints.size == letterCount && centers.isNotEmpty() && dedupedCandidates.isNotEmpty()) {
@@ -847,11 +848,13 @@ class PredictionEngine(private val context: Context) {
             if (ranked.isNotEmpty()) {
                 val origMap = dedupedCandidates.associateBy { it.text.lowercase(Locale.ROOT) }
                 dedupedCandidates.clear()
-                dedupedCandidates.addAll(ranked.map { candidate ->
-                    val orig = origMap[candidate.word.lowercase(Locale.ROOT)]
-                    val isCorr = orig?.isCorrection ?: false
-                    Suggestion(candidate.word, candidate.totalScore, isCorrection = isCorr, confidence = candidate.confidence)
-                })
+                dedupedCandidates.addAll(
+                    ranked.map { candidate ->
+                        val orig = origMap[candidate.word.lowercase(Locale.ROOT)]
+                        val isCorr = orig?.isCorrection ?: false
+                        Suggestion(candidate.word, candidate.totalScore, isCorrection = isCorr, confidence = candidate.confidence)
+                    }
+                )
             }
         } else if (lowPrefix.isNotEmpty()) {
             for (i in dedupedCandidates.indices) {
@@ -884,7 +887,7 @@ class PredictionEngine(private val context: Context) {
                 val winnerLower = resolvedDiacritic.text.lowercase(Locale.ROOT)
                 val normPrefix = stripAccents(lowPrefix)
 
-                // Si la palabra tiene ambas variantes válidas (par diacrítico o homógrafo), asegurar que la contraparte
+                // Si la palabra tiene ambas variantes válidas (par diacrítico u homógrafo), asegurar que la contraparte
                 // esté disponible como segunda opción para las cápsulas de sugerencias
                 val isDiacritic = diacriticManager.isDiacriticWord(normPrefix)
                 val counterpartSuggestion = if (isDiacritic || isKnownWordExact(normPrefix)) {
@@ -899,7 +902,7 @@ class PredictionEngine(private val context: Context) {
 
                 dedupedCandidates.removeAll { it.text.lowercase(Locale.ROOT) == winnerLower }
                 if (counterpartSuggestion != null) {
-                    dedupedCandidates.removeAll { it.text.lowercase(Locale.ROOT) == counterpartSuggestion.text.lowercase(Locale.ROOT) }
+                    dedupedCandidates.removeAll { it.text.equals(counterpartSuggestion.text, ignoreCase = true) }
                     dedupedCandidates.add(0, counterpartSuggestion.copy(score = topScore * 0.9))
                 }
                 dedupedCandidates.add(0, resolvedDiacritic.copy(score = topScore))
@@ -979,10 +982,10 @@ class PredictionEngine(private val context: Context) {
         }
         result.addAll(userCollector.toList())
 
-        for (langBuf in binaryDictionary.activeBuffers) {
-            val dup = langBuf.buffer.duplicate().order(ByteOrder.BIG_ENDIAN)
-            dup.position(langBuf.headerSize)
-            val langWeight = if (langBuf.isPrimary) 1.0 else 0.95
+        for ((_, rawBuffer, headerSize, isPrimary) in binaryDictionary.activeBuffers) {
+            val dup = rawBuffer.duplicate().order(ByteOrder.BIG_ENDIAN)
+            dup.position(headerSize)
+            val langWeight = if (isPrimary) 1.0 else 0.95
             val binCollector = TopKCollector(TOP_K_LIMIT, maxVisitedNodes = 2500)
             val sb = StringBuilder(targetNorm.length + 16)
             val cursor = BinaryDictionary.NodeCursor()
@@ -1220,10 +1223,10 @@ class PredictionEngine(private val context: Context) {
 
         val sb = StringBuilder(m + 8)
         val cursor = BinaryDictionary.NodeCursor()
-        for (langBuf in binaryDictionary.activeBuffers) {
-            val dup = langBuf.buffer.duplicate().order(ByteOrder.BIG_ENDIAN)
-            dup.position(langBuf.headerSize)
-            val langWeight = if (langBuf.isPrimary) 1.0 else 0.85
+        for ((_, rawBuffer, headerSize, isPrimary) in binaryDictionary.activeBuffers) {
+            val dup = rawBuffer.duplicate().order(ByteOrder.BIG_ENDIAN)
+            dup.position(headerSize)
+            val langWeight = if (isPrimary) 1.0 else 0.85
             val binCollector = TopKCollector(FUZZY_MAX_CANDIDATES, maxVisitedNodes = 5000)
             sb.setLength(0)
             searchFuzzyInBinaryRoot(dup, sb, cursor, target, initialRow, rowPool, maxDist, binCollector, langWeight)
@@ -1678,10 +1681,10 @@ class PredictionEngine(private val context: Context) {
         }
         val sb = StringBuilder(targetNorm.length + 8)
         val cursor = BinaryDictionary.NodeCursor()
-        for (langBuf in binaryDictionary.activeBuffers) {
-            val dup = langBuf.buffer.duplicate().order(ByteOrder.BIG_ENDIAN)
-            dup.position(langBuf.headerSize)
-            val langWeight = if (langBuf.isPrimary) 1.0 else 0.95
+        for ((_, rawBuffer, headerSize, isPrimary) in binaryDictionary.activeBuffers) {
+            val dup = rawBuffer.duplicate().order(ByteOrder.BIG_ENDIAN)
+            dup.position(headerSize)
+            val langWeight = if (isPrimary) 1.0 else 0.95
             sb.setLength(0)
             collectExactNormalizedFromBinary(dup, targetNorm, sb, cursor, langWeight, out)
         }
@@ -1890,9 +1893,8 @@ class PredictionEngine(private val context: Context) {
 
     fun isLearnedWord(word: String): Boolean {
         val clean = WordSanitizer.sanitizeToken(word).cleanWord.lowercase(Locale.ROOT)
-        if (clean.isEmpty()) return false
-        if (userDictionary.contains(clean)) return true
-        return !isBaseDictionaryWord(clean) && patternLearningManager.hasUnigram(clean)
+        return clean.isNotEmpty() &&
+            (userDictionary.contains(clean) || (!isBaseDictionaryWord(clean) && patternLearningManager.hasUnigram(clean)))
     }
 
     fun getAccentedBaseWord(word: String): String? {
@@ -1901,9 +1903,9 @@ class PredictionEngine(private val context: Context) {
         val variants = findExactNormalizedVariants(norm)
         val accentedVariants = variants.filter { it.text.lowercase(Locale.ROOT) != norm }
         if (accentedVariants.isEmpty()) return null
-        for (variant in accentedVariants) {
-            if (!userDictionary.contains(variant.text.lowercase(Locale.ROOT)) || isBaseDictionaryWord(variant.text)) {
-                return variant.text
+        for ((variantText) in accentedVariants) {
+            if (!userDictionary.contains(variantText.lowercase(Locale.ROOT)) || isBaseDictionaryWord(variantText)) {
+                return variantText
             }
         }
         return null
@@ -1916,7 +1918,7 @@ class PredictionEngine(private val context: Context) {
         if (!WordSanitizer.isAutoLearnableWord(trimmed)) return
 
         // Solo sustituir por la versión con tilde cuando la forma escrita NO existe como palabra válida sin tilde
-        // y NO es un par diacrítico (así "cancion" -> "canción", pero "esta", "paso", "el", "que" se aprenden tal cual fueron usados).
+        // y NO es un par diacrítico (así "cancion" -> "canción", pero "esta", "paso", "él", "que" se aprenden tal cual fueron usados).
         val exactKnown = isKnownWordExact(w)
         val effectiveSpanish = isSpanishForContext(prev1, prev2, trimmed)
         val targetWord = if (!w.contains('@') && !w.any { it.isDigit() } && !exactKnown && (!effectiveSpanish || !diacriticManager.isDiacriticWord(w))) {
@@ -1985,6 +1987,17 @@ class PredictionEngine(private val context: Context) {
 
     fun addUserWord(word: String) {
         userDictionary.addUserWord(word, frequency = 380)
+        lexicalCache.evictAll()
+        predictionCache.evictAll()
+        knownExactCache.evictAll()
+        accentVariantsCache.evictAll()
+    }
+
+    fun updateUserWord(oldWord: String, newWord: String) {
+        if (!userDictionary.updateUserWord(oldWord, newWord)) return
+        if (!oldWord.trim().equals(newWord.trim(), ignoreCase = true)) {
+            patternLearningManager.removeWord(oldWord)
+        }
         lexicalCache.evictAll()
         predictionCache.evictAll()
         knownExactCache.evictAll()

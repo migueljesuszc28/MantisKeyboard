@@ -404,6 +404,7 @@ private fun ActiveSearchBarRow(
                     highlightAlpha = 0.3f,
                     pressScaleDp = 3.5.dp,
                     fallbackColor = keyboardGlassButtonFallbackColor(theme, glassConfig),
+                    outerShadow = false,
                 ) {
                     AnimatedContent(
                         targetState = isSearchActive,
@@ -685,6 +686,7 @@ fun ClipboardEditBar(
                     highlightAlpha = 0.3f,
                     pressScaleDp = 3.5.dp,
                     fallbackColor = keyboardGlassButtonFallbackColor(theme, glassConfig),
+                    outerShadow = false,
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,

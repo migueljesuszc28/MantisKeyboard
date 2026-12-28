@@ -195,6 +195,17 @@ object CredentialsManager {
         }
     }
 
+    suspend fun saveCredentialsBatch(context: Context, items: List<CredentialItem>) = withContext(Dispatchers.IO) {
+        if (items.isEmpty()) return@withContext
+        synchronized(vaultLock) {
+            val map = loadMapLocked(context)
+            for (item in items) {
+                map[item.id] = item
+            }
+            persistMapLocked(context, map)
+        }
+    }
+
     suspend fun getCredential(context: Context, id: String): CredentialItem? = withContext(Dispatchers.IO) {
         synchronized(vaultLock) {
             loadMapLocked(context)[id]

@@ -88,12 +88,13 @@ class VoiceRecognitionHelper(private val context: Context) {
     }
 
     fun stopListening() {
-        try {
-            speechRecognizer?.stopListening()
-            speechRecognizer?.destroy()
-        } catch (_: Exception) {}
-        speechRecognizer = null
         resultListener = null
+        val recognizer = speechRecognizer
+        speechRecognizer = null
+        try {
+            recognizer?.cancel()
+            recognizer?.destroy()
+        } catch (_: Exception) {}
         _isListening.value = false
         _partialResult.value = ""
     }

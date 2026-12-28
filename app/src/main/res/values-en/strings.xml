@@ -384,11 +384,14 @@
     <string name="search_try_another">Try another word</string>
     <string name="dict_empty_summary">Words you type or add will be saved here to suggest them immediately.</string>
     <string name="add_word_dialog_title">Add word to dictionary</string>
+    <string name="edit_word_dialog_title">Edit word</string>
     <string name="word_label">Word</string>
     <string name="word_placeholder">E.g.: Hexagonal</string>
     <string name="error_word_empty">Word cannot be empty</string>
     <string name="error_word_exists">This word already exists</string>
     <string name="error_word_invalid">Word must contain at least one letter</string>
+    <string name="delete_word_confirm_title">Delete word?</string>
+    <string name="delete_word_confirm_message">Are you sure you want to delete \"%1$s\" from your dictionary?</string>
     <string name="dict_tab_words">Words</string>
     <string name="dict_tab_shortcuts">Shortcuts</string>
     <string name="shortcuts_card_title">Text shortcuts</string>
@@ -404,7 +407,10 @@
     <string name="shortcut_expansion_placeholder">E.g.: user@email.com</string>
     <string name="error_shortcut_trigger_empty">Trigger cannot be empty</string>
     <string name="error_shortcut_trigger_spaces">Trigger cannot contain spaces</string>
+    <string name="error_shortcut_trigger_exists">A shortcut with this trigger already exists</string>
     <string name="error_shortcut_expansion_empty">Expanded text cannot be empty</string>
+    <string name="delete_shortcut_confirm_title">Delete shortcut?</string>
+    <string name="delete_shortcut_confirm_message">Are you sure you want to delete the shortcut \"%1$s\"?</string>
     <string name="delete_all_shortcuts_title">Delete all shortcuts?</string>
     <string name="delete_all_shortcuts_message">This will delete all your text shortcuts. This cannot be undone.</string>
 
@@ -414,9 +420,11 @@
     <string name="glass_enabled_summary">Enable glass effect on keyboard interface</string>
     <string name="glass_style_title">Glass Style</string>
     <string name="glass_style_liquid_summary">Real Liquid Glass (Lens, Gloss &amp; Refraction)</string>
+    <string name="glass_style_frosted_summary">3D Frosted Glass (Bevel, Relief &amp; Blur)</string>
     <string name="glass_style_transparent_summary">Simple Tinted Translucent</string>
     <string name="select_glass_style_dialog">Select glass style</string>
     <string name="glass_style_liquid_option">Real Liquid Glass (M3 Refraction)</string>
+    <string name="glass_style_frosted_option">3D Frosted Glass (Bevel &amp; Relief)</string>
     <string name="section_blur_refraction">Blur &amp; Refraction</string>
     <string name="glass_blur_radius">Blur radius</string>
     <string name="glass_blur_radius_summary">Background blur intensity</string>
@@ -433,6 +441,10 @@
     <string name="glass_depth_effect_summary">Advanced 3D bevel on edges</string>
     <string name="glass_chromatic_aberration">Chromatic aberration</string>
     <string name="glass_chromatic_aberration_summary">Prismatic color dispersion on contours</string>
+    <string name="glass_gyroscope_highlight">Gyroscope-reactive bevel</string>
+    <string name="glass_gyroscope_highlight_summary">Edge highlights shift smoothly as you tilt your phone</string>
+    <string name="glass_gyroscope_surface_sheen">Direct light on glass</string>
+    <string name="glass_gyroscope_surface_sheen_summary">Adds a gliding light reflection across the glass surface when tilting</string>
     <string name="btn_reset_liquid_glass">Reset Liquid Glass settings</string>
 
     <!-- Font Selector (FontSelectorActivity) -->
@@ -472,6 +484,14 @@
     <!-- Text Editing Panel, Incognito & One-Handed -->
     <string name="panel_title_text_edit">Text editing</string>
     <string name="fn_text_edit">Text edit</string>
+    <string name="panel_title_calculator">Calculator</string>
+    <string name="fn_calculator">Calculator</string>
+    <string name="calc_mode_scientific">Scientific mode</string>
+    <string name="calc_mode_basic">Basic mode</string>
+    <string name="calc_insert_result">Insert result</string>
+    <string name="calc_clear">Clear</string>
+    <string name="calc_backspace">Backspace</string>
+    <string name="calc_placeholder">0</string>
     <string name="fn_incognito">Incognito</string>
     <string name="fn_incognito_active">Incognito on</string>
     <string name="fn_one_handed">One-handed</string>
@@ -480,7 +500,7 @@
     <string name="one_handed_expand">Expand keyboard</string>
     <string name="incognito_active_desc">Incognito mode active (tap to turn off)</string>
     <string name="text_edit_select">Select</string>
-    <string name="text_edit_select_all">All</string>
+    <string name="text_edit_select_all">Select all</string>
     <string name="text_edit_copy">Copy</string>
     <string name="text_edit_cut">Cut</string>
     <string name="text_edit_paste">Paste</string>

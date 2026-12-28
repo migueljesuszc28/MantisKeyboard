@@ -569,6 +569,7 @@ class BinaryDictionary {
     fun getBinaryBigramPredictions(
         previousWord: String,
         limit: Int = 5,
+        allowBlockingIndexBuild: Boolean = true,
         stripAccentsFn: (String) -> String
     ): List<Pair<String, Double>> {
         val cleanPrev = previousWord.trim().lowercase(Locale.ROOT)
@@ -585,7 +586,11 @@ class BinaryDictionary {
                 continue
             }
 
-            val index = getOrBuildBigramIndex(langBuf)
+            val index = if (allowBlockingIndexBuild) {
+                getOrBuildBigramIndex(langBuf)
+            } else {
+                langBuf.bigramIndex ?: continue
+            }
             if (index.isEmpty) {
                 bigramCache.put(cacheKey, emptyList())
                 continue

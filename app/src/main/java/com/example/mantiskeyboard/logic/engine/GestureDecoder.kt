@@ -122,6 +122,22 @@ class GestureDecoder(
         val childrenPos: Int
     )
 
+    @Volatile
+    private var cachedKeyMapRef: List<PredictionEngine.CharPoint>? = null
+    @Volatile
+    private var cachedKeyGeometry: KeyGeometry? = null
+
+    private fun getOrBuildKeyGeometry(keyMap: List<PredictionEngine.CharPoint>): KeyGeometry {
+        val existingGeom = cachedKeyGeometry
+        if (existingGeom != null && cachedKeyMapRef === keyMap) {
+            return existingGeom
+        }
+        val built = buildKeyGeometry(keyMap)
+        cachedKeyMapRef = keyMap
+        cachedKeyGeometry = built
+        return built
+    }
+
     fun getGestureSuggestions(
         points: List<PointF>,
         keyMap: List<PredictionEngine.CharPoint>,
@@ -137,7 +153,7 @@ class GestureDecoder(
     ): List<PredictionEngine.Suggestion> {
         if (points.size < 2 || keyMap.isEmpty()) return emptyList()
 
-        val geom = buildKeyGeometry(keyMap)
+        val geom = getOrBuildKeyGeometry(keyMap)
         val sampleCount = if (livePreview) 24 else 32
         val passRadius = if (livePreview) 1.02f else 1.12f
         val prepared = prepareGesture(points, timestamps, geom, sampleCount, passRadius) ?: return emptyList()
@@ -171,9 +187,14 @@ class GestureDecoder(
 
         if (results.isEmpty()) return emptyList()
 
-        // Bigramas del diccionario binario para contexto (O(1) con bigramCache tras la primera consulta)
-        val binaryBigramMap: Map<String, Double> = if (!previousWord.isNullOrBlank()) {
-            val preds = binaryDict.getBinaryBigramPredictions(previousWord, limit = 16, stripAccentsFn = stripAccentsFn)
+        // Bigramas del diccionario binario para contexto (omitir en livePreview para mantener 0ms de bloqueo)
+        val binaryBigramMap: Map<String, Double> = if (!livePreview && !previousWord.isNullOrBlank()) {
+            val preds = binaryDict.getBinaryBigramPredictions(
+                previousWord = previousWord,
+                limit = 16,
+                stripAccentsFn = stripAccentsFn,
+                allowBlockingIndexBuild = false
+            )
             if (preds.isNotEmpty()) {
                 val map = HashMap<String, Double>(preds.size * 2)
                 for ((w, sc) in preds) {

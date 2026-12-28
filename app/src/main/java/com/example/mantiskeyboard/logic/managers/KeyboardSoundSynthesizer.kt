@@ -37,25 +37,31 @@ object KeyboardSoundSynthesizer {
 
     fun isCustomProfile(profileId: String): Boolean = profileId in CUSTOM_PROFILES
 
+    private val synthesisLock = Any()
+
     fun ensureWavFile(cacheRootDir: File, profileId: String, keyType: KeySoundType): File? {
         if (!isCustomProfile(profileId)) return null
         val soundDir = File(cacheRootDir, CACHE_DIR_NAME)
-        if (!soundDir.exists()) soundDir.mkdirs()
-
         val target = File(soundDir, "${profileId}_${keyType.name.lowercase()}.wav")
         if (target.exists() && target.length() > 44L) {
             return target
         }
 
-        val samples = synthesizePcm16(profileId, keyType)
-        val wavBytes = encodeWav(samples)
-        val temp = File(soundDir, "${target.name}.tmp")
-        temp.writeBytes(wavBytes)
-        if (!temp.renameTo(target)) {
-            target.writeBytes(wavBytes)
-            temp.delete()
+        synchronized(synthesisLock) {
+            if (!soundDir.exists()) soundDir.mkdirs()
+            if (target.exists() && target.length() > 44L) {
+                return target
+            }
+            val samples = synthesizePcm16(profileId, keyType)
+            val wavBytes = encodeWav(samples)
+            val temp = File(soundDir, "${target.name}.tmp")
+            temp.writeBytes(wavBytes)
+            if (!temp.renameTo(target)) {
+                target.writeBytes(wavBytes)
+                temp.delete()
+            }
+            return target
         }
-        return target
     }
 
     internal fun synthesizePcm16(profileId: String, keyType: KeySoundType): ShortArray {

@@ -34,7 +34,8 @@ fun KeyboardPreview(
     val context = LocalContext.current
     val currentOnKeyClick by rememberUpdatedState(onKeyClick)
     val initialPrefs = remember(context) { ThemeUtils.getPreferencesSync(context) }
-    val prefs by ThemeUtils.getDataStore(context).data.collectAsState(initial = initialPrefs)
+    val prefsFlow = remember(context) { ThemeUtils.getDataStore(context).data }
+    val prefs by prefsFlow.collectAsState(initial = initialPrefs)
     val layoutType = ThemeUtils.getLayoutType(prefs)
     val numberRowMode = ThemeUtils.getNumberRowMode(prefs)
     val showNumberRow = (numberRowMode == ThemeUtils.NUMBER_ROW_ALWAYS)

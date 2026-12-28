@@ -50,7 +50,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -67,6 +66,9 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextLayoutResult
@@ -89,6 +91,7 @@ import com.example.mantiskeyboard.ui.component.LocalGlassEffectConfig
 import com.example.mantiskeyboard.ui.keyboard.components.PanelHeader
 import com.example.mantiskeyboard.ui.keyboard.components.bounceClick
 import com.example.mantiskeyboard.ui.keyboard.components.rememberKeyBorderStroke
+import com.example.mantiskeyboard.viewmodel.ClipboardMenuAnchor
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -96,11 +99,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
+private class ClipboardCoordsRef {
+    var coords: LayoutCoordinates? = null
+}
+
 @Composable
 fun ClipboardPanel(
     history: List<ClipboardItem>, 
     onItemSelected: (ClipboardItem) -> Unit, 
     onLongPress: (ClipboardItem) -> Unit,
+    onLongPressWithAnchor: ((ClipboardItem, ClipboardMenuAnchor) -> Unit)? = null,
     onBack: () -> Unit, 
     theme: KeyboardTheme,
     viewModel: KeyboardViewModel? = null,
@@ -118,14 +126,18 @@ fun ClipboardPanel(
     val clipboardEditText by clipboardEditTextFlow.collectAsState()
     val clipboardEditCursor by clipboardEditCursorFlow.collectAsState()
 
-    var lastInlineText by remember { mutableStateOf(clipboardEditText) }
-    var lastInlineCursor by remember { mutableStateOf(clipboardEditCursor) }
-    SideEffect {
-        if (editingClipboardItem != null) {
-            lastInlineText = clipboardEditText
-            lastInlineCursor = clipboardEditCursor
+    val lastInlineRef = remember {
+        object {
+            var text: String = clipboardEditText
+            var cursor: Int = clipboardEditCursor
         }
     }
+    if (editingClipboardItem != null) {
+        lastInlineRef.text = clipboardEditText
+        lastInlineRef.cursor = clipboardEditCursor
+    }
+    val lastInlineText = lastInlineRef.text
+    val lastInlineCursor = lastInlineRef.cursor
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
@@ -277,9 +289,12 @@ fun ClipboardPanel(
                                         .thenByDescending { it.timestamp }
                                 )
                             }
+                            val gridCoordsRef = remember { ClipboardCoordsRef() }
                             LazyVerticalStaggeredGrid(
                                 columns = StaggeredGridCells.Fixed(2),
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .onGloballyPositioned { gridCoordsRef.coords = it },
                                 contentPadding = PaddingValues(
                                     start = 12.dp,
                                     end = 12.dp,
@@ -295,10 +310,12 @@ fun ClipboardPanel(
                                     contentType = { if (it.isImage) "image" else "text" }
                                 ) { item ->
                                     val cardShape = remember { RoundedCornerShape(16.dp) }
+                                    val itemCoordsRef = remember { ClipboardCoordsRef() }
                                     Surface(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .wrapContentHeight()
+                                            .onGloballyPositioned { itemCoordsRef.coords = it }
                                             .animateItem(
                                                 placementSpec = spring(
                                                     dampingRatio = 0.80f,
@@ -312,7 +329,23 @@ fun ClipboardPanel(
                                                 },
                                                 onLongClick = {
                                                     FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.LONG_PRESS)
-                                                    onLongPress(item)
+                                                    val itemBounds = itemCoordsRef.coords
+                                                        ?.takeIf { it.isAttached }
+                                                        ?.boundsInRoot()
+                                                    val gridBounds = gridCoordsRef.coords
+                                                        ?.takeIf { it.isAttached }
+                                                        ?.boundsInRoot()
+                                                    val isOnRight = if (itemBounds != null && gridBounds != null) {
+                                                        itemBounds.center.x >= gridBounds.center.x
+                                                    } else {
+                                                        true
+                                                    }
+                                                    val callback = onLongPressWithAnchor
+                                                    if (callback != null) {
+                                                        callback(item, ClipboardMenuAnchor(itemBounds, isOnRight))
+                                                    } else {
+                                                        onLongPress(item)
+                                                    }
                                                 }
                                             ),
                                     color = cardColor,

@@ -57,7 +57,7 @@ fun rememberSavedGlassEffectConfig(): GlassEffectConfig {
     val context = LocalContext.current
     val isInspection = LocalInspectionMode.current
     if (isInspection) {
-        return remember { GlassEffectConfig(blurRadius = 0f, surfaceOpacity = 0.8f) }
+        return remember { GlassEffectConfig() }
     }
     val sharedStateFlow = remember(context) { ThemeUtils.observeGlassEffectConfig(context) }
     val savedGlassConfig by sharedStateFlow.collectAsState()
@@ -84,6 +84,7 @@ fun Modifier.liquidGlassSurface(
     config: GlassEffectConfig,
     shape: CornerBasedShape,
     highlightAlpha: Float = 0.30f,
+    outerShadow: Boolean = true,
     backdrop: Backdrop = LocalAppBackdrop.current,
     layerBlock: (GraphicsLayerScope.() -> Unit)? = null,
     fallbackColor: Color = config.surfaceTintColor,
@@ -98,7 +99,7 @@ fun Modifier.liquidGlassSurface(
         config = config,
         shape = shape,
         highlightAlpha = highlightAlpha,
-        outerShadow = false,
+        outerShadow = outerShadow,
         backdrop = backdrop,
         layerBlock = layerBlock,
     )
@@ -111,10 +112,12 @@ private fun Modifier.appButtonGlassSurface(
     highlightAlpha: Float,
     backdrop: Backdrop,
     layerBlock: (GraphicsLayerScope.() -> Unit)?,
+    outerShadow: Boolean = true,
 ): Modifier = liquidGlassSurface(
     config = config,
     shape = shape,
     highlightAlpha = highlightAlpha,
+    outerShadow = outerShadow,
     backdrop = backdrop,
     layerBlock = layerBlock,
 )
@@ -180,19 +183,22 @@ fun LiquidGlassSurfaceBox(
     sheenAlpha: Float = 0.10f,
     spotAlpha: Float = 0.22f,
     fallbackColor: Color = config.surfaceTintColor,
+    outerShadow: Boolean = true,
     enabled: Boolean = true,
     dimWhenDisabled: Boolean = true,
     animatePress: Boolean = LocalKeyBounceEnabled.current,
+    pressDelayMillis: Long = 0L,
     onLongClick: (() -> Unit)? = null,
     contentAlignment: Alignment = Alignment.Center,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val animationScope = rememberCoroutineScope()
-    val interactiveHighlight = remember(animationScope, sheenAlpha, spotAlpha) {
+    val interactiveHighlight = remember(animationScope, sheenAlpha, spotAlpha, pressDelayMillis) {
         InteractiveHighlight(
             animationScope = animationScope,
             sheenAlpha = sheenAlpha,
             spotAlpha = spotAlpha,
+            pressDelayMillis = pressDelayMillis,
         )
     }
     val disabledAlpha by animateFloatAsState(
@@ -210,6 +216,7 @@ fun LiquidGlassSurfaceBox(
                 config = config,
                 shape = shape,
                 highlightAlpha = highlightAlpha,
+                outerShadow = outerShadow && disabledAlpha >= 0.999f,
                 backdrop = backdrop,
                 layerBlock = if (enabled && animatePress) interactiveLayerBlock else null,
                 fallbackColor = fallbackColor,
@@ -278,7 +285,12 @@ internal fun resolveAdaptiveGlassContentColor(
         opaqueBehind
     } else {
         val baseSurfaceColor = if (isDarkAppearance) Color(0xFF1E1E22) else Color(0xFFFAFAFA)
-        lerp(opaqueBehind, baseSurfaceColor, 0.15f)
+        val baseFraction = if (config.style == GlassStyle.FROSTED) {
+            if (isDarkAppearance) 0.22f else 0.26f
+        } else {
+            if (isDarkAppearance) 0.10f else 0.14f
+        }
+        lerp(opaqueBehind, baseSurfaceColor, baseFraction)
     }
     val effectiveSurface = lerp(withBase, opaqueTint, effectiveTintAlpha)
 
@@ -385,6 +397,7 @@ fun LiquidGlassIconButton(
                 highlightAlpha = highlightAlpha,
                 backdrop = backdrop,
                 layerBlock = if (enabled) interactiveLayerBlock else null,
+                outerShadow = disabledAlpha >= 0.999f,
             )
             .clickable(
                 interactionSource = interactionSource,
@@ -604,6 +617,7 @@ fun LiquidGlassButton(
                 highlightAlpha = highlightAlpha,
                 backdrop = backdrop,
                 layerBlock = if (enabled) interactiveLayerBlock else null,
+                outerShadow = disabledAlpha >= 0.999f,
             )
             .clickable(
                 interactionSource = interactionSource,

@@ -6,10 +6,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.animation.*
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -18,7 +20,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -26,8 +27,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -37,7 +43,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -191,6 +196,7 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
 
             val glassEnabled = currentConfig.globalEnabled
             val blurAndVibrancyEnabled = glassEnabled && currentConfig.style != GlassStyle.TRANSPARENT
+            val directLightEnabled = blurAndVibrancyEnabled && currentConfig.gyroscopeHighlightEnabled
             val lensControlsEnabled = glassEnabled && currentConfig.style == GlassStyle.LIQUID
             val lensEffectsEnabled = lensControlsEnabled && (currentConfig.lensHeight > 0f || currentConfig.lensAmount > 0f)
 
@@ -222,6 +228,7 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                             Text(
                                 when (currentConfig.style) {
                                     GlassStyle.LIQUID -> stringResource(R.string.glass_style_liquid_summary)
+                                    GlassStyle.FROSTED -> stringResource(R.string.glass_style_frosted_summary)
                                     GlassStyle.TRANSPARENT -> stringResource(R.string.glass_style_transparent_summary)
                                 }
                             )
@@ -241,6 +248,7 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                                 Column {
                                     listOf(
                                         GlassStyle.LIQUID to stringResource(R.string.glass_style_liquid_option),
+                                        GlassStyle.FROSTED to stringResource(R.string.glass_style_frosted_option),
                                         GlassStyle.TRANSPARENT to stringResource(R.string.glass_style_transparent_summary)
                                     ).forEach { (styleOption, label) ->
                                         Row(
@@ -378,6 +386,30 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
                     SwitchPreference(
+                        title = stringResource(R.string.glass_gyroscope_highlight),
+                        subtitle = stringResource(R.string.glass_gyroscope_highlight_summary),
+                        key = ThemeUtils.GLASS_GYROSCOPE_HIGHLIGHT,
+                        defaultValue = true,
+                        icon = Icons.Default.ScreenRotation,
+                        enabled = blurAndVibrancyEnabled,
+                        context = context
+                    )
+
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+                    SwitchPreference(
+                        title = stringResource(R.string.glass_gyroscope_surface_sheen),
+                        subtitle = stringResource(R.string.glass_gyroscope_surface_sheen_summary),
+                        key = ThemeUtils.GLASS_GYROSCOPE_SURFACE_SHEEN,
+                        defaultValue = false,
+                        icon = Icons.Default.LightMode,
+                        enabled = directLightEnabled,
+                        context = context
+                    )
+
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+                    SwitchPreference(
                         title = stringResource(R.string.glass_depth_effect),
                         subtitle = stringResource(R.string.glass_depth_effect_summary),
                         key = ThemeUtils.GLASS_DEPTH_EFFECT,
@@ -445,35 +477,95 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
 @Composable
 fun LiquidGlassLivePreviewCard(config: GlassEffectConfig) {
     val backdrop = rememberLayerBackdrop()
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+
+    val styleLabel = when (config.style) {
+        GlassStyle.LIQUID -> stringResource(R.string.glass_style_liquid_option)
+        GlassStyle.FROSTED -> stringResource(R.string.glass_style_frosted_option)
+        GlassStyle.TRANSPARENT -> stringResource(R.string.glass_style_transparent_summary)
+    }.substringBefore(" (")
+
+    val previewBehindColor = if (isDark) Color(0xFF102042) else Color(0xFFE3EEF9)
+    val previewFallbackColor = if (config.surfaceTintColor != Color.Unspecified) {
+        config.surfaceTintColor
+    } else if (isDark) {
+        Color(0xFF1C1C1E)
+    } else {
+        Color(0xFFF8F9FC)
+    }
+    val preferredContentColor = if (isDark) Color.White else Color(0xFF11141B)
+    val adaptiveTint = if (config.surfaceTintColor != Color.Unspecified) {
+        config.surfaceTintColor
+    } else if (isDark) {
+        Color(0xFF4A4A4E)
+    } else {
+        Color(0xFFFAFAFA)
+    }
+    val glassContentColor = rememberAdaptiveGlassContentColor(
+        preferredContentColor = preferredContentColor,
+        tintColor = adaptiveTint,
+        config = config,
+        behindColor = previewBehindColor,
+    )
+
+    var selectedTabIndex by remember { mutableIntStateOf(0) }
+    val animatedTabIndex by animateFloatAsState(
+        targetValue = selectedTabIndex.toFloat(),
+        animationSpec = spring(dampingRatio = 0.80f, stiffness = 460f),
+        label = "preview_dock_tab_index"
+    )
+    val dockScope = rememberCoroutineScope()
+    val dockHighlight = remember(dockScope) {
+        InteractiveHighlight(
+            animationScope = dockScope,
+            sheenAlpha = 0.12f,
+            spotAlpha = 0.24f,
+        )
+    }
+    val dockLayerBlock = rememberInteractiveLayerBlock(
+        interactiveHighlight = dockHighlight,
+        pressScaleDp = 1.5.dp,
+        applyTranslation = false,
+    )
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 6.dp),
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(26.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Icon(
-                    Icons.Default.Visibility,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(Modifier.width(8.dp))
                 Text(
                     text = stringResource(R.string.glass_live_preview),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+
+                Spacer(Modifier.width(12.dp))
+
+                Text(
+                    text = styleLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -483,119 +575,325 @@ fun LiquidGlassLivePreviewCard(config: GlassEffectConfig) {
                 LocalAppBackdrop provides backdrop,
                 LocalGlassEffectConfig provides config
             ) {
+                val frameShape = remember { RoundedCornerShape(22.dp) }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(150.dp)
-                        .clip(RoundedCornerShape(20.dp))
+                        .height(192.dp)
+                        .clip(frameShape)
+                        .border(
+                            width = 0.5.dp,
+                            color = if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f),
+                            shape = frameShape
+                        )
                 ) {
-                    // Capa 1: Fondo colorido con filas de emojis
+                    // Capa 1: Fondo orgánico fluido estilo estudio Apple (ondas de seda luminosa
+                    // con crestas nítidas para apreciar refracción óptica, blur y vibración)
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .layerBackdrop(backdrop)
                             .background(
-                                brush = Brush.linearGradient(
-                                    colors = listOf(
-                                        Color(0xFF673AB7),
-                                        Color(0xFF2196F3),
-                                        Color(0xFF00CCD6),
-                                        Color(0xFFFF4081)
+                                brush = if (isDark) {
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color(0xFF040712),
+                                            Color(0xFF0A142E),
+                                            Color(0xFF080D1F)
+                                        )
                                     )
-                                )
-                            ),
-                        contentAlignment = Alignment.Center
+                                } else {
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color(0xFFF6F8FD),
+                                            Color(0xFFECF3FC),
+                                            Color(0xFFF7F0F9)
+                                        )
+                                    )
+                                }
+                            )
                     ) {
-                        Column(
-                            modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.SpaceEvenly,
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                                Text("🎨", fontSize = 28.sp)
-                                Text("🦄", fontSize = 28.sp)
-                                Text("⭐", fontSize = 28.sp)
-                                Text("🌈", fontSize = 28.sp)
-                                Text("🔮", fontSize = 28.sp)
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                                Text("😀", fontSize = 30.sp)
-                                Text("🚀", fontSize = 30.sp)
-                                Text("🔥", fontSize = 30.sp)
-                                Text("✨", fontSize = 30.sp)
-                                Text("💎", fontSize = 30.sp)
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                                Text("🎉", fontSize = 28.sp)
-                                Text("🐱", fontSize = 28.sp)
-                                Text("🍕", fontSize = 28.sp)
-                                Text("🍩", fontSize = 28.sp)
-                                Text("🌺", fontSize = 28.sp)
-                            }
+                        val ribbon1 = remember { Path() }
+                        val ribbon2 = remember { Path() }
+                        val ribbon3 = remember { Path() }
+                        val crestPath = remember { Path() }
+
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val w = size.width
+                            val h = size.height
+
+                            // Halo ambiental suave de estudio
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = if (isDark) {
+                                        listOf(Color(0xFF2563EB).copy(alpha = 0.55f), Color.Transparent)
+                                    } else {
+                                        listOf(Color(0xFF60A5FA).copy(alpha = 0.42f), Color.Transparent)
+                                    },
+                                    center = Offset(w * 0.22f, h * 0.25f),
+                                    radius = w * 0.65f
+                                ),
+                                radius = w * 0.65f,
+                                center = Offset(w * 0.22f, h * 0.25f)
+                            )
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = if (isDark) {
+                                        listOf(Color(0xFF9333EA).copy(alpha = 0.48f), Color.Transparent)
+                                    } else {
+                                        listOf(Color(0xFFC084FC).copy(alpha = 0.36f), Color.Transparent)
+                                    },
+                                    center = Offset(w * 0.84f, h * 0.22f),
+                                    radius = w * 0.58f
+                                ),
+                                radius = w * 0.58f,
+                                center = Offset(w * 0.84f, h * 0.22f)
+                            )
+
+                            // Pliegue de seda 1: onda profunda azul-índigo
+                            ribbon1.reset()
+                            ribbon1.moveTo(-w * 0.05f, h * 0.72f)
+                            ribbon1.cubicTo(
+                                w * 0.22f, h * 0.12f,
+                                w * 0.58f, h * 0.92f,
+                                w * 1.06f, h * 0.28f
+                            )
+                            ribbon1.lineTo(w * 1.06f, h * 1.08f)
+                            ribbon1.lineTo(-w * 0.05f, h * 1.08f)
+                            ribbon1.close()
+                            drawPath(
+                                path = ribbon1,
+                                brush = Brush.linearGradient(
+                                    colors = if (isDark) {
+                                        listOf(
+                                            Color(0xFF1E3A8A),
+                                            Color(0xFF3B82F6),
+                                            Color(0xFF6366F1),
+                                            Color(0xFF1E1B4B)
+                                        )
+                                    } else {
+                                        listOf(
+                                            Color(0xFF93C5FD),
+                                            Color(0xFF60A5FA),
+                                            Color(0xFFA5B4FC),
+                                            Color(0xFFDBEAFE)
+                                        )
+                                    },
+                                    start = Offset(0f, h * 0.25f),
+                                    end = Offset(w, h)
+                                )
+                            )
+
+                            // Pliegue de seda 2: cinta luminosa cian-agua cruzando detrás del cristal
+                            ribbon2.reset()
+                            ribbon2.moveTo(-w * 0.06f, h * 0.42f)
+                            ribbon2.cubicTo(
+                                w * 0.26f, h * 0.78f,
+                                w * 0.62f, h * 0.06f,
+                                w * 1.06f, h * 0.56f
+                            )
+                            ribbon2.lineTo(w * 1.06f, h * 0.84f)
+                            ribbon2.cubicTo(
+                                w * 0.64f, h * 0.36f,
+                                w * 0.28f, h * 1.04f,
+                                -w * 0.06f, h * 0.68f
+                            )
+                            ribbon2.close()
+                            drawPath(
+                                path = ribbon2,
+                                brush = Brush.linearGradient(
+                                    colors = if (isDark) {
+                                        listOf(
+                                            Color(0xFF0284C7).copy(alpha = 0.92f),
+                                            Color(0xFF22D3EE).copy(alpha = 0.96f),
+                                            Color(0xFF38BDF8).copy(alpha = 0.90f),
+                                            Color(0xFF818CF8).copy(alpha = 0.85f)
+                                        )
+                                    } else {
+                                        listOf(
+                                            Color(0xFF38BDF8).copy(alpha = 0.78f),
+                                            Color(0xFF06B6D4).copy(alpha = 0.72f),
+                                            Color(0xFF7DD3FC).copy(alpha = 0.84f),
+                                            Color(0xFFC4B5FD).copy(alpha = 0.74f)
+                                        )
+                                    },
+                                    start = Offset(0f, h * 0.35f),
+                                    end = Offset(w, h * 0.65f)
+                                )
+                            )
+
+                            // Pliegue de seda 3: acento escultórico coral-magenta en el tercio derecho
+                            ribbon3.reset()
+                            ribbon3.moveTo(w * 0.32f, h * 1.08f)
+                            ribbon3.cubicTo(
+                                w * 0.56f, h * 0.52f,
+                                w * 0.80f, h * 0.22f,
+                                w * 1.08f, h * 0.42f
+                            )
+                            ribbon3.lineTo(w * 1.08f, h * 1.08f)
+                            ribbon3.close()
+                            drawPath(
+                                path = ribbon3,
+                                brush = Brush.linearGradient(
+                                    colors = if (isDark) {
+                                        listOf(
+                                            Color(0xFF7C3AED).copy(alpha = 0.75f),
+                                            Color(0xFFEC4899).copy(alpha = 0.88f),
+                                            Color(0xFFFB7185).copy(alpha = 0.72f)
+                                        )
+                                    } else {
+                                        listOf(
+                                            Color(0xFFC084FC).copy(alpha = 0.58f),
+                                            Color(0xFFF472B6).copy(alpha = 0.66f),
+                                            Color(0xFFFDBA74).copy(alpha = 0.60f)
+                                        )
+                                    },
+                                    start = Offset(w * 0.38f, h),
+                                    end = Offset(w, h * 0.25f)
+                                )
+                            )
+
+                            // Cresta luminosa perlada nítida: resalta instantáneamente la refracción y el blur
+                            crestPath.reset()
+                            crestPath.moveTo(-w * 0.06f, h * 0.42f)
+                            crestPath.cubicTo(
+                                w * 0.26f, h * 0.78f,
+                                w * 0.62f, h * 0.06f,
+                                w * 1.06f, h * 0.56f
+                            )
+                            drawPath(
+                                path = crestPath,
+                                brush = Brush.horizontalGradient(
+                                    colors = if (isDark) {
+                                        listOf(
+                                            Color.Transparent,
+                                            Color(0xFFE0F2FE).copy(alpha = 0.85f),
+                                            Color.White.copy(alpha = 0.92f),
+                                            Color(0xFFFBCFE8).copy(alpha = 0.80f),
+                                            Color.Transparent
+                                        )
+                                    } else {
+                                        listOf(
+                                            Color.Transparent,
+                                            Color.White.copy(alpha = 0.92f),
+                                            Color.White,
+                                            Color(0xFFFEF3C7).copy(alpha = 0.88f),
+                                            Color.Transparent
+                                        )
+                                    }
+                                ),
+                                style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
+                            )
                         }
                     }
 
-                    // Capa 2: Elementos de Liquid Glass Flotando
-                    Box(
+                    // Capa 2: Dock flotante icónico iOS 26 (cápsula interactiva de 3 pestañas + orbe circular)
+                    Row(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .padding(14.dp),
-                        contentAlignment = Alignment.Center
+                            .align(Alignment.Center)
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                        val dockShape = remember { CircleShape }
+                        val dockIcons = remember {
+                            listOf(
+                                Icons.Default.Home,
+                                Icons.Default.AutoAwesome,
+                                Icons.Default.Tune
+                            )
+                        }
+                        val activePillColor = if (glassContentColor.luminance() > 0.5f) {
+                            Color.White.copy(alpha = 0.22f)
+                        } else {
+                            Color.Black.copy(alpha = 0.10f)
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(54.dp)
+                                .liquidGlassSurface(
+                                    config = config,
+                                    shape = dockShape,
+                                    highlightAlpha = 0.36f,
+                                    backdrop = backdrop,
+                                    layerBlock = dockLayerBlock,
+                                    fallbackColor = previewFallbackColor,
+                                )
+                                .then(dockHighlight.gestureModifier)
                         ) {
-                            val categoryShape = remember { RoundedCornerShape(20.dp) }
-                            val previewFallbackColor = if (config.surfaceTintColor != Color.Unspecified) {
-                                config.surfaceTintColor
-                            } else {
-                                Color(0xFF2C2C2E)
-                            }
-                            LiquidGlassSurfaceBox(
-                                onClick = {},
+                            Box(
                                 modifier = Modifier
-                                    .height(42.dp)
-                                    .weight(1f),
-                                config = config,
-                                shape = categoryShape,
-                                highlightAlpha = 0.35f,
-                                pressScaleDp = 1.5.dp,
-                                fallbackColor = previewFallbackColor,
-                                contentAlignment = Alignment.CenterStart,
+                                    .matchParentSize()
+                                    .clip(dockShape)
+                                    .then(dockHighlight.modifier)
+                            )
+
+                            BoxWithConstraints(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(5.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    Icon(Icons.Default.History, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
-                                    Icon(Icons.Default.Pets, contentDescription = null, tint = Color.White.copy(alpha = 0.6f), modifier = Modifier.size(20.dp))
-                                    Icon(Icons.Default.Restaurant, contentDescription = null, tint = Color.White.copy(alpha = 0.6f), modifier = Modifier.size(20.dp))
-                                    Icon(Icons.Default.EmojiEvents, contentDescription = null, tint = Color.White.copy(alpha = 0.6f), modifier = Modifier.size(20.dp))
+                                val slotWidth = maxWidth / dockIcons.size
+                                Box(
+                                    modifier = Modifier
+                                        .width(slotWidth)
+                                        .fillMaxHeight()
+                                        .graphicsLayer {
+                                            translationX = animatedTabIndex * slotWidth.toPx()
+                                        }
+                                        .clip(dockShape)
+                                        .background(activePillColor)
+                                )
+
+                                Row(modifier = Modifier.fillMaxSize()) {
+                                    dockIcons.forEachIndexed { index, icon ->
+                                        val isSelected = selectedTabIndex == index
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxHeight()
+                                                .clip(dockShape)
+                                                .clickable(
+                                                    interactionSource = remember { MutableInteractionSource() },
+                                                    indication = null,
+                                                    onClick = { selectedTabIndex = index }
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = icon,
+                                                contentDescription = null,
+                                                tint = if (isSelected) {
+                                                    glassContentColor
+                                                } else {
+                                                    glassContentColor.copy(alpha = 0.58f)
+                                                },
+                                                modifier = Modifier.size(21.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
+                        }
 
-                            Spacer(Modifier.width(12.dp))
-
-                            val buttonShape = CircleShape
-                            LiquidGlassSurfaceBox(
-                                onClick = {},
-                                modifier = Modifier.size(45.dp),
-                                config = config,
-                                shape = buttonShape,
-                                highlightAlpha = 0.35f,
-                                pressScaleDp = 3.5.dp,
-                                fallbackColor = previewFallbackColor,
-                            ) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.Backspace,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
+                        LiquidGlassSurfaceBox(
+                            onClick = { selectedTabIndex = (selectedTabIndex + 1) % dockIcons.size },
+                            modifier = Modifier.size(54.dp),
+                            config = config,
+                            shape = CircleShape,
+                            highlightAlpha = 0.36f,
+                            pressScaleDp = 3.5.dp,
+                            fallbackColor = previewFallbackColor,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = null,
+                                tint = glassContentColor,
+                                modifier = Modifier.size(22.dp)
+                            )
                         }
                     }
                 }
