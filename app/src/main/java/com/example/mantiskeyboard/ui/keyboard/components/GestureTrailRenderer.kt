@@ -50,6 +50,12 @@ class GestureTrailRenderer {
     private var tipTanX = 1f
     private var tipTanY = 0f
 
+    private var cachedAccentInput: Int = 0
+    private var hasCachedAccent: Boolean = false
+    private var cachedAccentOpaque: Int = 0xFF4F8DFF.toInt()
+    private var cachedIsDarkAccent: Boolean = false
+    private var cachedCoreColor: Int = Color.WHITE
+
     /**
      * Dibuja la estela activa mientras el dedo se desliza.
      * @return true si la cola sigue retrayéndose por tiempo y conviene solicitar otro frame.
@@ -360,10 +366,20 @@ class GestureTrailRenderer {
     ) {
         if (alphaScale <= 0.01f) return
 
-        val resolvedAccent = if (Color.alpha(accentColor) < 20) 0xFF4F8DFF.toInt() else accentColor
-        val accentOpaque = Color.rgb(Color.red(resolvedAccent), Color.green(resolvedAccent), Color.blue(resolvedAccent))
-        val accentLuminance = ColorUtils.calculateLuminance(accentOpaque)
-        val isDarkAccent = accentLuminance < 0.16
+        if (!hasCachedAccent || cachedAccentInput != accentColor) {
+            cachedAccentInput = accentColor
+            hasCachedAccent = true
+            val resolvedAccent = if (Color.alpha(accentColor) < 20) 0xFF4F8DFF.toInt() else accentColor
+            cachedAccentOpaque = Color.rgb(Color.red(resolvedAccent), Color.green(resolvedAccent), Color.blue(resolvedAccent))
+            cachedIsDarkAccent = ColorUtils.calculateLuminance(cachedAccentOpaque) < 0.16
+            cachedCoreColor = if (cachedIsDarkAccent) {
+                ColorUtils.blendARGB(cachedAccentOpaque, Color.WHITE, 0.36f)
+            } else {
+                ColorUtils.blendARGB(cachedAccentOpaque, Color.WHITE, 0.62f)
+            }
+        }
+        val accentOpaque = cachedAccentOpaque
+        val isDarkAccent = cachedIsDarkAccent
         val baseRadius = maxOf(9.5f, 4.7f * density) * radiusScale
 
         // Capa 1: Halo ambiental amplio y muy sutil
@@ -388,11 +404,7 @@ class GestureTrailRenderer {
         }
 
         // Capa 4: Filamento especular interno (brillo tipo Liquid Glass hacia la punta)
-        val coreColor = if (isDarkAccent) {
-            ColorUtils.blendARGB(accentOpaque, Color.WHITE, 0.36f)
-        } else {
-            ColorUtils.blendARGB(accentOpaque, Color.WHITE, 0.62f)
-        }
+        val coreColor = cachedCoreColor
         val coreAlpha = ((if (isDarkAccent) 88f else 168f) * alphaScale).toInt().coerceIn(0, 255)
         if (coreAlpha > 1 && buildTaperedRibbonPath(splineCount, baseRadius * 0.40f, startT = 0.20f)) {
             fillPaint.color = ColorUtils.setAlphaComponent(coreColor, coreAlpha)

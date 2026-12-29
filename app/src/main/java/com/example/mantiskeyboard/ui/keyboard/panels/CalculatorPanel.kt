@@ -60,6 +60,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -614,6 +615,7 @@ private fun CalculatorCircleActionButton(
 
     LiquidGlassSurfaceBox(
         onClick = {},
+        handlePointerClick = false,
         backdrop = backdrop,
         config = glassConfig,
         shape = CircleShape,
@@ -626,6 +628,10 @@ private fun CalculatorCircleActionButton(
             .semantics {
                 this.contentDescription = contentDescription
                 this.role = Role.Button
+                this.onClick {
+                    currentOnPress()
+                    true
+                }
             }
             .pointerInput(Unit) {
                 awaitEachGesture {
@@ -843,6 +849,7 @@ private fun CalculatorKeyButton(
 
     LiquidGlassSurfaceBox(
         onClick = {},
+        handlePointerClick = false,
         enabled = spec.enabled,
         backdrop = backdrop,
         config = keyGlassConfig,
@@ -855,6 +862,12 @@ private fun CalculatorKeyButton(
             .semantics {
                 this.contentDescription = spec.contentDescription ?: spec.label
                 this.role = Role.Button
+                this.onClick {
+                    if (!currentEnabled) return@onClick false
+                    FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                    currentOnPress()
+                    true
+                }
             }
             .pointerInput(Unit) {
                 awaitEachGesture {
@@ -932,6 +945,7 @@ private fun CalculatorDeleteButton(
 
     LiquidGlassSurfaceBox(
         onClick = {},
+        handlePointerClick = false,
         backdrop = backdrop,
         config = glassConfig,
         shape = CALC_KEY_SHAPE,
@@ -943,6 +957,12 @@ private fun CalculatorDeleteButton(
             .semantics {
                 this.contentDescription = contentDescription
                 this.role = Role.Button
+                this.onClick {
+                    if (currentOnDeleteStep()) {
+                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.DELETE)
+                    }
+                    true
+                }
             }
             .pointerInput(triggerDistPx) {
                 awaitEachGesture {

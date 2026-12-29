@@ -145,7 +145,6 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
     val keyboardThemeOpt by viewModel.keyboardTheme.collectAsState()
     val keyboardTheme = keyboardThemeOpt ?: return
 
-    val keyboardBackdrop = rememberLayerBackdrop()
     val savedGlassConfig = rememberSavedGlassEffectConfig()
     val isGlassTheme = keyboardTheme.id == "glass"
     val isDark = Color(keyboardTheme.keyTextColor).luminance() > 0.5f
@@ -170,6 +169,7 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
             textColor = Color(keyboardTheme.keyTextColor)
         )
     }
+    val canRecordBackdrop = com.example.mantiskeyboard.ui.component.canRecordGlassBackdrop(glassConfig)
 
     val hasBackgroundImage = keyboardTheme.backgroundImageUri != null
 
@@ -188,27 +188,15 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                     loaded
                 }
             }
-            if (finalBitmap != null) {
-                val oldBg = backgroundBitmap
-                backgroundBitmap = finalBitmap
-                withFrameNanos {}
-                if (oldBg != null && oldBg !== finalBitmap && !oldBg.isRecycled) {
-                    oldBg.recycle()
-                }
-            }
+            backgroundBitmap = finalBitmap
         } else {
-            val oldBg = backgroundBitmap
             backgroundBitmap = null
-            if (oldBg != null) {
-                withFrameNanos {}
-                if (!oldBg.isRecycled) oldBg.recycle()
-            }
         }
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            backgroundBitmap?.let { if (!it.isRecycled) it.recycle() }
+            backgroundBitmap = null
             viewModel.cancelResizeMode()
         }
     }
@@ -272,10 +260,14 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
     var isClipboardOverlayMounted by remember { mutableStateOf(false) }
 
     val isFloatingMode by viewModel.isFloatingMode.collectAsState()
-    var lastFloatingMode by remember { mutableStateOf(isFloatingMode) }
-    val animateDockedReturn = lastFloatingMode && !isFloatingMode
+    val lastFloatingModeRef = remember {
+        object {
+            var value: Boolean = isFloatingMode
+        }
+    }
+    val animateDockedReturn = lastFloatingModeRef.value && !isFloatingMode
     SideEffect {
-        lastFloatingMode = isFloatingMode
+        lastFloatingModeRef.value = isFloatingMode
     }
 
     LaunchedEffect(Unit) {
@@ -302,11 +294,18 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
 
     val keyboardLocale by viewModel.currentLocale.collectAsState()
 
+    val keyboardBackdrop = if (!isFloatingMode && canRecordBackdrop) {
+        rememberLayerBackdrop()
+    } else {
+        com.kyant.backdrop.backdrops.emptyBackdrop()
+    }
+
     CompositionLocalProvider(
         LocalKeyboardLocale provides keyboardLocale,
         LocalKeyBounceEnabled provides keyBounceEnabled,
         LocalAppBackdrop provides keyboardBackdrop,
-        LocalGlassEffectConfig provides glassConfig
+        LocalGlassEffectConfig provides glassConfig,
+        com.example.mantiskeyboard.ui.component.LocalGlassDarkAppearance provides isDark
     ) {
         if (isFloatingMode) {
             val currentLocaleFloating by viewModel.currentLocale.collectAsState()
@@ -553,8 +552,12 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                         ),
                     contentAlignment = Alignment.BottomCenter
                 ) {
-                    val dockedOverlayBackdrop = rememberLayerBackdrop()
-                    val shouldRecordOverlayBackdrop = isResizeMode || clipboardItemWithOptions != null || isClipboardOverlayMounted
+                    val dockedOverlayBackdrop = if (canRecordBackdrop) {
+                        rememberLayerBackdrop()
+                    } else {
+                        com.kyant.backdrop.backdrops.emptyBackdrop()
+                    }
+                    val shouldRecordOverlayBackdrop = canRecordBackdrop && (isResizeMode || clipboardItemWithOptions != null || isClipboardOverlayMounted)
                     val dockedEnterProgress = remember { Animatable(if (animateDockedReturn) 0f else 1f) }
                     LaunchedEffect(Unit) {
                         if (dockedEnterProgress.value < 1f) {
@@ -583,7 +586,7 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                             .fillMaxWidth()
                             .wrapContentHeight()
                             .then(
-                                if (shouldRecordOverlayBackdrop) {
+                                if (shouldRecordOverlayBackdrop && dockedOverlayBackdrop is com.kyant.backdrop.backdrops.LayerBackdrop) {
                                     Modifier.layerBackdrop(dockedOverlayBackdrop)
                                 } else {
                                     Modifier
@@ -598,7 +601,13 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                     Box(
                         modifier = Modifier
                             .matchParentSize()
-                            .layerBackdrop(keyboardBackdrop)
+                            .then(
+                                if (canRecordBackdrop && keyboardBackdrop is com.kyant.backdrop.backdrops.LayerBackdrop) {
+                                    Modifier.layerBackdrop(keyboardBackdrop)
+                                } else {
+                                    Modifier
+                                }
+                            )
                     ) {
                         if (backgroundImageBitmap != null) {
                             Image(
@@ -639,12 +648,14 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
 
                 // Capa 2: Efecto Liquid Glass Muestreando el Backdrop Registrado
                 if (isGlassTheme) {
-                    val rimColor = if (isDark) Color.White.copy(alpha = 0.15f) else Color.Black.copy(alpha = 0.08f)
-                    val sheetConfig = glassConfig.copy(
-                        surfaceOpacity = if (isDark) 0.12f else 0.18f,
-                        surfaceTintColor = if (isDark) Color(0xFF1E222A) else Color(0xFFF2F2F7),
-                        highlightColor = rimColor
-                    )
+                    val sheetConfig = remember(glassConfig, isDark) {
+                        val rimColor = if (isDark) Color.White.copy(alpha = 0.15f) else Color.Black.copy(alpha = 0.08f)
+                        glassConfig.copy(
+                            surfaceOpacity = if (isDark) 0.12f else 0.18f,
+                            surfaceTintColor = if (isDark) Color(0xFF1E222A) else Color(0xFFF2F2F7),
+                            highlightColor = rimColor
+                        )
+                    }
                     if (glassConfig.globalEnabled) {
                         Box(
                             modifier = Modifier
@@ -652,7 +663,8 @@ fun KeyboardScreen(viewModel: KeyboardViewModel) {
                                 .liquidGlass(
                                     config = sheetConfig,
                                     shape = glassShape,
-                                    applyEdgeEffects = true
+                                    applyEdgeEffects = true,
+                                    outerShadow = false
                                 )
                         )
                     } else {
@@ -865,6 +877,8 @@ private fun OneHandedControlRail(
         Color(theme.keyBackgroundColor).copy(alpha = 0.92f)
     }
 
+    val railBackdrop = com.kyant.backdrop.backdrops.emptyBackdrop()
+
     Column(
         modifier = modifier
             .padding(bottom = (bottomOffsetDp + 36).coerceAtLeast(36).dp),
@@ -877,6 +891,7 @@ private fun OneHandedControlRail(
                 onExpand()
             },
             modifier = Modifier.size(42.dp),
+            backdrop = railBackdrop,
             config = glassConfig,
             shape = androidx.compose.foundation.shape.CircleShape,
             highlightAlpha = 0.3f,
@@ -896,6 +911,7 @@ private fun OneHandedControlRail(
                 onSwitchSide()
             },
             modifier = Modifier.size(42.dp),
+            backdrop = railBackdrop,
             config = glassConfig,
             shape = androidx.compose.foundation.shape.CircleShape,
             highlightAlpha = 0.3f,
@@ -930,15 +946,17 @@ private fun ClipboardOptionsMenuOverlay(
     onMountedChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    var lastItem by remember { mutableStateOf(item) }
-    var lastAnchor by remember { mutableStateOf(anchor) }
-    var isMounted by remember { mutableStateOf(item != null) }
-
-    if (item != null) {
-        lastItem = item
-        lastAnchor = anchor
-        if (!isMounted) isMounted = true
+    val lastMenuStateRef = remember {
+        object {
+            var item: com.example.mantiskeyboard.logic.managers.ClipboardItem? = item
+            var anchor: ClipboardMenuAnchor? = anchor
+        }
     }
+    if (item != null) {
+        lastMenuStateRef.item = item
+        lastMenuStateRef.anchor = anchor
+    }
+    var isExitAnimating by remember { mutableStateOf(false) }
 
     val progressAnim = remember { Animatable(0f) }
     val previewBoundsRef = remember { ClipboardRectRef() }
@@ -950,6 +968,7 @@ private fun ClipboardOptionsMenuOverlay(
 
     LaunchedEffect(item) {
         if (item != null) {
+            isExitAnimating = true
             currentOnMountedChanged(true)
             progressAnim.animateTo(
                 targetValue = 1f,
@@ -958,7 +977,7 @@ private fun ClipboardOptionsMenuOverlay(
                     stiffness = 480f
                 )
             )
-        } else if (isMounted) {
+        } else if (isExitAnimating) {
             val enteringInlineEdit = viewModel.editingClipboardItem.value != null
             progressAnim.animateTo(
                 targetValue = 0f,
@@ -967,15 +986,15 @@ private fun ClipboardOptionsMenuOverlay(
                     easing = if (enteringInlineEdit) FastOutLinearInEasing else FastOutSlowInEasing
                 )
             )
-            isMounted = false
+            isExitAnimating = false
             previewBoundsRef.rect = null
             currentOnMountedChanged(false)
         }
     }
 
-    if (!isMounted) return
-    val activeItem = lastItem ?: return
-    val activeAnchor = lastAnchor
+    if (item == null && !isExitAnimating) return
+    val activeItem = item ?: lastMenuStateRef.item ?: return
+    val activeAnchor = if (item != null) anchor else lastMenuStateRef.anchor
     val isItemOnRight = activeAnchor?.isOnRight ?: true
     val isInteractive = item != null
 
@@ -1343,9 +1362,17 @@ private fun DeleteLearnedWordOverlay(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var lastWord by remember { mutableStateOf(word) }
-    if (word != null) lastWord = word
-    val activeWord = lastWord ?: return
+    var cachedWord by remember { mutableStateOf(word) }
+    if (word != null && cachedWord != word) {
+        cachedWord = word
+    }
+    LaunchedEffect(word) {
+        if (word == null && cachedWord != null) {
+            kotlinx.coroutines.delay(140L)
+            cachedWord = null
+        }
+    }
+    val activeWord = cachedWord ?: return
 
     val menuBgColor = if (keyboardTheme.id == "glass") {
         val isDark = Color(keyboardTheme.keyTextColor).luminance() > 0.5f
@@ -1426,12 +1453,23 @@ private fun DeleteLearnedWordOverlay(
                 shadowElevation = 10.dp,
                 border = BorderStroke(1.dp, primaryTextColor.copy(alpha = 0.15f))
             ) {
-                val menuBackdrop = rememberLayerBackdrop()
+                val canRecordMenuBackdrop = com.example.mantiskeyboard.ui.component.canRecordGlassBackdrop()
+                val menuBackdrop = if (canRecordMenuBackdrop) {
+                    rememberLayerBackdrop()
+                } else {
+                    com.kyant.backdrop.backdrops.emptyBackdrop()
+                }
                 Box(modifier = Modifier.fillMaxWidth()) {
                     Box(
                         modifier = Modifier
                             .matchParentSize()
-                            .layerBackdrop(menuBackdrop)
+                            .then(
+                                if (menuBackdrop is com.kyant.backdrop.backdrops.LayerBackdrop) {
+                                    Modifier.layerBackdrop(menuBackdrop)
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .background(menuBgColor)
                     )
                     Column(

@@ -1,12 +1,14 @@
 package com.example.mantiskeyboard.logic.engine
 
 import android.content.Context
+import android.util.JsonWriter
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -28,6 +30,9 @@ class PatternLearningManager(private val context: Context) {
         private const val MAX_TRIGRAMS = 1200
         private const val MAX_BIGRAMS = 800
         private const val MAX_UNIGRAMS = 3000
+        private const val MAX_PROPER_FORMS = 500
+        private const val MAX_BIGRAM_INNER = 24
+        private const val MAX_TRIGRAM_INNER = 16
         private const val SAVE_DEBOUNCE_MS = 12000L
     }
 
@@ -76,19 +81,21 @@ class PatternLearningManager(private val context: Context) {
             saveJob?.cancel()
             saveJob = null
         }
-        synchronized(initLock) {
-            loadJob?.cancel()
-            loadJob = null
-            unigrams.clear()
-            bigrams.clear()
-            trigrams.clear()
-            properForms.clear()
-            properFormCounts.clear()
-            seededBigrams.clear()
-            seededTrigrams.clear()
-            hasDiskFile = false
-            isInitialized = false
-            topUnigramsDirty = true
+        synchronized(fileWriteLock) {
+            synchronized(initLock) {
+                loadJob?.cancel()
+                loadJob = null
+                unigrams.clear()
+                bigrams.clear()
+                trigrams.clear()
+                properForms.clear()
+                properFormCounts.clear()
+                seededBigrams.clear()
+                seededTrigrams.clear()
+                hasDiskFile = false
+                isInitialized = false
+                topUnigramsDirty = true
+            }
         }
         loadFromDisk()
     }
@@ -138,23 +145,36 @@ class PatternLearningManager(private val context: Context) {
     }
 
     private fun loadFromDisk() {
-        scope.launch {
-            try {
-                val file = File(context.filesDir, FILE_NAME)
-                val jsonStr = if (file.exists()) file.readText() else ""
-                if (jsonStr.isBlank()) {
-                    synchronized(initLock) {
-                        hasDiskFile = false
-                        clearSeededDefaultsLocked()
-                        loadDefaultPatterns(activeLanguages)
-                        isInitialized = true
+        synchronized(initLock) {
+            loadJob?.cancel()
+            loadJob = scope.launch {
+                try {
+                    val jsonStr = synchronized(fileWriteLock) {
+                        val targetFile = File(context.filesDir, FILE_NAME)
+                        val backupFile = File(context.filesDir, "$FILE_NAME.bak")
+                        val sourceFile = when {
+                            targetFile.exists() -> targetFile
+                            backupFile.exists() -> backupFile
+                            else -> null
+                        }
+                        sourceFile?.readText().orEmpty()
                     }
-                    return@launch
-                }
+                    if (!isActive) return@launch
+                    if (jsonStr.isBlank()) {
+                        synchronized(initLock) {
+                            if (!isActive) return@launch
+                            hasDiskFile = false
+                            clearSeededDefaultsLocked()
+                            loadDefaultPatterns(activeLanguages)
+                            isInitialized = true
+                        }
+                        return@launch
+                    }
 
-                val root = JSONObject(jsonStr)
-                synchronized(initLock) {
-                    hasDiskFile = true
+                    val root = JSONObject(jsonStr)
+                    synchronized(initLock) {
+                        if (!isActive) return@launch
+                        hasDiskFile = true
                     if (root.has("unigrams")) {
                         val ugObj = root.getJSONObject("unigrams")
                         ugObj.keys().forEach { key ->
@@ -224,6 +244,7 @@ class PatternLearningManager(private val context: Context) {
                     isInitialized = true
                 }
             }
+        }
         }
     }
 
@@ -356,44 +377,55 @@ class PatternLearningManager(private val context: Context) {
 
     private fun saveToDiskLocked() {
         try {
-            val root = JSONObject()
-
-            val ugObj = JSONObject()
-            unigrams.forEach { (k, v) -> ugObj.put(k, v) }
-            root.put("unigrams", ugObj)
-
-            val bgObj = JSONObject()
-            bigrams.forEach { (key, innerMap) ->
-                val subObj = JSONObject()
-                innerMap.forEach { (k, v) -> subObj.put(k, v) }
-                bgObj.put(key, subObj)
-            }
-            root.put("bigrams", bgObj)
-
-            val tgObj = JSONObject()
-            trigrams.forEach { (key, innerMap) ->
-                val subObj = JSONObject()
-                innerMap.forEach { (k, v) -> subObj.put(k, v) }
-                tgObj.put(key, subObj)
-            }
-            root.put("trigrams", tgObj)
-
-            if (properForms.isNotEmpty()) {
-                val pfObj = JSONObject()
-                properForms.forEach { (key, form) ->
-                    val entry = JSONObject()
-                    entry.put("form", form)
-                    entry.put("count", properFormCounts[key] ?: 1)
-                    pfObj.put(key, entry)
-                }
-                root.put("properForms", pfObj)
-            }
-
             val targetFile = File(context.filesDir, FILE_NAME)
             val tempFile = File(context.filesDir, "$FILE_NAME.tmp")
             val backupFile = File(context.filesDir, "$FILE_NAME.bak")
+
             tempFile.bufferedWriter().use { writer ->
-                writer.write(root.toString())
+                JsonWriter(writer).use { jw ->
+                    jw.beginObject()
+
+                    jw.name("unigrams").beginObject()
+                    for ((k, v) in unigrams) {
+                        jw.name(k).value(v)
+                    }
+                    jw.endObject()
+
+                    jw.name("bigrams").beginObject()
+                    for ((key, innerMap) in bigrams) {
+                        if (innerMap.isEmpty()) continue
+                        jw.name(key).beginObject()
+                        for ((k, v) in innerMap) {
+                            jw.name(k).value(v)
+                        }
+                        jw.endObject()
+                    }
+                    jw.endObject()
+
+                    jw.name("trigrams").beginObject()
+                    for ((key, innerMap) in trigrams) {
+                        if (innerMap.isEmpty()) continue
+                        jw.name(key).beginObject()
+                        for ((k, v) in innerMap) {
+                            jw.name(k).value(v)
+                        }
+                        jw.endObject()
+                    }
+                    jw.endObject()
+
+                    if (properForms.isNotEmpty()) {
+                        jw.name("properForms").beginObject()
+                        for ((key, form) in properForms) {
+                            jw.name(key).beginObject()
+                            jw.name("form").value(form)
+                            jw.name("count").value(properFormCounts[key] ?: 1)
+                            jw.endObject()
+                        }
+                        jw.endObject()
+                    }
+
+                    jw.endObject()
+                }
             }
             if (tempFile.exists()) {
                 if (targetFile.exists()) {
@@ -438,11 +470,36 @@ class PatternLearningManager(private val context: Context) {
         }
     }
 
+    private fun trimInnerMapIfNeeded(innerMap: ConcurrentHashMap<String, Int>, maxInnerSize: Int) {
+        if (innerMap.size <= maxInnerSize) return
+        val excess = innerMap.size - maxInnerSize
+        val toDrop = innerMap.entries
+            .sortedBy { it.value }
+            .take(excess)
+            .map { it.key }
+        for (k in toDrop) {
+            innerMap.remove(k)
+        }
+    }
+
+    private fun evictProperFormsIfNeeded() {
+        if (properForms.size <= MAX_PROPER_FORMS) return
+        val dropCount = (properForms.size - MAX_PROPER_FORMS + 50).coerceAtLeast(1)
+        val toDrop = properForms.keys
+            .sortedBy { properFormCounts[it] ?: 0 }
+            .take(dropCount)
+        for (k in toDrop) {
+            properForms.remove(k)
+            properFormCounts.remove(k)
+        }
+    }
+
     private fun addBigramInternal(w1: String, w2: String, weight: Int = 1) {
         val low1 = w1.lowercase(Locale.ROOT)
         val low2 = w2.lowercase(Locale.ROOT)
         val innerMap = bigrams.getOrPut(low1) { ConcurrentHashMap() }
         innerMap.merge(low2, weight, Int::plus)
+        trimInnerMapIfNeeded(innerMap, MAX_BIGRAM_INNER)
 
         if (bigrams.size > MAX_BIGRAMS) {
             bigrams.values.forEach { inner ->
@@ -457,6 +514,7 @@ class PatternLearningManager(private val context: Context) {
         val low3 = w3.lowercase(Locale.ROOT)
         val innerMap = trigrams.getOrPut(key) { ConcurrentHashMap() }
         innerMap.merge(low3, weight, Int::plus)
+        trimInnerMapIfNeeded(innerMap, MAX_TRIGRAM_INNER)
 
         if (trigrams.size > MAX_TRIGRAMS) {
             trigrams.values.forEach { inner ->
@@ -512,6 +570,7 @@ class PatternLearningManager(private val context: Context) {
             if (rawClean3.length >= 2 && rawClean3[0].isUpperCase() && rawClean3.drop(1).any { it.isLowerCase() }) {
                 properForms[clean3] = rawClean3
                 properFormCounts.merge(clean3, 1, Int::plus)
+                evictProperFormsIfNeeded()
             } else if (properForms.containsKey(clean3)) {
                 val properCnt = properFormCounts[clean3] ?: 0
                 val totalCnt = unigrams[clean3] ?: 0
@@ -551,9 +610,11 @@ class PatternLearningManager(private val context: Context) {
         val clean3 = WordSanitizer.sanitizeToken(w3).cleanWord.lowercase(Locale.ROOT)
         if (clean3.isEmpty()) return
 
+        var modified = false
         unigrams[clean3]?.let { count ->
             if (count <= 1) unigrams.remove(clean3) else unigrams[clean3] = count - 1
             topUnigramsDirty = true
+            modified = true
         }
         properFormCounts[clean3]?.let { pCount ->
             if (pCount <= 1) {
@@ -562,26 +623,37 @@ class PatternLearningManager(private val context: Context) {
             } else {
                 properFormCounts[clean3] = pCount - 1
             }
+            modified = true
         }
 
         val clean2 = w2?.let { WordSanitizer.sanitizeToken(it).cleanWord.lowercase(Locale.ROOT) }
         val clean1 = w1?.let { WordSanitizer.sanitizeToken(it).cleanWord.lowercase(Locale.ROOT) }
 
         if (!clean2.isNullOrEmpty()) {
-            bigrams[clean2]?.let { inner ->
+            bigrams.compute(clean2) { _, inner ->
+                if (inner == null) return@compute null
                 val count = inner[clean3] ?: 0
-                if (count <= 1) inner.remove(clean3) else inner[clean3] = count - 1
-                if (inner.isEmpty()) bigrams.remove(clean2)
+                if (count > 0) {
+                    if (count <= 1) inner.remove(clean3) else inner[clean3] = count - 1
+                    modified = true
+                }
+                if (inner.isEmpty()) null else inner
             }
 
             if (!clean1.isNullOrEmpty()) {
                 val key = "${clean1}_${clean2}"
-                trigrams[key]?.let { inner ->
+                trigrams.compute(key) { _, inner ->
+                    if (inner == null) return@compute null
                     val count = inner[clean3] ?: 0
-                    if (count <= 1) inner.remove(clean3) else inner[clean3] = count - 1
-                    if (inner.isEmpty()) trigrams.remove(key)
+                    if (count > 0) {
+                        if (count <= 1) inner.remove(clean3) else inner[clean3] = count - 1
+                        modified = true
+                    }
+                    if (inner.isEmpty()) null else inner
                 }
             }
+        }
+        if (modified) {
             scheduleSave()
         }
     }
@@ -599,11 +671,25 @@ class PatternLearningManager(private val context: Context) {
         properFormCounts.remove(clean)
         topUnigramsDirty = true
         bigrams.remove(clean)
-        bigrams.values.forEach { it.remove(clean) }
+        for (k in bigrams.keys.toList()) {
+            bigrams.compute(k) { _, inner ->
+                if (inner == null) return@compute null
+                inner.remove(clean)
+                if (inner.isEmpty()) null else inner
+            }
+        }
 
-        val trigramKeysToRemove = trigrams.keys.filter { it.startsWith("${clean}_") || it.endsWith("_$clean") }
-        trigramKeysToRemove.forEach { trigrams.remove(it) }
-        trigrams.values.forEach { it.remove(clean) }
+        for (k in trigrams.keys.toList()) {
+            if (k.startsWith("${clean}_") || k.endsWith("_$clean")) {
+                trigrams.remove(k)
+            } else {
+                trigrams.compute(k) { _, inner ->
+                    if (inner == null) return@compute null
+                    inner.remove(clean)
+                    if (inner.isEmpty()) null else inner
+                }
+            }
+        }
 
         scheduleSave()
     }
@@ -653,9 +739,14 @@ class PatternLearningManager(private val context: Context) {
             listOf("que", "de", "no", "a", "la", "el", "y", "en", "es", "por", "me", "te", "se", "lo", "un", "una", "con", "para", "si", "ya", "yo", "tu", "su", "al", "los", "las", "pero", "más", "bien", "todo")
         }
 
+        val seenLower = HashSet<String>(lowExclude.size + result.size + 4).apply {
+            addAll(lowExclude)
+            result.forEach { add(it.lowercase(Locale.ROOT)) }
+        }
         for (word in defaultWords) {
             if (result.size >= limit) break
-            if (word !in lowExclude && word !in result) {
+            val lowWord = word.lowercase(Locale.ROOT)
+            if (seenLower.add(lowWord)) {
                 result.add(word)
             }
         }
@@ -717,8 +808,21 @@ class PatternLearningManager(private val context: Context) {
             .map { Pair(resolveProperCase(it.key), it.value) }
     }
 
+    private fun fastCleanLower(raw: String): String {
+        if (raw.isEmpty()) return ""
+        var allLowerLetters = true
+        for (i in raw.indices) {
+            val ch = raw[i]
+            if (!ch.isLetter() || ch.isUpperCase()) {
+                allLowerLetters = false
+                break
+            }
+        }
+        return if (allLowerLetters) raw else WordSanitizer.sanitizeToken(raw).cleanWord.lowercase(Locale.ROOT)
+    }
+
     fun getUnigramBoost(word: String): Double {
-        val clean = WordSanitizer.sanitizeToken(word).cleanWord.lowercase(Locale.ROOT)
+        val clean = fastCleanLower(word)
         val count = unigrams[clean] ?: return 1.0
         if (count < 2) return 1.0
         return 1.0 + kotlin.math.min(0.65, kotlin.math.ln(1.0 + count) * 0.14)
@@ -730,8 +834,8 @@ class PatternLearningManager(private val context: Context) {
      */
     fun calculateContextScore(word: String, prev1: String?, prev2: String?): Double {
         val cleanWord = word.lowercase(Locale.ROOT)
-        val c1 = prev1?.let { WordSanitizer.sanitizeToken(it).cleanWord.lowercase(Locale.ROOT) }
-        val c2 = prev2?.let { WordSanitizer.sanitizeToken(it).cleanWord.lowercase(Locale.ROOT) }
+        val c1 = prev1?.let { fastCleanLower(it) }
+        val c2 = prev2?.let { fastCleanLower(it) }
 
         var score = 1.0
 
@@ -739,14 +843,14 @@ class PatternLearningManager(private val context: Context) {
             val triKey = "${c2}_$c1"
             val triCount = trigrams[triKey]?.get(cleanWord) ?: 0
             if (triCount > 0) {
-                score += triCount * 3.5
+                score += kotlin.math.min(8.0, kotlin.math.ln(1.0 + triCount) * 2.8)
             }
         }
 
         if (!c1.isNullOrEmpty()) {
             val biCount = bigrams[c1]?.get(cleanWord) ?: 0
             if (biCount > 0) {
-                score += biCount * 2.0
+                score += kotlin.math.min(5.0, kotlin.math.ln(1.0 + biCount) * 1.65)
             }
         }
 

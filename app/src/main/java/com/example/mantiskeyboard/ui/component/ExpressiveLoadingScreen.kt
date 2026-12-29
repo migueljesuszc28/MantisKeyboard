@@ -11,10 +11,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -31,7 +31,8 @@ fun ExpressiveLoadingScreen(
     showSkeletons: Boolean = true
 ) {
     val context = LocalContext.current
-    val appTheme by ThemeUtils.getAppThemeFlow(context).collectAsState(initial = "system")
+    val appThemeFlow = remember(context) { ThemeUtils.getAppThemeFlow(context) }
+    val appTheme by appThemeFlow.collectAsState(initial = "system")
     val isM3Theme = remember(appTheme) { appTheme == "m3_dynamic" || appTheme == "dynamic" }
 
     val infiniteTransition = rememberInfiniteTransition(label = "expressive_loading")
@@ -191,12 +192,21 @@ private fun SkeletonCardItem(
     shimmerTranslateState: State<Float>,
     primaryColor: Color
 ) {
-    val shimmerColors = remember(primaryColor) {
-        listOf(
-            primaryColor.copy(alpha = 0.05f),
-            primaryColor.copy(alpha = 0.18f),
-            primaryColor.copy(alpha = 0.05f)
+    val shimmerShader = remember(primaryColor) {
+        val edgeArgb = primaryColor.copy(alpha = 0.05f).toArgb()
+        val peakArgb = primaryColor.copy(alpha = 0.18f).toArgb()
+        android.graphics.LinearGradient(
+            -300f, -300f, 0f, 0f,
+            intArrayOf(edgeArgb, peakArgb, edgeArgb),
+            floatArrayOf(0f, 0.5f, 1f),
+            android.graphics.Shader.TileMode.CLAMP
         )
+    }
+    val shaderMatrix = remember { android.graphics.Matrix() }
+    val shimmerPaint = remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.FILL
+        }
     }
 
     Surface(
@@ -212,13 +222,10 @@ private fun SkeletonCardItem(
                 .fillMaxSize()
                 .drawBehind {
                     val t = shimmerTranslateState.value
-                    drawRect(
-                        brush = Brush.linearGradient(
-                            colors = shimmerColors,
-                            start = Offset(t - 300f, t - 300f),
-                            end = Offset(t, t)
-                        )
-                    )
+                    shaderMatrix.setTranslate(t, t)
+                    shimmerShader.setLocalMatrix(shaderMatrix)
+                    shimmerPaint.shader = shimmerShader
+                    drawContext.canvas.nativeCanvas.drawRect(0f, 0f, size.width, size.height, shimmerPaint)
                 }
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             contentAlignment = Alignment.CenterStart

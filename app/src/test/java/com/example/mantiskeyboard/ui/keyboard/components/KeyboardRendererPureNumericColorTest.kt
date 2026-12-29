@@ -103,6 +103,7 @@ class KeyboardRendererPureNumericColorTest {
             for (key in keys) {
                 val expectedSpecial = when (key.type) {
                     KeyboardLayoutEngine.KeyType.TOGGLE,
+                    KeyboardLayoutEngine.KeyType.SYMBOLS_TOGGLE,
                     KeyboardLayoutEngine.KeyType.ENTER,
                     KeyboardLayoutEngine.KeyType.SYMBOL_PAGE,
                     KeyboardLayoutEngine.KeyType.FONT_PAGE,

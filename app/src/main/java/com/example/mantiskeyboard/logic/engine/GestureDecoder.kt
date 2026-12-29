@@ -122,19 +122,21 @@ class GestureDecoder(
         val childrenPos: Int
     )
 
+    private class CachedKeyGeometry(
+        val keyMapRef: List<PredictionEngine.CharPoint>,
+        val geometry: KeyGeometry
+    )
+
     @Volatile
-    private var cachedKeyMapRef: List<PredictionEngine.CharPoint>? = null
-    @Volatile
-    private var cachedKeyGeometry: KeyGeometry? = null
+    private var cachedGeometry: CachedKeyGeometry? = null
 
     private fun getOrBuildKeyGeometry(keyMap: List<PredictionEngine.CharPoint>): KeyGeometry {
-        val existingGeom = cachedKeyGeometry
-        if (existingGeom != null && cachedKeyMapRef === keyMap) {
-            return existingGeom
+        val existing = cachedGeometry
+        if (existing != null && existing.keyMapRef === keyMap) {
+            return existing.geometry
         }
         val built = buildKeyGeometry(keyMap)
-        cachedKeyMapRef = keyMap
-        cachedKeyGeometry = built
+        cachedGeometry = CachedKeyGeometry(keyMap, built)
         return built
     }
 
@@ -238,11 +240,11 @@ class GestureDecoder(
                 }
             }
 
-            // Contexto de bigramas del diccionario binario (ej. "buenos" -> "días")
+            // Contexto de bigramas del diccionario binario (ej. "buenos" -> "días"; biScore en (0, 1])
             if (binaryBigramMap.isNotEmpty()) {
                 val biScore = binaryBigramMap[lower]
                 if (biScore != null && biScore > 0.0) {
-                    mult *= 1.0 + (ln(biScore + 1.0) * 0.075).coerceIn(0.0, 0.32)
+                    mult *= 1.0 + (biScore * 0.32).coerceIn(0.0, 0.32)
                 }
             }
 

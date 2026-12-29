@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -704,7 +705,17 @@ private fun RepeatableNavButton(
 
     LiquidGlassSurfaceBox(
         onClick = {},
-        modifier = modifier.pointerInput(Unit) {
+        handlePointerClick = false,
+        modifier = modifier
+            .semantics {
+                this.contentDescription = contentDescription
+                this.role = Role.Button
+                this.onClick {
+                    currentTrigger()
+                    true
+                }
+            }
+            .pointerInput(Unit) {
             awaitEachGesture {
                 awaitFirstDown(requireUnconsumed = false)
                 val job = coroutineScope.launch {
@@ -775,10 +786,15 @@ private fun TextEditDeleteButton(
 
     LiquidGlassSurfaceBox(
         onClick = {},
+        handlePointerClick = false,
         modifier = modifier
             .semantics {
                 this.contentDescription = contentDescription
                 this.role = Role.Button
+                this.onClick {
+                    currentOnDelete()
+                    true
+                }
             }
             .pointerInput(triggerDistPx, stepDistPx) {
                 awaitEachGesture {

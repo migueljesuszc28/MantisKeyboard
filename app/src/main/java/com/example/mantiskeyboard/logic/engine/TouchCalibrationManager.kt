@@ -22,7 +22,16 @@ class TouchCalibrationManager(private val context: Context? = null) {
         private const val SAVE_INTERVAL_SAMPLES = 25
     }
 
-    private data class CalibrationOffset(var x: Float = 0.0f, var y: Float = 0.0f, var samples: Int = 0)
+    private data class CalibrationOffset(val x: Float = 0.0f, val y: Float = 0.0f, val samples: Int = 0)
+
+    private data class CachedProfileKeys(
+        val layoutType: String,
+        val floating: Boolean,
+        val landscape: Boolean,
+        val baseKey: String,
+        val leftKey: String,
+        val rightKey: String
+    )
 
     private val profiles = ConcurrentHashMap<String, CalibrationOffset>()
     private val sampleCounter = AtomicInteger(0)
@@ -45,21 +54,46 @@ class TouchCalibrationManager(private val context: Context? = null) {
     @Volatile
     private var keyboardCenterX: Float? = null
 
+    @Volatile
+    private var cachedKeys: CachedProfileKeys = buildProfileKeys(
+        ThemeUtils.DEFAULT_LAYOUT_TYPE,
+        floating = false,
+        landscape = false
+    )
+
+    private fun buildProfileKeys(layoutType: String, floating: Boolean, landscape: Boolean): CachedProfileKeys {
+        val base = layoutType.ifBlank { ThemeUtils.DEFAULT_LAYOUT_TYPE }
+        val orientSuffix = if (landscape) "_land" else ""
+        val floatSuffix = if (floating) "_floating" else ""
+        val baseKey = "${base}${orientSuffix}${floatSuffix}"
+        return CachedProfileKeys(
+            layoutType = base,
+            floating = floating,
+            landscape = landscape,
+            baseKey = baseKey,
+            leftKey = "${baseKey}_L",
+            rightKey = "${baseKey}_R"
+        )
+    }
+
+    private fun resolveProfileKeys(
+        layoutType: String = currentLayoutType,
+        floating: Boolean = isFloatingMode,
+        landscape: Boolean = isLandscapeMode
+    ): CachedProfileKeys {
+        val base = layoutType.ifBlank { ThemeUtils.DEFAULT_LAYOUT_TYPE }
+        val current = cachedKeys
+        if (current.layoutType == base && current.floating == floating && current.landscape == landscape) {
+            return current
+        }
+        return buildProfileKeys(base, floating, landscape)
+    }
+
     private fun activeProfileKey(
         layoutType: String = currentLayoutType,
         floating: Boolean = isFloatingMode,
         landscape: Boolean = isLandscapeMode
-    ): String {
-        val base = layoutType.ifBlank { ThemeUtils.DEFAULT_LAYOUT_TYPE }
-        val orientSuffix = if (landscape) "_land" else ""
-        val floatSuffix = if (floating) "_floating" else ""
-        return "${base}${orientSuffix}${floatSuffix}"
-    }
-
-    private fun zoneKey(baseKey: String, x: Float): String? {
-        val center = keyboardCenterX ?: return null
-        return if (x < center) "${baseKey}_L" else "${baseKey}_R"
-    }
+    ): String = resolveProfileKeys(layoutType, floating, landscape).baseKey
 
     @Volatile
     private var isLoaded: Boolean = false
@@ -84,15 +118,19 @@ class TouchCalibrationManager(private val context: Context? = null) {
     }
 
     fun setLayoutType(layoutType: String) {
-        currentLayoutType = layoutType.ifBlank { ThemeUtils.DEFAULT_LAYOUT_TYPE }
+        val normalized = layoutType.ifBlank { ThemeUtils.DEFAULT_LAYOUT_TYPE }
+        currentLayoutType = normalized
+        cachedKeys = buildProfileKeys(normalized, isFloatingMode, isLandscapeMode)
     }
 
     fun setFloatingMode(floating: Boolean) {
         isFloatingMode = floating
+        cachedKeys = buildProfileKeys(currentLayoutType, floating, isLandscapeMode)
     }
 
     fun setLandscapeMode(landscape: Boolean) {
         isLandscapeMode = landscape
+        cachedKeys = buildProfileKeys(currentLayoutType, isFloatingMode, landscape)
     }
 
     fun updateAvgKeyPitch(avgKeyPitch: Float) {
@@ -110,10 +148,14 @@ class TouchCalibrationManager(private val context: Context? = null) {
      * (combinando el perfil general con el perfil de zona izquierda/derecha cuando está disponible).
      */
     fun calibrate(x: Float, y: Float, layoutType: String = currentLayoutType): PointF {
-        val baseKey = activeProfileKey(layoutType, isFloatingMode, isLandscapeMode)
-        val baseProfile = profiles[baseKey]
-        val zKey = zoneKey(baseKey, x)
-        val zoneProfile = if (zKey != null) profiles[zKey] else null
+        val keys = resolveProfileKeys(layoutType, isFloatingMode, isLandscapeMode)
+        val baseProfile = profiles[keys.baseKey]
+        val center = keyboardCenterX
+        val zoneProfile = if (center != null) {
+            profiles[if (x < center) keys.leftKey else keys.rightKey]
+        } else {
+            null
+        }
 
         val ox: Float
         val oy: Float
@@ -128,15 +170,13 @@ class TouchCalibrationManager(private val context: Context? = null) {
     }
 
     private fun updateProfileOffset(key: String, dx: Float, dy: Float, maxOffset: Float): Pair<Float, Float> {
-        val profile = profiles.getOrPut(key) { CalibrationOffset() }
-        synchronized(profile) {
-            val newOffsetX = (1f - ALPHA) * profile.x + ALPHA * dx
-            val newOffsetY = (1f - ALPHA) * profile.y + ALPHA * dy
-            profile.x = newOffsetX.coerceIn(-maxOffset, maxOffset)
-            profile.y = newOffsetY.coerceIn(-maxOffset, maxOffset)
-            profile.samples++
-            return profile.x to profile.y
-        }
+        val updated = profiles.compute(key) { _, prev ->
+            val cur = prev ?: CalibrationOffset()
+            val newOffsetX = ((1f - ALPHA) * cur.x + ALPHA * dx).coerceIn(-maxOffset, maxOffset)
+            val newOffsetY = ((1f - ALPHA) * cur.y + ALPHA * dy).coerceIn(-maxOffset, maxOffset)
+            CalibrationOffset(newOffsetX, newOffsetY, cur.samples + 1)
+        }!!
+        return updated.x to updated.y
     }
 
     /**
@@ -157,10 +197,12 @@ class TouchCalibrationManager(private val context: Context? = null) {
         // Ignorar muestras extremadamente alejadas (posibles toques accidentales)
         if (abs(dx) > maxOffset * 2.5f || abs(dy) > maxOffset * 2.5f) return
 
-        val baseKey = activeProfileKey(layoutType, isFloatingMode, isLandscapeMode)
+        val keys = resolveProfileKeys(layoutType, isFloatingMode, isLandscapeMode)
+        val baseKey = keys.baseKey
         val (updatedX, updatedY) = updateProfileOffset(baseKey, dx, dy, maxOffset)
 
-        val zKey = zoneKey(baseKey, keyCenterX)
+        val center = keyboardCenterX
+        val zKey = if (center != null) (if (keyCenterX < center) keys.leftKey else keys.rightKey) else null
         val zoneUpdated = if (zKey != null) updateProfileOffset(zKey, dx, dy, maxOffset) else null
 
         if (sampleCounter.incrementAndGet() % SAVE_INTERVAL_SAMPLES == 0) {

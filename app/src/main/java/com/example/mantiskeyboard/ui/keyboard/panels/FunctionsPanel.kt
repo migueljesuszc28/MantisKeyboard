@@ -40,11 +40,11 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -73,7 +73,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
 import com.example.mantiskeyboard.R
@@ -86,14 +85,13 @@ import com.example.mantiskeyboard.data.repository.KeyboardTheme
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.data.repository.ThemeUtils.getKeyboardString
 import com.example.mantiskeyboard.logic.managers.FeedbackManager
-import com.example.mantiskeyboard.ui.component.GlassEffectConfig
-import com.example.mantiskeyboard.ui.component.LiquidGlassSurfaceBox
 import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
 import com.example.mantiskeyboard.ui.component.LocalGlassEffectConfig
 import com.example.mantiskeyboard.ui.component.liquidGlassSurface
 import com.example.mantiskeyboard.ui.component.rememberAdaptiveGlassContentColor
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.example.mantiskeyboard.ui.keyboard.components.PanelHeader
+import com.example.mantiskeyboard.ui.keyboard.components.bounceClick
 import com.example.mantiskeyboard.ui.keyboard.components.keyboardGlassBehindColor
 import com.example.mantiskeyboard.ui.keyboard.components.rememberKeyBorderStroke
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
@@ -243,11 +241,7 @@ fun FunctionsPanel(
     val scrollState = rememberScrollState()
 
     val tileShape = remember { RoundedCornerShape(18.dp) }
-    val tileTintColor = if (isGlassTheme) glassConfig.surfaceTintColor else Color(theme.keyBackgroundColor)
-    val tileGlassConfig = remember(glassConfig, tileTintColor) {
-        glassConfig.copy(surfaceTintColor = tileTintColor)
-    }
-    val tileFallbackBgColor = remember(theme.keyBackgroundColor, theme.keysOpacity) {
+    val tileBgColor = remember(theme.keyBackgroundColor, theme.keysOpacity) {
         val baseColor = Color(theme.keyBackgroundColor)
         if (baseColor.alpha == 0f || baseColor == Color.Transparent) {
             Color.Transparent
@@ -255,13 +249,7 @@ fun FunctionsPanel(
             baseColor.copy(alpha = (baseColor.alpha * theme.keysOpacity).coerceIn(0f, 1f))
         }
     }
-    val tileBehindColor = remember(theme) { keyboardGlassBehindColor(theme) }
-    val tileIconColor = rememberAdaptiveGlassContentColor(
-        preferredContentColor = Color(theme.keyboardIconTint),
-        tintColor = tileTintColor,
-        config = tileGlassConfig,
-        behindColor = tileBehindColor
-    )
+    val tileIconColor = remember(theme.keyboardIconTint) { Color(theme.keyboardIconTint) }
     val tileTextColor = remember(theme.keyTextColor) { Color(theme.keyTextColor) }
     val tileBorderStroke = rememberKeyBorderStroke(theme)
     val stablePanelItems = remember(workingPanelOrder) {
@@ -281,11 +269,12 @@ fun FunctionsPanel(
                     coordsHolder.rootCoords = coords
                 }
         ) {
+            val canRecordScrollBackdrop = com.example.mantiskeyboard.ui.component.canRecordGlassBackdrop(glassConfig)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .then(
-                        if (glassConfig.globalEnabled) Modifier.layerBackdrop(scrollBackdrop) else Modifier
+                        if (canRecordScrollBackdrop) Modifier.layerBackdrop(scrollBackdrop) else Modifier
                     )
             ) {
                 BoxWithConstraints(
@@ -501,10 +490,8 @@ fun FunctionsPanel(
                                             clickEnabled = !isDragging,
                                             isPinnedToBarHint = isInSuggestionsBar,
                                             accentColor = accentColor,
-                                            backdrop = parentBackdrop,
                                             shape = tileShape,
-                                            tileGlassConfig = tileGlassConfig,
-                                            fallbackBgColor = tileFallbackBgColor,
+                                            bgColor = tileBgColor,
                                             iconColor = tileIconColor,
                                             textColor = tileTextColor,
                                             borderStroke = tileBorderStroke,
@@ -575,6 +562,8 @@ fun FunctionsPanel(
                         isQwerty = isQwerty,
                         isFloatingMode = isFloatingMode,
                         isSplitMode = isSplitMode,
+                        isOneHandedMode = isOneHandedMode,
+                        isIncognitoMode = isIncognitoMode,
                         theme = theme,
                         accentColor = accentColor,
                         onSlotPositioned = { slotIndex, coords ->
@@ -594,21 +583,20 @@ fun FunctionsPanel(
 
             // Vista flotante del botón arrastrado siguiendo el dedo (con fade+scale suave al soltar)
             var lastDraggedAction by remember { mutableStateOf<QuickActionId?>(null) }
-            var lastGhostCenter by remember { mutableStateOf(Offset.Zero) }
+            val lastGhostCenterRef = remember {
+                object {
+                    var value: Offset = Offset.Zero
+                }
+            }
             val ghostExitAlpha = remember { Animatable(0f) }
             val ghostExitScale = remember { Animatable(1.12f) }
 
             val activeDragged = draggedAction
             val currentDragged by rememberUpdatedState(activeDragged)
-            SideEffect {
-                if (activeDragged != null) {
-                    lastDraggedAction = activeDragged
-                    lastGhostCenter = dragPointerInRoot - dragTouchOffsetInItem
-                }
-            }
 
             LaunchedEffect(activeDragged) {
                 if (activeDragged != null) {
+                    lastDraggedAction = activeDragged
                     ghostExitAlpha.snapTo(1f)
                     ghostExitScale.snapTo(1.12f)
                 } else if (lastDraggedAction != null) {
@@ -651,9 +639,11 @@ fun FunctionsPanel(
                     accentColor = accentColor,
                     modifier = Modifier.graphicsLayer {
                         val targetCenter = if (activeDragged != null) {
-                            dragPointerInRoot - dragTouchOffsetInItem
+                            (dragPointerInRoot - dragTouchOffsetInItem).also {
+                                lastGhostCenterRef.value = it
+                            }
                         } else {
-                            lastGhostCenter
+                            lastGhostCenterRef.value
                         }
                         val targetDragScale = if (activeDragged == null) {
                             ghostExitScale.value
@@ -685,6 +675,8 @@ private fun SuggestionsDropBarOverlay(
     isQwerty: Boolean,
     isFloatingMode: Boolean,
     isSplitMode: Boolean,
+    isOneHandedMode: Boolean,
+    isIncognitoMode: Boolean,
     theme: KeyboardTheme,
     accentColor: Color,
     onSlotPositioned: (Int, LayoutCoordinates) -> Unit
@@ -735,7 +727,9 @@ private fun SuggestionsDropBarOverlay(
                     currentLocale = currentLocale,
                     isQwerty = isQwerty,
                     isFloatingMode = isFloatingMode,
-                    isSplitMode = isSplitMode
+                    isSplitMode = isSplitMode,
+                    isOneHandedMode = isOneHandedMode,
+                    isIncognitoMode = isIncognitoMode
                 )
                 val isHovered = hoveredSlot == slotIndex
 
@@ -906,25 +900,15 @@ fun FunctionItem(
     clickEnabled: Boolean = true,
     isPinnedToBarHint: Boolean = false,
     accentColor: Color = Color.Unspecified,
-    backdrop: Backdrop = LocalAppBackdrop.current,
     shape: RoundedCornerShape = remember { RoundedCornerShape(18.dp) },
-    tileGlassConfig: GlassEffectConfig? = null,
-    fallbackBgColor: Color = Color.Unspecified,
+    bgColor: Color = Color.Unspecified,
     iconColor: Color = Color.Unspecified,
     textColor: Color = Color.Unspecified,
     borderStroke: BorderStroke? = rememberKeyBorderStroke(theme),
 ) {
     val context = LocalContext.current
-    val resolvedTileGlassConfig = tileGlassConfig ?: run {
-        val baseGlassConfig = LocalGlassEffectConfig.current
-        val isGlassTheme = theme.id == "glass"
-        val tintColor = if (isGlassTheme) baseGlassConfig.surfaceTintColor else Color(theme.keyBackgroundColor)
-        remember(baseGlassConfig, tintColor) {
-            baseGlassConfig.copy(surfaceTintColor = tintColor)
-        }
-    }
-    val resolvedFallbackBgColor = if (fallbackBgColor != Color.Unspecified) {
-        fallbackBgColor
+    val resolvedBgColor = if (bgColor != Color.Unspecified) {
+        bgColor
     } else {
         val baseColor = Color(theme.keyBackgroundColor)
         if (baseColor.alpha == 0f || baseColor == Color.Transparent) {
@@ -936,53 +920,46 @@ fun FunctionItem(
     val resolvedIconColor = if (iconColor != Color.Unspecified) {
         iconColor
     } else {
-        rememberAdaptiveGlassContentColor(
-            preferredContentColor = Color(theme.keyboardIconTint),
-            tintColor = resolvedTileGlassConfig.surfaceTintColor,
-            config = resolvedTileGlassConfig,
-            behindColor = keyboardGlassBehindColor(theme)
-        )
+        Color(theme.keyboardIconTint)
     }
     val resolvedTextColor = if (textColor != Color.Unspecified) textColor else Color(theme.keyTextColor)
+    val resolvedBorder = if (isPinnedToBarHint && accentColor != Color.Unspecified) {
+        BorderStroke(1.dp, accentColor.copy(alpha = 0.55f))
+    } else {
+        borderStroke
+    }
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.fillMaxWidth()
     ) {
         Box(contentAlignment = Alignment.TopEnd) {
-            LiquidGlassSurfaceBox(
-                onClick = {
-                    FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                    onClick()
-                },
-                onLongClick = onLongClick,
-                enabled = clickEnabled,
-                dimWhenDisabled = false,
-                backdrop = backdrop,
-                config = resolvedTileGlassConfig,
-                shape = shape,
-                highlightAlpha = 0.30f,
-                pressScaleDp = 3.dp,
-                pressDelayMillis = 75L,
-                fallbackColor = resolvedFallbackBgColor,
+            Surface(
                 modifier = Modifier
                     .size(56.dp)
-                    .then(
-                        if (isPinnedToBarHint && accentColor != Color.Unspecified) {
-                            Modifier.border(1.dp, accentColor.copy(alpha = 0.55f), shape)
-                        } else if (!resolvedTileGlassConfig.globalEnabled && borderStroke != null) {
-                            Modifier.border(borderStroke, shape)
-                        } else {
-                            Modifier
-                        }
-                    )
+                    .bounceClick(
+                        enabled = clickEnabled,
+                        onClick = {
+                            FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                            onClick()
+                        },
+                        onLongClick = onLongClick
+                    ),
+                color = resolvedBgColor,
+                shape = shape,
+                border = resolvedBorder
             ) {
-                QuickActionIconView(
-                    icon = icon,
-                    contentDescription = null,
-                    tint = resolvedIconColor,
-                    modifier = Modifier.size(24.dp)
-                )
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    QuickActionIconView(
+                        icon = icon,
+                        contentDescription = null,
+                        tint = resolvedIconColor,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
             }
 
             if (isPinnedToBarHint && accentColor != Color.Unspecified) {

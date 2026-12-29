@@ -122,6 +122,8 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 _credentials.value = CredentialsManager.getAllCredentials(context)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Throwable) {
                 _credentials.value = emptyList()
             }
@@ -348,11 +350,17 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
     private val _recentEmojis = MutableStateFlow<List<String>>(emptyList())
     val recentEmojis: StateFlow<List<String>> = _recentEmojis.asStateFlow()
 
+    private val _recentSymbols = MutableStateFlow<List<String>>(emptyList())
+    val recentSymbols: StateFlow<List<String>> = _recentSymbols.asStateFlow()
+    private var recentSymbolsLoaded = false
+
     // Lista pendiente de emojis recientes para diferir el reordenamiento visual (estilo Gboard)
     // hasta cambiar de categoría o cerrar el panel de emojis.
     private var pendingRecentEmojis: List<String>? = null
 
-    private val _filteredEmojiList = MutableStateFlow<List<EmojiProvider.EmojiGridItem>>(emptyList())
+    private val _filteredEmojiList = MutableStateFlow<List<EmojiProvider.EmojiGridItem>>(
+        if (EmojiProvider.flatGridItems.isNotEmpty()) EmojiProvider.flatGridItems else emptyList()
+    )
     val filteredEmojiList: StateFlow<List<EmojiProvider.EmojiGridItem>> = _filteredEmojiList.asStateFlow()
 
     init {
@@ -366,6 +374,13 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         viewModelScope.launch {
             EmojiProvider.catalogVersion.collect { version ->
                 if (version > 0 && EmojiProvider.isLoaded.value) {
+                    updateFilteredEmojiList()
+                }
+            }
+        }
+        viewModelScope.launch {
+            EmojiProvider.searchIndexVersion.collect { version ->
+                if (version > 0 && _emojiSearchQuery.value.isNotEmpty()) {
                     updateFilteredEmojiList()
                 }
             }
@@ -499,11 +514,12 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
             val prefs = ThemeUtils.getDataStore(appContext).data.first()
             val autoLandscape = prefs[ThemeUtils.AUTO_FLOATING_IN_LANDSCAPE] ?: true
 
-            if (autoLandscape && isLandscape) {
-                _isFloatingMode.value = true
+            val targetFloating = if (autoLandscape && isLandscape) {
+                true
             } else {
-                _isFloatingMode.value = prefs[ThemeUtils.FLOATING_KEYBOARD_ENABLED] ?: false
+                prefs[ThemeUtils.FLOATING_KEYBOARD_ENABLED] ?: false
             }
+            _isFloatingMode.value = targetFloating
             _floatingOffsetX.value = prefs[ThemeUtils.FLOATING_KEYBOARD_X] ?: 0f
             _floatingOffsetY.value = prefs[ThemeUtils.FLOATING_KEYBOARD_Y] ?: 0f
             _floatingScale.value = prefs[ThemeUtils.FLOATING_KEYBOARD_SCALE] ?: 0.85f
@@ -512,6 +528,9 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
             syncPersistedLayoutType(ThemeUtils.getLayoutType(prefs))
             _panelQuickActions.value = QuickActionId.parsePanelOrder(prefs[ThemeUtils.FUNCTIONS_PANEL_ORDER])
             _barQuickActions.value = QuickActionId.parseBarSlots(prefs[ThemeUtils.SUGGESTIONS_BAR_SHORTCUTS])
+            withContext(Dispatchers.Main) {
+                onActionRequested?.invoke(Action.ToggleFloatingMode(targetFloating))
+            }
         }
         observeQuickActionsConfig(appContext)
     }
@@ -736,6 +755,8 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         _tempBottomOffset.value = if (isButtonNav) 0 else 30
     }
 
+    private var saveResizeJob: kotlinx.coroutines.Job? = null
+
     fun saveResizeAndExit(context: Context) {
         val h = _tempKeyboardHeight.value
         val offset = _tempBottomOffset.value
@@ -746,15 +767,12 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         _lockedResizeCardHeightPx.value = 0
 
         val appContext = context.applicationContext
-        viewModelScope.launch(Dispatchers.IO) {
+        saveResizeJob?.cancel()
+        saveResizeJob = viewModelScope.launch(Dispatchers.IO) {
             val dataStore = ThemeUtils.getDataStore(appContext)
             dataStore.edit { prefs ->
                 prefs[ThemeUtils.KEYBOARD_HEIGHT] = h
                 prefs[ThemeUtils.KEYBOARD_BOTTOM_OFFSET] = offset
-            }
-            dataStore.data.first { prefs ->
-                (prefs[ThemeUtils.KEYBOARD_HEIGHT] ?: 50) == h &&
-                    (prefs[ThemeUtils.KEYBOARD_BOTTOM_OFFSET] ?: offset) == offset
             }
             _committedKeyboardHeight.compareAndSet(h, null)
             _committedBottomOffset.compareAndSet(offset, null)
@@ -768,6 +786,31 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
 
     private var floatingPositionPersistJob: kotlinx.coroutines.Job? = null
     private var floatingScalePersistJob: kotlinx.coroutines.Job? = null
+
+    fun flushPendingFloatingPrefs(context: Context) {
+        val hasPendingPos = floatingPositionPersistJob?.isActive == true
+        val hasPendingScale = floatingScalePersistJob?.isActive == true
+        if (!hasPendingPos && !hasPendingScale) return
+        floatingPositionPersistJob?.cancel()
+        floatingPositionPersistJob = null
+        floatingScalePersistJob?.cancel()
+        floatingScalePersistJob = null
+        val appContext = context.applicationContext
+        val x = _floatingOffsetX.value
+        val y = _floatingOffsetY.value
+        val scale = _floatingScale.value
+        viewModelScope.launch(Dispatchers.IO) {
+            ThemeUtils.getDataStore(appContext).edit { prefs ->
+                if (hasPendingPos) {
+                    prefs[ThemeUtils.FLOATING_KEYBOARD_X] = x
+                    prefs[ThemeUtils.FLOATING_KEYBOARD_Y] = y
+                }
+                if (hasPendingScale) {
+                    prefs[ThemeUtils.FLOATING_KEYBOARD_SCALE] = scale
+                }
+            }
+        }
+    }
 
     fun updateFloatingPosition(x: Float, y: Float, context: Context? = null) {
         _floatingOffsetX.value = x
@@ -1181,6 +1224,37 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         }
     }
 
+    private var saveRecentEmojisJob: Job? = null
+    private var saveRecentSymbolsJob: Job? = null
+
+    fun loadRecentSymbolsIfNeeded(context: Context, delimiter: String) {
+        if (recentSymbolsLoaded) return
+        recentSymbolsLoaded = true
+        val appContext = context.applicationContext
+        viewModelScope.launch(Dispatchers.IO) {
+            ThemeUtils.ensureTransientDataMigrated(appContext)
+            val saved = (ThemeUtils.getTransientDataStore(appContext).data.first()[ThemeUtils.RECENT_SYMBOLS] ?: "")
+                .split(delimiter)
+                .filter { it.isNotEmpty() }
+            if (saved.isNotEmpty() && _recentSymbols.value.isEmpty()) {
+                _recentSymbols.value = saved
+            }
+        }
+    }
+
+    fun saveRecentSymbol(context: Context, symbol: String, delimiter: String, maxCount: Int) {
+        val updated = (listOf(symbol) + _recentSymbols.value.filterNot { it == symbol }).take(maxCount)
+        _recentSymbols.value = updated
+        recentSymbolsLoaded = true
+        val appContext = context.applicationContext
+        saveRecentSymbolsJob?.cancel()
+        saveRecentSymbolsJob = viewModelScope.launch(Dispatchers.IO) {
+            ThemeUtils.getTransientDataStore(appContext).edit { prefs ->
+                prefs[ThemeUtils.RECENT_SYMBOLS] = updated.joinToString(delimiter)
+            }
+        }
+    }
+
     fun saveRecentEmoji(context: Context, emoji: String) {
         val current = pendingRecentEmojis ?: _recentEmojis.value
         val targetCanonical = EmojiProvider.getCanonicalEmoji(emoji)
@@ -1188,10 +1262,12 @@ class KeyboardViewModel @Inject constructor() : ViewModel() {
         val newList = (listOf(emoji) + filtered).take(30)
         pendingRecentEmojis = newList
         val appContext = context.applicationContext
-        viewModelScope.launch(Dispatchers.IO) {
+        saveRecentEmojisJob?.cancel()
+        saveRecentEmojisJob = viewModelScope.launch(Dispatchers.IO) {
+            val snapshot = pendingRecentEmojis ?: _recentEmojis.value
             ThemeUtils.ensureTransientDataMigrated(appContext)
             ThemeUtils.getTransientDataStore(appContext).edit { prefs ->
-                prefs[ThemeUtils.RECENT_EMOJIS] = newList.joinToString(",")
+                prefs[ThemeUtils.RECENT_EMOJIS] = snapshot.joinToString(",")
             }
         }
     }

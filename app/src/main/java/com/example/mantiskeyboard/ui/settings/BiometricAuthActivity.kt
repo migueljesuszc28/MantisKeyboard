@@ -1,5 +1,7 @@
 package com.example.mantiskeyboard.ui.settings
 
+import android.content.Context
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.biometric.BiometricManager
@@ -8,17 +10,30 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.repository.CredentialsManager
+import com.example.mantiskeyboard.data.repository.ThemeUtils
 
 class BiometricAuthActivity : FragmentActivity() {
+
+    private fun allowedAuthenticators(): Int {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        } else {
+            BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        }
+    }
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(ThemeUtils.getAppLanguageContext(newBase))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         val biometricManager = BiometricManager.from(this)
-        val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        val authenticators = allowedAuthenticators()
 
         when (biometricManager.canAuthenticate(authenticators)) {
-            BiometricManager.BIOMETRIC_SUCCESS -> showBiometricPrompt()
+            BiometricManager.BIOMETRIC_SUCCESS -> showBiometricPrompt(authenticators)
             BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> {
                 // Solo desbloquear directamente si no hay ningún método de bloqueo configurado en el dispositivo
                 CredentialsManager.setKeyboardUnlocked(true)
@@ -32,7 +47,7 @@ class BiometricAuthActivity : FragmentActivity() {
         }
     }
 
-    private fun showBiometricPrompt() {
+    private fun showBiometricPrompt(authenticators: Int) {
         val executor = ContextCompat.getMainExecutor(this)
         val biometricPrompt = BiometricPrompt(
             this,
@@ -58,7 +73,7 @@ class BiometricAuthActivity : FragmentActivity() {
         val promptInfo = BiometricPrompt.PromptInfo.Builder()
             .setTitle(getString(R.string.biometric_keyboard_title))
             .setSubtitle(getString(R.string.biometric_keyboard_subtitle))
-            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+            .setAllowedAuthenticators(authenticators)
             .build()
 
         biometricPrompt.authenticate(promptInfo)

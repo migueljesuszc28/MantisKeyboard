@@ -12,6 +12,7 @@ import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -24,8 +25,7 @@ class MantisKeyboardApplication : Application() {
 
         initEmojiCompat()
 
-        // Inicialización asíncrona de EmojiCompat, caches de tema/cristal y aplicación del idioma de la app
-        // EmojiProvider se inicializa de forma diferida al abrir el panel de emojis o buscar sugerencias contextuales.
+        // Inicialización asíncrona de EmojiCompat, caches de tema/cristal, idioma y pre-carga diferida de emojis
         applicationScope.launch(Dispatchers.IO) {
             if (EmojiCompat.isConfigured()) {
                 runCatching { EmojiCompat.get().load() }
@@ -34,9 +34,14 @@ class MantisKeyboardApplication : Application() {
             val appLang = ThemeUtils.cachedAppLanguage ?: "es"
             if (appLang.isNotEmpty()) {
                 withContext(Dispatchers.Main) {
-                    AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(appLang))
+                    if (AppCompatDelegate.getApplicationLocales().toLanguageTags() != appLang) {
+                        AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(appLang))
+                    }
                 }
             }
+            // Pre-calentar EmojiProvider en segundo plano tras el arranque inicial para apertura instantánea del panel
+            delay(450L)
+            EmojiProvider.initialize(this@MantisKeyboardApplication)
         }
     }
 

@@ -157,10 +157,7 @@ fun DimensionsSettingsScreen(onBack: () -> Unit) {
         prefsFlow.collectAsState(initial = null)
     }
 
-    var hasLoaded by remember { mutableStateOf(isInspection) }
-    if (prefs != null) {
-        hasLoaded = true
-    }
+    val hasLoaded = isInspection || prefs != null
 
     val colorScheme = MaterialTheme.colorScheme
     val previewFallbackTheme = remember(colorScheme) {

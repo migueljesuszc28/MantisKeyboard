@@ -96,17 +96,26 @@ fun FloatingKeyboardContainer(
     var dragAccumX by remember { mutableFloatStateOf(0f) }
     var dragAccumY by remember { mutableFloatStateOf(0f) }
 
+    var containerWidthPx by remember { mutableFloatStateOf(0f) }
+    var containerHeightPx by remember { mutableFloatStateOf(0f) }
     var measuredCardWidthPx by remember { mutableFloatStateOf(0f) }
     var measuredCardHeightPx by remember { mutableFloatStateOf(0f) }
 
     // Estado para ocultado automático de los indicadores de redimensionamiento
     var lastInteractionTime by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var isHandlesVisible by remember { mutableStateOf(true) }
+    var isDraggingFloating by remember { mutableStateOf(false) }
+    var isResizingCorners by remember { mutableStateOf(false) }
+    // Desplazamiento vivo durante arrastre: leído únicamente en fase de Layout (.offset {}) -> 0 recomposiciones/frame
+    val liveDragX = remember { mutableFloatStateOf(offsetX) }
+    val liveDragY = remember { mutableFloatStateOf(offsetY) }
 
-    LaunchedEffect(lastInteractionTime) {
+    LaunchedEffect(lastInteractionTime, isDraggingFloating, isResizingCorners) {
         isHandlesVisible = true
-        delay(3000)
-        isHandlesVisible = false
+        if (!isDraggingFloating && !isResizingCorners) {
+            delay(3000)
+            isHandlesVisible = false
+        }
     }
 
     fun notifyUserInteraction() {
@@ -114,8 +123,10 @@ fun FloatingKeyboardContainer(
     }
 
     val configuration = LocalConfiguration.current
-    val screenWidthPx = with(density) { configuration.screenWidthDp.dp.toPx() }
-    val screenHeightPx = with(density) { configuration.screenHeightDp.dp.toPx() }
+    val fallbackScreenWidthPx = with(density) { configuration.screenWidthDp.dp.toPx() }
+    val fallbackScreenHeightPx = with(density) { configuration.screenHeightDp.dp.toPx() }
+    val effectiveContainerW = if (containerWidthPx > 0f) containerWidthPx else fallbackScreenWidthPx
+    val effectiveContainerH = if (containerHeightPx > 0f) containerHeightPx else fallbackScreenHeightPx
 
     val navBarBottomPx = with(density) { WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding().toPx() }
     val statusBarTopPx = with(density) { WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx() }
@@ -124,18 +135,28 @@ fun FloatingKeyboardContainer(
     val effectiveHeightPx = if (measuredCardHeightPx > 0f) measuredCardHeightPx else with(density) { (260f * scale).dp.toPx() }
 
     val marginPx = with(density) { 8.dp.toPx() }
-    val topMarginPx = marginPx + maxOf(statusBarTopPx, with(density) { 12.dp.toPx() })
-    val bottomMarginPx = marginPx + maxOf(navBarBottomPx, with(density) { 32.dp.toPx() })
+    val topMarginPx = if (containerHeightPx > 0f) {
+        marginPx + maxOf(statusBarTopPx, with(density) { 12.dp.toPx() })
+    } else {
+        marginPx + with(density) { 12.dp.toPx() }
+    }
+    val bottomMarginPx = if (containerHeightPx > 0f) {
+        marginPx + maxOf(navBarBottomPx, with(density) { 32.dp.toPx() })
+    } else {
+        marginPx + with(density) { 32.dp.toPx() }
+    }
 
-    val maxOffsetX = maxOf(0f, (screenWidthPx - effectiveWidthPx) / 2f - marginPx)
+    val maxOffsetX = maxOf(0f, (effectiveContainerW - effectiveWidthPx) / 2f - marginPx)
     val minOffsetX = -maxOffsetX
-    val maxOffsetY = maxOf(0f, (screenHeightPx - effectiveHeightPx) / 2f - bottomMarginPx)
-    val minOffsetY = -maxOf(0f, (screenHeightPx - effectiveHeightPx) / 2f - topMarginPx)
+    val maxOffsetY = maxOf(0f, (effectiveContainerH - effectiveHeightPx) / 2f - bottomMarginPx)
+    val minOffsetY = -maxOf(0f, (effectiveContainerH - effectiveHeightPx) / 2f - topMarginPx)
 
-    // Auto-reclamp al escalar o medir la tarjeta para no salirse jamás de la pantalla
-    val clampedX = offsetX.coerceIn(minOffsetX, maxOffsetX)
-    val clampedY = offsetY.coerceIn(minOffsetY, maxOffsetY)
-    LaunchedEffect(clampedX, clampedY) {
+    // Auto-reclamp solo tras haber medido tanto el contenedor como la tarjeta flotante (evita corromper posición guardada)
+    val hasValidBounds = measuredCardWidthPx > 0f && measuredCardHeightPx > 0f && containerWidthPx > 0f && containerHeightPx > 0f
+    val clampedX = if (hasValidBounds) offsetX.coerceIn(minOffsetX, maxOffsetX) else offsetX
+    val clampedY = if (hasValidBounds) offsetY.coerceIn(minOffsetY, maxOffsetY) else offsetY
+    LaunchedEffect(hasValidBounds, clampedX, clampedY) {
+        if (!hasValidBounds) return@LaunchedEffect
         if (clampedX != offsetX || clampedY != offsetY) {
             viewModel.updateFloatingPosition(clampedX, clampedY, null)
             delay(250)
@@ -143,14 +164,13 @@ fun FloatingKeyboardContainer(
         }
     }
 
-    var isDraggingFloating by remember { mutableStateOf(false) }
     val animOffsetX = remember { Animatable(clampedX) }
     val animOffsetY = remember { Animatable(clampedY) }
 
     LaunchedEffect(clampedX, clampedY, isDraggingFloating) {
         if (isDraggingFloating) {
-            animOffsetX.snapTo(clampedX)
-            animOffsetY.snapTo(clampedY)
+            animOffsetX.snapTo(liveDragX.floatValue)
+            animOffsetY.snapTo(liveDragY.floatValue)
         } else {
             launch {
                 animOffsetX.animateTo(clampedX, spring(dampingRatio = 0.82f, stiffness = 480f))
@@ -161,7 +181,13 @@ fun FloatingKeyboardContainer(
         }
     }
 
-    var isResizingCorners by remember { mutableStateOf(false) }
+    val currentOffsetX by rememberUpdatedState(clampedX)
+    val currentOffsetY by rememberUpdatedState(clampedY)
+    val currentMinOffsetX by rememberUpdatedState(minOffsetX)
+    val currentMaxOffsetX by rememberUpdatedState(maxOffsetX)
+    val currentMinOffsetY by rememberUpdatedState(minOffsetY)
+    val currentMaxOffsetY by rememberUpdatedState(maxOffsetY)
+
     val enterProgress = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
         enterProgress.animateTo(
@@ -175,8 +201,9 @@ fun FloatingKeyboardContainer(
     val accentBlue = Color(0xFF1A73E8) // Azul de tiradores estilo Gboard
 
     val glassConfig = LocalGlassEffectConfig.current
-    val backdrop = rememberLayerBackdrop()
-    val overlayBackdrop = rememberLayerBackdrop()
+    val canRecordBackdrop = com.example.mantiskeyboard.ui.component.canRecordGlassBackdrop(glassConfig)
+    val backdrop = if (canRecordBackdrop) rememberLayerBackdrop() else com.kyant.backdrop.backdrops.emptyBackdrop()
+    val overlayBackdrop = if (canRecordBackdrop) rememberLayerBackdrop() else com.kyant.backdrop.backdrops.emptyBackdrop()
     val scaledWidth by animateDpAsState(
         targetValue = (310f * scale).dp,
         animationSpec = if (isResizingCorners) snap() else spring(dampingRatio = 0.84f, stiffness = 500f),
@@ -188,19 +215,22 @@ fun FloatingKeyboardContainer(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .onSizeChanged { size ->
+                containerWidthPx = size.width.toFloat()
+                containerHeightPx = size.height.toFloat()
+            }
             .background(Color.Transparent),
         contentAlignment = Alignment.Center
     ) {
-        // Caja de la tarjeta flotante con transformación de posición y ancho dinámico
+        // Caja de la tarjeta flotante con transformación de posición y ancho dinámico.
+        // onLayoutRectChanged se coloca ANTES de graphicsLayer (sin bloquear por enterProgress.isRunning)
+        // para reportar inmediatamente el rect final sin escala y evitar regiones intocables.
         Box(
             modifier = Modifier
-                .offset { IntOffset(animOffsetX.value.roundToInt(), animOffsetY.value.roundToInt()) }
-                .graphicsLayer {
-                    val p = enterProgress.value.coerceIn(0f, 1.05f)
-                    alpha = enterProgress.value.coerceIn(0f, 1f)
-                    val s = 0.92f + 0.08f * p
-                    scaleX = s
-                    scaleY = s
+                .offset {
+                    val x = if (isDraggingFloating) liveDragX.floatValue else animOffsetX.value
+                    val y = if (isDraggingFloating) liveDragY.floatValue else animOffsetY.value
+                    IntOffset(x.roundToInt(), y.roundToInt())
                 }
                 .width(scaledWidth)
                 .wrapContentHeight()
@@ -210,32 +240,40 @@ fun FloatingKeyboardContainer(
                     measuredCardHeightPx = size.height.toFloat()
                 }
                 .onLayoutRectChanged(throttleMillis = 16, debounceMillis = 32) { bounds ->
-                    if (!enterProgress.isRunning && enterProgress.value >= 0.99f) {
-                        val b = bounds.boundsInWindow
-                        val prev = lastReportedRect
-                        if (prev == null ||
-                            prev.left != b.left ||
-                            prev.top != b.top ||
-                            prev.right != b.right ||
-                            prev.bottom != b.bottom
-                        ) {
-                            val rect = android.graphics.Rect(b.left, b.top, b.right, b.bottom)
-                            lastReportedRect = rect
-                            viewModel.updateFloatingCardRect(rect)
-                        }
+                    val b = bounds.boundsInWindow
+                    val prev = lastReportedRect
+                    if (prev == null ||
+                        prev.left != b.left ||
+                        prev.top != b.top ||
+                        prev.right != b.right ||
+                        prev.bottom != b.bottom
+                    ) {
+                        val rect = android.graphics.Rect(b.left, b.top, b.right, b.bottom)
+                        lastReportedRect = rect
+                        viewModel.updateFloatingCardRect(rect)
                     }
                 }
+                .graphicsLayer {
+                    val p = enterProgress.value.coerceIn(0f, 1.05f)
+                    alpha = enterProgress.value.coerceIn(0f, 1f)
+                    val s = 0.92f + 0.08f * p
+                    scaleX = s
+                    scaleY = s
+                }
         ) {
+            val cardBorder = remember(isGlassTheme, theme.keyStrokeColor) {
+                if (isGlassTheme) null else BorderStroke(
+                    1.5.dp,
+                    Color(theme.keyStrokeColor).copy(alpha = 0.25f)
+                )
+            }
             // Tarjeta principal del teclado
             Surface(
                 shape = cardShape,
                 color = if (isGlassTheme) Color.Transparent else Color(theme.backgroundColor),
                 tonalElevation = if (isGlassTheme) 0.dp else 8.dp,
                 shadowElevation = if (isGlassTheme) 0.dp else 14.dp,
-                border = if (isGlassTheme) null else BorderStroke(
-                    1.5.dp,
-                    Color(theme.keyStrokeColor).copy(alpha = 0.25f)
-                ),
+                border = cardBorder,
                 modifier = Modifier
                     .fillMaxWidth()
                     .wrapContentHeight()
@@ -247,7 +285,7 @@ fun FloatingKeyboardContainer(
                         modifier = Modifier
                             .fillMaxWidth()
                             .then(
-                                if (recordOverlayBackdrop) {
+                                if (recordOverlayBackdrop && overlayBackdrop is com.kyant.backdrop.backdrops.LayerBackdrop) {
                                     Modifier.layerBackdrop(overlayBackdrop)
                                 } else {
                                     Modifier
@@ -265,7 +303,13 @@ fun FloatingKeyboardContainer(
                             modifier = Modifier
                                 .matchParentSize()
                                 .clip(cardShape)
-                                .layerBackdrop(backdrop)
+                                .then(
+                                    if (backdrop is com.kyant.backdrop.backdrops.LayerBackdrop) {
+                                        Modifier.layerBackdrop(backdrop)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                         ) {
                             if (backgroundImageBitmap != null) {
                                 Image(
@@ -308,12 +352,14 @@ fun FloatingKeyboardContainer(
                         CompositionLocalProvider(LocalAppBackdrop provides backdrop) {
                             // Capa 2: Muestreo del efecto Liquid Glass sobre el backdrop registrado
                             if (isGlassTheme) {
-                                val rimColor = if (isDark) Color.White.copy(alpha = 0.15f) else Color.Black.copy(alpha = 0.08f)
-                                val sheetConfig = glassConfig.copy(
-                                    surfaceOpacity = if (isDark) 0.22f else 0.28f,
-                                    surfaceTintColor = if (isDark) Color(0xFF1E222A) else Color(0xFFF2F2F7),
-                                    highlightColor = rimColor
-                                )
+                                val sheetConfig = remember(glassConfig, isDark) {
+                                    val rimColor = if (isDark) Color.White.copy(alpha = 0.15f) else Color.Black.copy(alpha = 0.08f)
+                                    glassConfig.copy(
+                                        surfaceOpacity = if (isDark) 0.22f else 0.28f,
+                                        surfaceTintColor = if (isDark) Color(0xFF1E222A) else Color(0xFFF2F2F7),
+                                        highlightColor = rimColor
+                                    )
+                                }
                                 if (glassConfig.globalEnabled) {
                                     Box(
                                         modifier = Modifier
@@ -359,18 +405,19 @@ fun FloatingKeyboardContainer(
                                         .pointerInput(Unit) {
                                             detectDragGestures(
                                                 onDragStart = {
+                                                    dragAccumX = currentOffsetX
+                                                    dragAccumY = currentOffsetY
+                                                    liveDragX.floatValue = dragAccumX
+                                                    liveDragY.floatValue = dragAccumY
                                                     isDraggingFloating = true
-                                                    notifyUserInteraction()
-                                                    dragAccumX = offsetX
-                                                    dragAccumY = offsetY
                                                     FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
                                                 },
                                                 onDrag = { change, dragAmount ->
-                                                    notifyUserInteraction()
                                                     change.consume()
-                                                    dragAccumX = (dragAccumX + dragAmount.x).coerceIn(minOffsetX, maxOffsetX)
-                                                    dragAccumY = (dragAccumY + dragAmount.y).coerceIn(minOffsetY, maxOffsetY)
-                                                    viewModel.updateFloatingPosition(dragAccumX, dragAccumY)
+                                                    dragAccumX = (dragAccumX + dragAmount.x).coerceIn(currentMinOffsetX, currentMaxOffsetX)
+                                                    dragAccumY = (dragAccumY + dragAmount.y).coerceIn(currentMinOffsetY, currentMaxOffsetY)
+                                                    liveDragX.floatValue = dragAccumX
+                                                    liveDragY.floatValue = dragAccumY
                                                 },
                                                 onDragEnd = {
                                                     isDraggingFloating = false
@@ -379,6 +426,8 @@ fun FloatingKeyboardContainer(
                                                 },
                                                 onDragCancel = {
                                                     isDraggingFloating = false
+                                                    notifyUserInteraction()
+                                                    viewModel.updateFloatingPosition(dragAccumX, dragAccumY, context)
                                                 }
                                             )
                                         },
@@ -422,7 +471,6 @@ fun FloatingKeyboardContainer(
                     }
                 },
                 onResizeScaleDelta = { scaleDelta ->
-                    notifyUserInteraction()
                     val newScale = (viewModel.floatingScale.value + scaleDelta).coerceIn(0.60f, 1.25f)
                     viewModel.updateFloatingScale(newScale, context = null)
                 },
@@ -480,6 +528,7 @@ private fun CornerHandlesOverlay(
 ) {
     val strokeWidthPx = with(LocalDensity.current) { 3.5.dp.toPx() }
     val cornerSizePx = with(LocalDensity.current) { 16.dp.toPx() }
+    val cornerStroke = remember(strokeWidthPx) { Stroke(width = strokeWidthPx, cap = StrokeCap.Round) }
     val currentOnResizeActiveChange by rememberUpdatedState(onResizeActiveChange)
     val currentOnResizeScaleDelta by rememberUpdatedState(onResizeScaleDelta)
     val blPath = remember { Path() }
@@ -490,20 +539,23 @@ private fun CornerHandlesOverlay(
     Box(
         modifier = modifier
     ) {
+        val densityScale = LocalDensity.current.density.coerceAtLeast(1f)
+        val cornerScaleSensitivity = 0.004f / densityScale
+
         // Esquina Inferior Izquierda (Bottom-Left)
         Box(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .offset(x = (-12).dp, y = 12.dp)
                 .size(24.dp)
-                .pointerInput(Unit) {
+                .pointerInput(cornerScaleSensitivity) {
                     detectDragGestures(
                         onDragStart = { currentOnResizeActiveChange(true) },
                         onDragEnd = { currentOnResizeActiveChange(false) },
                         onDragCancel = { currentOnResizeActiveChange(false) }
                     ) { change, dragAmount ->
                         change.consume()
-                        currentOnResizeScaleDelta((-dragAmount.x + dragAmount.y) * 0.002f)
+                        currentOnResizeScaleDelta((-dragAmount.x + dragAmount.y) * cornerScaleSensitivity)
                     }
                 }
         ) {
@@ -516,7 +568,7 @@ private fun CornerHandlesOverlay(
                 drawPath(
                     path = blPath,
                     color = accentColor,
-                    style = Stroke(width = strokeWidthPx, cap = StrokeCap.Round)
+                    style = cornerStroke
                 )
             }
         }
@@ -527,14 +579,14 @@ private fun CornerHandlesOverlay(
                 .align(Alignment.BottomEnd)
                 .offset(x = 12.dp, y = 12.dp)
                 .size(24.dp)
-                .pointerInput(Unit) {
+                .pointerInput(cornerScaleSensitivity) {
                     detectDragGestures(
                         onDragStart = { currentOnResizeActiveChange(true) },
                         onDragEnd = { currentOnResizeActiveChange(false) },
                         onDragCancel = { currentOnResizeActiveChange(false) }
                     ) { change, dragAmount ->
                         change.consume()
-                        currentOnResizeScaleDelta((dragAmount.x + dragAmount.y) * 0.002f)
+                        currentOnResizeScaleDelta((dragAmount.x + dragAmount.y) * cornerScaleSensitivity)
                     }
                 }
         ) {
@@ -546,7 +598,7 @@ private fun CornerHandlesOverlay(
                 drawPath(
                     path = brPath,
                     color = accentColor,
-                    style = Stroke(width = strokeWidthPx, cap = StrokeCap.Round)
+                    style = cornerStroke
                 )
             }
         }
@@ -557,14 +609,14 @@ private fun CornerHandlesOverlay(
                 .align(Alignment.TopStart)
                 .offset(x = (-12).dp, y = (-12).dp)
                 .size(24.dp)
-                .pointerInput(Unit) {
+                .pointerInput(cornerScaleSensitivity) {
                     detectDragGestures(
                         onDragStart = { currentOnResizeActiveChange(true) },
                         onDragEnd = { currentOnResizeActiveChange(false) },
                         onDragCancel = { currentOnResizeActiveChange(false) }
                     ) { change, dragAmount ->
                         change.consume()
-                        currentOnResizeScaleDelta((-dragAmount.x - dragAmount.y) * 0.002f)
+                        currentOnResizeScaleDelta((-dragAmount.x - dragAmount.y) * cornerScaleSensitivity)
                     }
                 }
         ) {
@@ -577,7 +629,7 @@ private fun CornerHandlesOverlay(
                 drawPath(
                     path = tlPath,
                     color = accentColor,
-                    style = Stroke(width = strokeWidthPx, cap = StrokeCap.Round)
+                    style = cornerStroke
                 )
             }
         }
@@ -588,14 +640,14 @@ private fun CornerHandlesOverlay(
                 .align(Alignment.TopEnd)
                 .offset(x = 12.dp, y = (-12).dp)
                 .size(24.dp)
-                .pointerInput(Unit) {
+                .pointerInput(cornerScaleSensitivity) {
                     detectDragGestures(
                         onDragStart = { currentOnResizeActiveChange(true) },
                         onDragEnd = { currentOnResizeActiveChange(false) },
                         onDragCancel = { currentOnResizeActiveChange(false) }
                     ) { change, dragAmount ->
                         change.consume()
-                        currentOnResizeScaleDelta((dragAmount.x - dragAmount.y) * 0.002f)
+                        currentOnResizeScaleDelta((dragAmount.x - dragAmount.y) * cornerScaleSensitivity)
                     }
                 }
         ) {
@@ -607,7 +659,7 @@ private fun CornerHandlesOverlay(
                 drawPath(
                     path = trPath,
                     color = accentColor,
-                    style = Stroke(width = strokeWidthPx, cap = StrokeCap.Round)
+                    style = cornerStroke
                 )
             }
         }

@@ -188,6 +188,7 @@ fun LiquidGlassSurfaceBox(
     dimWhenDisabled: Boolean = true,
     animatePress: Boolean = LocalKeyBounceEnabled.current,
     pressDelayMillis: Long = 0L,
+    handlePointerClick: Boolean = true,
     onLongClick: (() -> Unit)? = null,
     contentAlignment: Alignment = Alignment.Center,
     content: @Composable BoxScope.() -> Unit,
@@ -201,7 +202,7 @@ fun LiquidGlassSurfaceBox(
             pressDelayMillis = pressDelayMillis,
         )
     }
-    val disabledAlpha by animateFloatAsState(
+    val disabledAlphaState = animateFloatAsState(
         targetValue = if (enabled || !dimWhenDisabled) 1f else 0.38f,
         animationSpec = tween(durationMillis = 180),
         label = "liquidGlassSurfaceDisabledAlpha",
@@ -211,18 +212,20 @@ fun LiquidGlassSurfaceBox(
 
     Box(
         modifier = modifier
-            .then(if (disabledAlpha < 0.999f) Modifier.graphicsLayer { alpha = disabledAlpha } else Modifier)
+            .graphicsLayer { alpha = disabledAlphaState.value }
             .liquidGlassSurface(
                 config = config,
                 shape = shape,
                 highlightAlpha = highlightAlpha,
-                outerShadow = outerShadow && disabledAlpha >= 0.999f,
+                outerShadow = outerShadow && (enabled || !dimWhenDisabled),
                 backdrop = backdrop,
                 layerBlock = if (enabled && animatePress) interactiveLayerBlock else null,
                 fallbackColor = fallbackColor,
             )
             .then(
-                if (onLongClick != null) {
+                if (!handlePointerClick) {
+                    Modifier
+                } else if (onLongClick != null) {
                     Modifier.combinedClickable(
                         interactionSource = interactionSource,
                         indication = null,
@@ -286,7 +289,7 @@ internal fun resolveAdaptiveGlassContentColor(
     } else {
         val baseSurfaceColor = if (isDarkAppearance) Color(0xFF1E1E22) else Color(0xFFFAFAFA)
         val baseFraction = if (config.style == GlassStyle.FROSTED) {
-            if (isDarkAppearance) 0.22f else 0.26f
+            if (isDarkAppearance) FrostedBaseAlphaDark else FrostedBaseAlphaLight
         } else {
             if (isDarkAppearance) 0.10f else 0.14f
         }
@@ -379,7 +382,7 @@ fun LiquidGlassIconButton(
         config = glassConfig,
         behindColor = behindColor,
     )
-    val disabledAlpha by animateFloatAsState(
+    val disabledAlphaState = animateFloatAsState(
         targetValue = if (enabled || !dimWhenDisabled) 1f else 0.38f,
         animationSpec = tween(durationMillis = 180),
         label = "liquidGlassIconButtonDisabledAlpha",
@@ -390,14 +393,14 @@ fun LiquidGlassIconButton(
     Box(
         modifier = modifier
             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-            .then(if (disabledAlpha < 0.999f) Modifier.graphicsLayer { alpha = disabledAlpha } else Modifier)
+            .graphicsLayer { alpha = disabledAlphaState.value }
             .appButtonGlassSurface(
                 config = glassConfig,
                 shape = shape,
                 highlightAlpha = highlightAlpha,
                 backdrop = backdrop,
                 layerBlock = if (enabled) interactiveLayerBlock else null,
-                outerShadow = disabledAlpha >= 0.999f,
+                outerShadow = enabled || !dimWhenDisabled,
             )
             .clickable(
                 interactionSource = interactionSource,
@@ -599,7 +602,7 @@ fun LiquidGlassButton(
         config = glassConfig,
         behindColor = behindColor,
     )
-    val disabledAlpha by animateFloatAsState(
+    val disabledAlphaState = animateFloatAsState(
         targetValue = if (enabled || !dimWhenDisabled) 1f else 0.38f,
         animationSpec = tween(durationMillis = 180),
         label = "liquidGlassButtonDisabledAlpha",
@@ -610,14 +613,14 @@ fun LiquidGlassButton(
     Box(
         modifier = modifier
             .defaultMinSize(minHeight = 48.dp)
-            .then(if (disabledAlpha < 0.999f) Modifier.graphicsLayer { alpha = disabledAlpha } else Modifier)
+            .graphicsLayer { alpha = disabledAlphaState.value }
             .appButtonGlassSurface(
                 config = glassConfig,
                 shape = shape,
                 highlightAlpha = highlightAlpha,
                 backdrop = backdrop,
                 layerBlock = if (enabled) interactiveLayerBlock else null,
-                outerShadow = disabledAlpha >= 0.999f,
+                outerShadow = enabled || !dimWhenDisabled,
             )
             .clickable(
                 interactionSource = interactionSource,

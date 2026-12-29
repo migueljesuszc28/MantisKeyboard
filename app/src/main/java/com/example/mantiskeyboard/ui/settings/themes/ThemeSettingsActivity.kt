@@ -1,5 +1,6 @@
 package com.example.mantiskeyboard.ui.settings.themes
 
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
@@ -12,12 +13,10 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -84,6 +83,10 @@ import com.example.mantiskeyboard.ui.settings.registerSettingsChildTransitions
 import com.example.mantiskeyboard.ui.settings.startActivityWithSlide
 
 class ThemeSettingsActivity : ComponentActivity() {
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(ThemeUtils.getAppLanguageContext(newBase))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -397,56 +400,74 @@ fun ThemeSettingsScreen(
             }
 
             // Temas Predeterminados (con botón Liquid Glass para recoger/ampliar)
-            item {
+            item(key = "predefined_themes_header", contentType = "predefined_header") {
                 PredefinedThemesHeader(
                     title = stringResource(R.string.themes_default_section),
                     isExpanded = isPredefinedExpanded,
                     onToggleExpanded = { isPredefinedExpanded = !isPredefinedExpanded }
                 )
             }
-            item {
-                AnimatedVisibility(
-                    visible = isPredefinedExpanded,
-                    enter = expandVertically(animationSpec = tween(240)) + fadeIn(animationSpec = tween(200)),
-                    exit = shrinkVertically(animationSpec = tween(220)) + fadeOut(animationSpec = tween(160))
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        groupedSystemThemes.forEachIndexed { groupIndex, (category, categoryThemes) ->
-                            Text(
-                                text = getLocalizedThemeCategoryName(category),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(
-                                    start = 24.dp,
-                                    end = 20.dp,
-                                    top = if (groupIndex == 0) 4.dp else 14.dp,
-                                    bottom = 6.dp
-                                )
+            if (isPredefinedExpanded) {
+                groupedSystemThemes.forEachIndexed { groupIndex, (category, categoryThemes) ->
+                    item(key = "predefined_cat_${category.name}", contentType = "predefined_category") {
+                        Text(
+                            text = getLocalizedThemeCategoryName(category),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(
+                                start = 24.dp,
+                                end = 20.dp,
+                                top = if (groupIndex == 0) 4.dp else 14.dp,
+                                bottom = 6.dp
                             )
-                            SettingsCardContainer {
-                                categoryThemes.forEachIndexed { index, theme ->
-                                    ThemeItem(
-                                        theme = theme,
-                                        isSelected = theme.id == currentTheme.id,
-                                        isHexagonal = isHexagonal,
-                                        onSelect = { scope.launch { ThemeUtils.saveThemeSelection(context, theme.id) } },
-                                        onEdit = { onEditTheme(theme.id) },
-                                        onDelete = { showDeleteDialog = theme }
-                                    )
-                                    if (index < categoryThemes.lastIndex) SettingsGap()
-                                }
+                        )
+                    }
+                    val catLastIdx = categoryThemes.lastIndex
+                    items(
+                        count = categoryThemes.size,
+                        key = { idx -> "predefined_${categoryThemes[idx].id}" },
+                        contentType = { "predefined_theme_item" }
+                    ) { index ->
+                        val theme = categoryThemes[index]
+                        val itemShape = when {
+                            catLastIdx == 0 -> RoundedCornerShape(24.dp)
+                            index == 0 -> RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+                            index == catLastIdx -> RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp)
+                            else -> RoundedCornerShape(0.dp)
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                        ) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = itemShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerLow
+                            ) {
+                                ThemeItem(
+                                    theme = theme,
+                                    isSelected = theme.id == currentTheme.id,
+                                    isHexagonal = isHexagonal,
+                                    onSelect = { scope.launch { ThemeUtils.saveThemeSelection(context, theme.id) } },
+                                    onEdit = { onEditTheme(theme.id) },
+                                    onDelete = { showDeleteDialog = theme }
+                                )
                             }
+                            if (index < catLastIdx) SettingsGap()
                         }
                     }
                 }
             }
 
             // Temas Personalizados
-            item { CategoryHeader(stringResource(R.string.themes_custom_section), Icons.Default.Brush) }
-            item {
-                SettingsCardContainer {
-                    if (customThemes.isEmpty()) {
+            item(key = "custom_themes_header", contentType = "category_header") {
+                CategoryHeader(stringResource(R.string.themes_custom_section), Icons.Default.Brush)
+            }
+            if (customThemes.isEmpty()) {
+                item(key = "custom_themes_empty", contentType = "empty_card") {
+                    SettingsCardContainer {
                         Box(
                             modifier = Modifier.fillMaxWidth().padding(24.dp),
                             contentAlignment = Alignment.Center
@@ -457,8 +478,32 @@ fun ThemeSettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                    } else {
-                        customThemes.forEachIndexed { index, theme ->
+                    }
+                }
+            } else {
+                val customLastIdx = customThemes.lastIndex
+                items(
+                    count = customThemes.size,
+                    key = { idx -> "custom_${customThemes[idx].id}" },
+                    contentType = { "custom_theme_item" }
+                ) { index ->
+                    val theme = customThemes[index]
+                    val itemShape = when {
+                        customLastIdx == 0 -> RoundedCornerShape(24.dp)
+                        index == 0 -> RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+                        index == customLastIdx -> RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp)
+                        else -> RoundedCornerShape(0.dp)
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                    ) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = itemShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow
+                        ) {
                             ThemeItem(
                                 theme = theme,
                                 isSelected = theme.id == currentTheme.id,
@@ -467,8 +512,8 @@ fun ThemeSettingsScreen(
                                 onEdit = { onEditTheme(theme.id) },
                                 onDelete = { showDeleteDialog = theme }
                             )
-                            if (index < customThemes.lastIndex) SettingsGap()
                         }
+                        if (index < customLastIdx) SettingsGap()
                     }
                 }
             }
@@ -493,7 +538,11 @@ fun ThemeSettingsScreen(
                     modifier = Modifier.heightIn(max = 360.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    items(themes.size, key = { themes[it].id }) { idx ->
+                    items(
+                        count = themes.size,
+                        key = { themes[it].id },
+                        contentType = { "picker_theme_row" }
+                    ) { idx ->
                         val item = themes[idx]
                         val isPicked = item.id == selectedId
                         Row(

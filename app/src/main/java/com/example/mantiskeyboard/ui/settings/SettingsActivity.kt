@@ -4,7 +4,9 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.net.Uri
 import android.os.Bundle
+import android.provider.DocumentsContract
 import android.widget.Toast
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -64,7 +66,10 @@ import androidx.core.os.LocaleListCompat
 import androidx.datastore.preferences.core.*
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
 import com.example.mantiskeyboard.data.repository.BackupManager
@@ -76,9 +81,15 @@ import com.example.mantiskeyboard.logic.managers.FeedbackManager
 import com.example.mantiskeyboard.service.KeyboardService
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 import com.example.mantiskeyboard.ui.component.LiquidGlassButton
 import com.example.mantiskeyboard.ui.component.LiquidGlassIconButton
 import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
@@ -87,6 +98,155 @@ import com.example.mantiskeyboard.ui.settings.fontselector.FontSelectorActivity
 import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.ui.settings.themes.ThemeSettingsActivity
 import com.example.mantiskeyboard.ui.theme.MantisKeyboardTheme
+
+private val LocalSettingsPrefs = compositionLocalOf<Preferences?> { null }
+
+class SettingsBackupViewModel : ViewModel() {
+    private val _isExporting = MutableStateFlow(false)
+    val isExporting: StateFlow<Boolean> = _isExporting.asStateFlow()
+
+    private val _isImporting = MutableStateFlow(false)
+    val isImporting: StateFlow<Boolean> = _isImporting.asStateFlow()
+
+    private val _resultDialogMessage = MutableStateFlow<String?>(null)
+    val resultDialogMessage: StateFlow<String?> = _resultDialogMessage.asStateFlow()
+
+    private val _pendingExportUri = MutableStateFlow<Uri?>(null)
+    val pendingExportUri: StateFlow<Uri?> = _pendingExportUri.asStateFlow()
+
+    private val _pendingEncryptedImportUri = MutableStateFlow<Uri?>(null)
+    val pendingEncryptedImportUri: StateFlow<Uri?> = _pendingEncryptedImportUri.asStateFlow()
+
+    private val _importPasswordError = MutableStateFlow<Int?>(null)
+    val importPasswordError: StateFlow<Int?> = _importPasswordError.asStateFlow()
+
+    private val _toastMessageResId = MutableStateFlow<Int?>(null)
+    val toastMessageResId: StateFlow<Int?> = _toastMessageResId.asStateFlow()
+
+    fun consumeToast() {
+        _toastMessageResId.value = null
+    }
+
+    fun clearResultDialog() {
+        _resultDialogMessage.value = null
+    }
+
+    fun setPendingExportUri(uri: Uri?) {
+        _pendingExportUri.value = uri
+    }
+
+    fun cancelPendingExport(context: Context) {
+        val uri = _pendingExportUri.value
+        _pendingExportUri.value = null
+        if (uri != null) {
+            val appCtx = context.applicationContext
+            viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    DocumentsContract.deleteDocument(appCtx.contentResolver, uri)
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    fun dismissEncryptedImportDialog() {
+        _pendingEncryptedImportUri.value = null
+        _importPasswordError.value = null
+    }
+
+    fun clearImportPasswordError() {
+        _importPasswordError.value = null
+    }
+
+    fun exportBackup(context: Context, destinationUri: Uri, password: String?) {
+        if (_isExporting.value) return
+        val appContext = context.applicationContext
+        _pendingExportUri.value = null
+        _isExporting.value = true
+        viewModelScope.launch {
+            val result = withContext(NonCancellable) {
+                BackupManager.exportBackup(appContext, destinationUri, password)
+            }
+            _isExporting.value = false
+            if (result.isSuccess) {
+                val summary = result.getOrNull()
+                _resultDialogMessage.value = appContext.getString(
+                    R.string.backup_export_success_details,
+                    summary?.credentialsCount ?: 0,
+                    summary?.fontsCount ?: 0,
+                    summary?.themesCount ?: 0,
+                    summary?.preferencesCount ?: 0,
+                    if (summary?.hasUserDict == true) appContext.getString(R.string.label_yes) else appContext.getString(R.string.label_no)
+                )
+            } else {
+                _toastMessageResId.value = R.string.backup_export_failed
+            }
+        }
+    }
+
+    fun inspectAndImport(context: Context, sourceUri: Uri) {
+        if (_isImporting.value) return
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            val isValid = withContext(Dispatchers.IO) {
+                BackupManager.isMantisDataFile(appContext, sourceUri)
+            }
+            if (!isValid) {
+                _toastMessageResId.value = R.string.backup_invalid_file
+                return@launch
+            }
+            val encrypted = withContext(Dispatchers.IO) {
+                BackupManager.isEncryptedBackup(appContext, sourceUri)
+            }
+            if (encrypted) {
+                _pendingEncryptedImportUri.value = sourceUri
+                _importPasswordError.value = null
+            } else {
+                importBackup(appContext, sourceUri, null)
+            }
+        }
+    }
+
+    fun importBackup(context: Context, sourceUri: Uri, password: String?) {
+        if (_isImporting.value) return
+        val appContext = context.applicationContext
+        _isImporting.value = true
+        viewModelScope.launch {
+            val result = withContext(NonCancellable) {
+                BackupManager.importBackup(appContext, sourceUri, password)
+            }
+            _isImporting.value = false
+            if (result.isSuccess) {
+                _pendingEncryptedImportUri.value = null
+                _importPasswordError.value = null
+                val summary = result.getOrNull()
+                _resultDialogMessage.value = appContext.getString(
+                    R.string.backup_import_success_details,
+                    summary?.credentialsCount ?: 0,
+                    summary?.fontsCount ?: 0,
+                    summary?.themesCount ?: 0,
+                    if (summary?.preferencesRestored == true) appContext.getString(R.string.label_yes) else appContext.getString(R.string.label_no),
+                    if (summary?.userDictRestored == true) appContext.getString(R.string.label_yes) else appContext.getString(R.string.label_no)
+                )
+            } else {
+                when (result.exceptionOrNull()) {
+                    is BackupPasswordRequiredException -> {
+                        _pendingEncryptedImportUri.value = sourceUri
+                        _importPasswordError.value = null
+                    }
+                    is BackupWrongPasswordException -> {
+                        _pendingEncryptedImportUri.value = sourceUri
+                        _importPasswordError.value = R.string.backup_wrong_password
+                    }
+                    else -> {
+                        _pendingEncryptedImportUri.value = null
+                        _importPasswordError.value = null
+                        _toastMessageResId.value = R.string.backup_import_failed
+                    }
+                }
+            }
+        }
+    }
+}
 
 class SettingsActivity : AppCompatActivity() {
 
@@ -191,15 +351,22 @@ fun SettingsScreen(onBack: () -> Unit) {
     val autoCorrectEnabled = prefs?.get(ThemeUtils.AUTO_CORRECT) ?: true
     val autoDeleteEnabled = prefs?.get(ThemeUtils.CLIPBOARD_AUTO_DELETE) ?: true
 
-    var isBackupExporting by remember { mutableStateOf(false) }
-    var isBackupImporting by remember { mutableStateOf(false) }
-    var backupResultDialogMessage by remember { mutableStateOf<String?>(null) }
-    var showExportPasswordDialog by remember { mutableStateOf(false) }
-    var pendingExportPassword by remember { mutableStateOf<String?>(null) }
-    var pendingEncryptedImportUri by remember { mutableStateOf<android.net.Uri?>(null) }
-    var importPasswordError by remember { mutableStateOf<Int?>(null) }
-
     val isPreview = LocalInspectionMode.current
+    val backupVm: SettingsBackupViewModel? = if (isPreview) null else viewModel()
+    val isBackupExporting by backupVm?.isExporting?.collectAsState() ?: remember { mutableStateOf(false) }
+    val isBackupImporting by backupVm?.isImporting?.collectAsState() ?: remember { mutableStateOf(false) }
+    val backupResultDialogMessage by backupVm?.resultDialogMessage?.collectAsState() ?: remember { mutableStateOf<String?>(null) }
+    val pendingExportUri by backupVm?.pendingExportUri?.collectAsState() ?: remember { mutableStateOf<Uri?>(null) }
+    val pendingEncryptedImportUri by backupVm?.pendingEncryptedImportUri?.collectAsState() ?: remember { mutableStateOf<Uri?>(null) }
+    val importPasswordError by backupVm?.importPasswordError?.collectAsState() ?: remember { mutableStateOf<Int?>(null) }
+    val backupToastResId by backupVm?.toastMessageResId?.collectAsState() ?: remember { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(backupToastResId) {
+        val resId = backupToastResId ?: return@LaunchedEffect
+        Toast.makeText(context, resId, Toast.LENGTH_LONG).show()
+        backupVm?.consumeToast()
+    }
+
     val lifecycleOwner = LocalLifecycleOwner.current
     val oemFamily = remember { BatteryOptimizationHelper.detectOemFamily() }
     var isBatteryUnrestricted by remember {
@@ -223,97 +390,25 @@ fun SettingsScreen(onBack: () -> Unit) {
         }
     }
 
-    val runImportWithPassword: (android.net.Uri, String?) -> Unit = { sourceUri, password ->
-        isBackupImporting = true
-        scope.launch {
-            val result = BackupManager.importBackup(context, sourceUri, password)
-            isBackupImporting = false
-            if (result.isSuccess) {
-                pendingEncryptedImportUri = null
-                importPasswordError = null
-                val summary = result.getOrNull()
-                val appContext = context.applicationContext
-                val msg = appContext.getString(
-                    R.string.backup_import_success_details,
-                    summary?.credentialsCount ?: 0,
-                    summary?.fontsCount ?: 0,
-                    summary?.themesCount ?: 0,
-                    if (summary?.preferencesRestored == true) appContext.getString(R.string.label_yes) else appContext.getString(R.string.label_no),
-                    if (summary?.userDictRestored == true) appContext.getString(R.string.label_yes) else appContext.getString(R.string.label_no)
-                )
-                backupResultDialogMessage = msg
-            } else {
-                val err = result.exceptionOrNull()
-                when (err) {
-                    is BackupPasswordRequiredException -> {
-                        pendingEncryptedImportUri = sourceUri
-                        importPasswordError = null
-                    }
-                    is BackupWrongPasswordException -> {
-                        pendingEncryptedImportUri = sourceUri
-                        importPasswordError = R.string.backup_wrong_password
-                    }
-                    else -> {
-                        pendingEncryptedImportUri = null
-                        importPasswordError = null
-                        Toast.makeText(context, R.string.backup_import_failed, Toast.LENGTH_LONG).show()
-                    }
-                }
-            }
-        }
+    val runImportWithPassword: (Uri, String?) -> Unit = { sourceUri, password ->
+        backupVm?.importBackup(context, sourceUri, password)
     }
 
+    // Elegir destino primero y pedir contraseña después elimina cualquier riesgo de downgrade
+    // silencioso a texto plano si la Activity se recrea durante DocumentsUI.
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
-        val passwordToUse = pendingExportPassword
-        pendingExportPassword = null
-        uri?.let { destinationUri ->
-            isBackupExporting = true
-            scope.launch {
-                val result = BackupManager.exportBackup(context, destinationUri, passwordToUse)
-                isBackupExporting = false
-                if (result.isSuccess) {
-                    val summary = result.getOrNull()
-                    val appContext = context.applicationContext
-                    val msg = appContext.getString(
-                        R.string.backup_export_success_details,
-                        summary?.credentialsCount ?: 0,
-                        summary?.fontsCount ?: 0,
-                        summary?.themesCount ?: 0,
-                        summary?.preferencesCount ?: 0,
-                        if (summary?.hasUserDict == true) appContext.getString(R.string.label_yes) else appContext.getString(R.string.label_no)
-                    )
-                    backupResultDialogMessage = msg
-                } else {
-                    Toast.makeText(context, R.string.backup_export_failed, Toast.LENGTH_LONG).show()
-                }
-            }
+        if (uri != null) {
+            backupVm?.setPendingExportUri(uri)
         }
     }
 
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
-        uri?.let { sourceUri ->
-            scope.launch {
-                val isValid = withContext(Dispatchers.IO) {
-                    BackupManager.isMantisDataFile(context, sourceUri)
-                }
-                if (!isValid) {
-                    Toast.makeText(context, R.string.backup_invalid_file, Toast.LENGTH_LONG).show()
-                    return@launch
-                }
-                val encrypted = withContext(Dispatchers.IO) {
-                    BackupManager.isEncryptedBackup(context, sourceUri)
-                }
-                if (encrypted) {
-                    pendingEncryptedImportUri = sourceUri
-                    importPasswordError = null
-                } else {
-                    runImportWithPassword(sourceUri, null)
-                }
-            }
+        if (uri != null) {
+            backupVm?.inspectAndImport(context, uri)
         }
     }
 
@@ -348,7 +443,10 @@ fun SettingsScreen(onBack: () -> Unit) {
 
     val backdrop = rememberLayerBackdrop()
 
-    CompositionLocalProvider(LocalAppBackdrop provides backdrop) {
+    CompositionLocalProvider(
+        LocalAppBackdrop provides backdrop,
+        LocalSettingsPrefs provides prefs
+    ) {
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = MaterialTheme.colorScheme.background,
@@ -1170,7 +1268,8 @@ fun SettingsScreen(onBack: () -> Unit) {
                         },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         modifier = Modifier.clickable(enabled = backupIdle) {
-                            showExportPasswordDialog = true
+                            val defaultFilename = "Mantis_Backup_${System.currentTimeMillis() / 1000}.mantisdata"
+                            exportLauncher.launch(defaultFilename)
                         }
                     )
 
@@ -1229,13 +1328,13 @@ fun SettingsScreen(onBack: () -> Unit) {
             )
         }
 
-        if (showExportPasswordDialog) {
-            var password by remember { mutableStateOf("") }
-            var confirmPassword by remember { mutableStateOf("") }
-            var mismatchError by remember { mutableStateOf(false) }
+        pendingExportUri?.let { destinationUri ->
+            var password by remember(destinationUri) { mutableStateOf("") }
+            var confirmPassword by remember(destinationUri) { mutableStateOf("") }
+            var mismatchError by remember(destinationUri) { mutableStateOf(false) }
 
             AlertDialog(
-                onDismissRequest = { showExportPasswordDialog = false },
+                onDismissRequest = { backupVm?.cancelPendingExport(context) },
                 icon = { Icon(Icons.Default.Lock, contentDescription = null) },
                 title = { Text(stringResource(R.string.backup_encrypt_dialog_title), fontWeight = FontWeight.Bold) },
                 text = {
@@ -1283,17 +1382,14 @@ fun SettingsScreen(onBack: () -> Unit) {
                                 mismatchError = true
                                 return@TextButton
                             }
-                            pendingExportPassword = password.ifEmpty { null }
-                            showExportPasswordDialog = false
-                            val defaultFilename = "Mantis_Backup_${System.currentTimeMillis() / 1000}.mantisdata"
-                            exportLauncher.launch(defaultFilename)
+                            backupVm?.exportBackup(context, destinationUri, password.ifEmpty { null })
                         }
                     ) {
                         Text(stringResource(R.string.backup_btn_continue), fontWeight = FontWeight.Bold)
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showExportPasswordDialog = false }) {
+                    TextButton(onClick = { backupVm?.cancelPendingExport(context) }) {
                         Text(stringResource(R.string.btn_cancel))
                     }
                 }
@@ -1304,8 +1400,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             var password by remember(encryptedUri) { mutableStateOf("") }
             AlertDialog(
                 onDismissRequest = {
-                    pendingEncryptedImportUri = null
-                    importPasswordError = null
+                    backupVm?.dismissEncryptedImportDialog()
                 },
                 icon = { Icon(Icons.Default.Lock, contentDescription = null) },
                 title = { Text(stringResource(R.string.backup_decrypt_dialog_title), fontWeight = FontWeight.Bold) },
@@ -1319,7 +1414,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                             value = password,
                             onValueChange = {
                                 password = it
-                                importPasswordError = null
+                                backupVm?.clearImportPasswordError()
                             },
                             label = { Text(stringResource(R.string.backup_decrypt_password_label)) },
                             visualTransformation = PasswordVisualTransformation(),
@@ -1344,8 +1439,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                 dismissButton = {
                     TextButton(
                         onClick = {
-                            pendingEncryptedImportUri = null
-                            importPasswordError = null
+                            backupVm?.dismissEncryptedImportDialog()
                         }
                     ) {
                         Text(stringResource(R.string.btn_cancel))
@@ -1356,12 +1450,12 @@ fun SettingsScreen(onBack: () -> Unit) {
 
         if (backupResultDialogMessage != null) {
             AlertDialog(
-                onDismissRequest = { backupResultDialogMessage = null },
+                onDismissRequest = { backupVm?.clearResultDialog() },
                 icon = { Icon(Icons.Default.Backup, contentDescription = null) },
                 title = { Text(stringResource(R.string.section_backup_title), fontWeight = FontWeight.Bold) },
                 text = { Text(backupResultDialogMessage ?: "") },
                 confirmButton = {
-                    TextButton(onClick = { backupResultDialogMessage = null }) {
+                    TextButton(onClick = { backupVm?.clearResultDialog() }) {
                         Text(stringResource(R.string.btn_ok), fontWeight = FontWeight.Bold)
                     }
                 }
@@ -1618,15 +1712,26 @@ fun SliderPreference(
 ) {
     val dataStore = ThemeUtils.getDataStore(context)
     val scope = rememberCoroutineScope()
-    val prefs by dataStore.data.collectAsState(initial = null)
+    val sharedPrefs = LocalSettingsPrefs.current
+    val persistedValue: Int? = if (sharedPrefs != null) {
+        sharedPrefs[key] ?: defaultValue
+    } else {
+        val valueFlow = remember(dataStore, key, defaultValue) {
+            dataStore.data
+                .map { prefs -> prefs[key] ?: defaultValue }
+                .distinctUntilChanged()
+        }
+        valueFlow.collectAsState(initial = null).value
+    }
 
-    if (prefs == null) {
+    if (persistedValue == null) {
         // Reservar espacio visual mientras carga para evitar redimensiones bruscas
         Box(modifier = Modifier.fillMaxWidth().height(104.dp))
         return
     }
 
-    val value = prefs!![key] ?: defaultValue
+    var draggingValue by remember(key) { mutableStateOf<Int?>(null) }
+    val displayValue = draggingValue ?: persistedValue
     val contentAlpha by animateFloatAsState(
         targetValue = if (enabled) 1f else 0.38f,
         animationSpec = tween(durationMillis = 180),
@@ -1674,7 +1779,7 @@ fun SliderPreference(
                 modifier = Modifier.padding(start = 8.dp)
             ) {
                 Text(
-                    text = "$value$unit",
+                    text = "$displayValue$unit",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -1683,10 +1788,19 @@ fun SliderPreference(
             }
         }
         Slider(
-            value = value.toFloat(),
+            value = displayValue.toFloat(),
             onValueChange = { newValue ->
-                scope.launch {
-                    dataStore.edit { it[key] = newValue.toInt() }
+                draggingValue = newValue.roundToInt().coerceIn(min, max)
+            },
+            onValueChangeFinished = {
+                val finalValue = draggingValue
+                if (finalValue != null) {
+                    scope.launch {
+                        dataStore.edit { it[key] = finalValue }
+                        if (draggingValue == finalValue) {
+                            draggingValue = null
+                        }
+                    }
                 }
             },
             enabled = enabled,
@@ -1712,15 +1826,27 @@ fun SwitchPreference(
     val isPreview = LocalInspectionMode.current
     val dataStore = ThemeUtils.getDataStore(context)
     val scope = rememberCoroutineScope()
-    val prefs by dataStore.data.collectAsState(initial = null)
+    val sharedPrefs = LocalSettingsPrefs.current
+    val persistedChecked: Boolean? = when {
+        isPreview -> defaultValue
+        sharedPrefs != null -> sharedPrefs[key] ?: defaultValue
+        else -> {
+            val checkedFlow = remember(dataStore, key, defaultValue) {
+                dataStore.data
+                    .map { prefs -> prefs[key] ?: defaultValue }
+                    .distinctUntilChanged()
+            }
+            checkedFlow.collectAsState(initial = null).value
+        }
+    }
 
-    if (!isPreview && prefs == null) {
+    if (!isPreview && persistedChecked == null) {
         // Reservar espacio visual mientras carga
         Box(modifier = Modifier.fillMaxWidth().height(72.dp))
         return
     }
 
-    val checked = if (isPreview) defaultValue else (prefs?.get(key) ?: defaultValue)
+    val checked = persistedChecked ?: defaultValue
     val contentAlpha by animateFloatAsState(
         targetValue = if (enabled) 1f else 0.38f,
         animationSpec = tween(durationMillis = 180),

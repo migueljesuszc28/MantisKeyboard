@@ -116,8 +116,11 @@ fun ResizeOverlay(
         )
     }
 
-    val shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    val shape = remember { RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp) }
     val bottomExclusionDp = (tempOffset + navBarBottomDp).dp
+    val resetDesc = remember(context, currentLocale) { context.getKeyboardString(R.string.btn_reset, currentLocale) }
+    val moveDesc = remember(context, currentLocale) { context.getKeyboardString(R.string.action_move, currentLocale) }
+    val doneDesc = remember(context, currentLocale) { context.getKeyboardString(R.string.btn_done, currentLocale) }
 
     // Altura del marco verde: se deriva del motor de layout (misma fuente que KeyboardView.onMeasure), por lo que
     // sigue el ancho real, la orientación, el tipo de layout y el tamaño de tecla sin constantes duplicadas.
@@ -178,7 +181,7 @@ fun ResizeOverlay(
                     .align(Alignment.TopCenter)
                     .padding(top = 4.dp)
                     .size(width = 96.dp, height = 40.dp)
-                    .pointerInput(viewModel) {
+                    .pointerInput(viewModel, density) {
                         var dragHeightStart = 50
                         var dragHeightAccumulatedY = 0f
                         detectVerticalDragGestures(
@@ -235,7 +238,7 @@ fun ResizeOverlay(
                 ) {
                     Icon(
                         imageVector = Icons.Default.Refresh,
-                        contentDescription = context.getKeyboardString(R.string.btn_reset, currentLocale),
+                        contentDescription = resetDesc,
                         modifier = Modifier.size(26.dp),
                         tint = resolvedContentColor
                     )
@@ -254,7 +257,7 @@ fun ResizeOverlay(
                             layerBlock = moveLayerBlock,
                             fallbackColor = controlContainerColor
                         )
-                        .pointerInput(viewModel) {
+                        .pointerInput(viewModel, density) {
                             var dragOffsetStart = 0
                             var dragOffsetAccumulatedY = 0f
                             detectVerticalDragGestures(
@@ -266,7 +269,7 @@ fun ResizeOverlay(
                                     change.consume()
                                     dragOffsetAccumulatedY += dragAmount
                                     val deltaOffset = ((-dragOffsetAccumulatedY / density.density) / 2.5f).toInt()
-                                    val newOffset = (dragOffsetStart + deltaOffset).coerceIn(0, 80)
+                                    val newOffset = (dragOffsetStart + deltaOffset).coerceIn(0, 100)
                                     viewModel.updateTempBottomOffset(newOffset)
                                 }
                             )
@@ -281,7 +284,7 @@ fun ResizeOverlay(
                     )
                     Icon(
                         imageVector = Icons.Default.OpenWith,
-                        contentDescription = context.getKeyboardString(R.string.action_move, currentLocale),
+                        contentDescription = moveDesc,
                         modifier = Modifier.size(28.dp),
                         tint = resolvedAccentColor
                     )
@@ -301,7 +304,7 @@ fun ResizeOverlay(
                 ) {
                     Icon(
                         imageVector = Icons.Default.Check,
-                        contentDescription = context.getKeyboardString(R.string.btn_done, currentLocale),
+                        contentDescription = doneDesc,
                         modifier = Modifier.size(26.dp),
                         tint = resolvedAccentColor
                     )

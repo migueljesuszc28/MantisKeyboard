@@ -43,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import com.example.mantiskeyboard.R
+import java.util.Locale
 
 enum class OemFamily {
     OPPO_COLOROS,
@@ -59,7 +60,7 @@ object BatteryOptimizationHelper {
         manufacturer: String = Build.MANUFACTURER.orEmpty(),
         brand: String = Build.BRAND.orEmpty()
     ): OemFamily {
-        val id = "${manufacturer.trim()} ${brand.trim()}".lowercase()
+        val id = "${manufacturer.trim()} ${brand.trim()}".lowercase(Locale.ROOT)
         return when {
             id.contains("oppo") || id.contains("realme") || id.contains("oneplus") || id.contains("oplus") ->
                 OemFamily.OPPO_COLOROS

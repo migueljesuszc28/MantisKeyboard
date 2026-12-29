@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Message
 import android.os.Process
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -46,7 +47,8 @@ object FeedbackManager {
 
     private data class PendingPreview(
         val gain: Float,
-        val rate: Float
+        val rate: Float,
+        val expiresAtUptimeMs: Long = Long.MAX_VALUE
     )
 
     @Volatile private var appContextRef: Context? = null
@@ -63,7 +65,8 @@ object FeedbackManager {
 
     private const val MSG_VIBRATE = 1
     private const val MSG_IDLE_RELEASE_SOUND_POOL = 2
-    private const val SOUND_POOL_IDLE_RELEASE_MS = 45_000L
+    private const val SOUND_POOL_IDLE_RELEASE_MS = 5 * 60_000L
+    private const val PENDING_KEY_SOUND_MAX_DELAY_MS = 180L
 
     private val managerScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val feedbackThread: HandlerThread by lazy {
@@ -155,6 +158,18 @@ object FeedbackManager {
                 }
             }
 
+            // Inicializar desde la caché en memoria (sin I/O) para evitar usar "system" en las primeras teclas
+            ThemeUtils.getCachedPrefs()?.let { cached ->
+                vibrationEnabled = cached[ThemeUtils.KEYBOARD_VIBRATION] ?: true
+                vibrationIntensity = cached[ThemeUtils.KEYBOARD_VIBRATION_INTENSITY] ?: 30
+                soundEnabled = cached[ThemeUtils.KEYBOARD_SOUND] ?: true
+                soundVolume = (cached[ThemeUtils.KEYBOARD_SOUND_VOLUME] ?: 50) / 100f
+                soundProfile = ThemeUtils.getSoundProfile(cached)
+                if (soundEnabled && KeyboardSoundSynthesizer.isCustomProfile(soundProfile)) {
+                    preloadProfileAsync(appContext, soundProfile)
+                }
+            }
+
             managerScope.launch {
                 ThemeUtils.getDataStore(appContext).data
                     .map { prefs ->
@@ -196,6 +211,25 @@ object FeedbackManager {
         }
     }
 
+    private val pendingProfilePlayRequests = ConcurrentHashMap<String, Pair<KeyboardSoundSynthesizer.KeySoundType, PendingPreview>>()
+
+    private fun postPlayOnFeedbackThread(pool: SoundPool, sampleId: Int, gain: Float, rate: Float) {
+        if (gain <= 0f || sampleId <= 0) return
+        if (!isInitialized) {
+            try {
+                if (soundPool === pool) pool.play(sampleId, gain, gain, 1, 0, rate)
+            } catch (_: Exception) {}
+            return
+        }
+        feedbackHandler.post {
+            if (soundPool === pool) {
+                try {
+                    pool.play(sampleId, gain, gain, 1, 0, rate)
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
     private fun getOrCreateSoundPool(): SoundPool {
         soundPool?.let { return it }
         synchronized(soundPoolLock) {
@@ -212,7 +246,9 @@ object FeedbackManager {
                 if (status == 0) {
                     readySoundIds.add(sampleId)
                     pendingPreviewPlays.remove(sampleId)?.let { pending ->
-                        pool.play(sampleId, pending.gain, pending.gain, 1, 0, pending.rate)
+                        if (SystemClock.uptimeMillis() <= pending.expiresAtUptimeMs) {
+                            postPlayOnFeedbackThread(pool, sampleId, pending.gain, pending.rate)
+                        }
                     }
                 } else {
                     pendingPreviewPlays.remove(sampleId)
@@ -246,6 +282,21 @@ object FeedbackManager {
         }
     }
 
+    fun onKeyboardShown(context: Context) {
+        if (!isInitialized) initialize(context)
+        feedbackHandler.removeMessages(MSG_IDLE_RELEASE_SOUND_POOL)
+        val profile = soundProfile
+        if (soundEnabled && KeyboardSoundSynthesizer.isCustomProfile(profile)) {
+            val allReady = soundPool != null && KeyboardSoundSynthesizer.KeySoundType.entries.all {
+                val sid = loadedSoundIds[soundKey(profile, it)]
+                sid != null && readySoundIds.contains(sid)
+            }
+            if (!allReady) {
+                preloadProfileAsync(appContextRef ?: context, profile)
+            }
+        }
+    }
+
     fun onKeyboardHidden() {
         if (!isInitialized) return
         feedbackHandler.removeMessages(MSG_IDLE_RELEASE_SOUND_POOL)
@@ -262,9 +313,21 @@ object FeedbackManager {
             loadedSoundIds.clear()
             readySoundIds.clear()
             pendingPreviewPlays.clear()
+            pendingProfilePlayRequests.clear()
             loadingProfiles.clear()
             try {
-                pool?.release()
+                pool?.let { toRelease ->
+                    if (isInitialized) {
+                        // Liberar en el mismo feedbackHandler que ejecuta pool.play() evita races JNI
+                        feedbackHandler.post {
+                            try {
+                                toRelease.release()
+                            } catch (_: Exception) {}
+                        }
+                    } else {
+                        toRelease.release()
+                    }
+                }
             } catch (_: Exception) {}
         }
     }
@@ -273,11 +336,13 @@ object FeedbackManager {
         context: Context,
         profileId: String,
         previewKeyType: KeyboardSoundSynthesizer.KeySoundType? = null,
-        previewGain: Float = 0f
+        previewGain: Float = 0f,
+        previewRate: Float = 1.0f,
+        previewExpiresAtUptimeMs: Long = Long.MAX_VALUE
     ) {
         if (!KeyboardSoundSynthesizer.isCustomProfile(profileId)) return
         val appCtx = context.applicationContext ?: context
-        val alreadyAllLoaded = KeyboardSoundSynthesizer.KeySoundType.entries.all {
+        val alreadyAllLoaded = soundPool != null && KeyboardSoundSynthesizer.KeySoundType.entries.all {
             loadedSoundIds.containsKey(soundKey(profileId, it))
         }
         if (alreadyAllLoaded) {
@@ -286,15 +351,26 @@ object FeedbackManager {
                 val pool = soundPool
                 if (sid != null && pool != null) {
                     if (readySoundIds.contains(sid)) {
-                        pool.play(sid, previewGain, previewGain, 1, 0, 1.0f)
+                        if (SystemClock.uptimeMillis() <= previewExpiresAtUptimeMs) {
+                            postPlayOnFeedbackThread(pool, sid, previewGain, previewRate)
+                        }
                     } else {
-                        pendingPreviewPlays[sid] = PendingPreview(previewGain, 1.0f)
+                        pendingPreviewPlays[sid] = PendingPreview(previewGain, previewRate, previewExpiresAtUptimeMs)
                     }
                 }
             }
             return
         }
-        if (!loadingProfiles.add(profileId) && previewKeyType == null) return
+        // Si ya hay una carga en curso para este perfil, actualizar solo la última petición de reproducción
+        // en lugar de lanzar una estampida de coroutines IO por cada pulsación.
+        if (previewKeyType != null && previewGain > 0f) {
+            pendingProfilePlayRequests[profileId] = previewKeyType to PendingPreview(
+                previewGain,
+                previewRate,
+                previewExpiresAtUptimeMs
+            )
+        }
+        if (!loadingProfiles.add(profileId)) return
 
         managerScope.launch {
             try {
@@ -305,7 +381,19 @@ object FeedbackManager {
                 )
                 val pool = getOrCreateSoundPool()
                 val cacheRoot = appCtx.cacheDir
-                for (keyType in KeyboardSoundSynthesizer.KeySoundType.entries) {
+                val initialReq = pendingProfilePlayRequests[profileId]?.first ?: previewKeyType
+                // Si se solicitó reproducir una tecla específica, cargarla primero para mínima latencia
+                val orderedTypes = if (initialReq != null) {
+                    buildList(KeyboardSoundSynthesizer.KeySoundType.entries.size) {
+                        add(initialReq)
+                        for (t in KeyboardSoundSynthesizer.KeySoundType.entries) {
+                            if (t != initialReq) add(t)
+                        }
+                    }
+                } else {
+                    KeyboardSoundSynthesizer.KeySoundType.entries
+                }
+                for (keyType in orderedTypes) {
                     val mapKey = soundKey(profileId, keyType)
                     val existingId = loadedSoundIds[mapKey]
                     val soundId = if (existingId != null) {
@@ -317,28 +405,42 @@ object FeedbackManager {
                                 if (soundPool !== pool) {
                                     0
                                 } else {
-                                    val loaded = pool.load(wavFile.absolutePath, 1)
-                                    if (loaded > 0) {
-                                        loadedSoundIds[mapKey] = loaded
+                                    loadedSoundIds[mapKey] ?: run {
+                                        val loaded = pool.load(wavFile.absolutePath, 1)
+                                        if (loaded > 0) {
+                                            loadedSoundIds[mapKey] = loaded
+                                        }
+                                        loaded
                                     }
-                                    loaded
                                 }
                             }
                         } else {
                             0
                         }
                     }
-                    if (previewKeyType == keyType && previewGain > 0f && soundId > 0) {
+                    val req = pendingProfilePlayRequests[profileId]
+                    if (req != null && req.first == keyType && soundId > 0) {
+                        val pending = pendingProfilePlayRequests.remove(profileId)?.second ?: req.second
                         if (readySoundIds.contains(soundId)) {
-                            pool.play(soundId, previewGain, previewGain, 1, 0, 1.0f)
+                            if (SystemClock.uptimeMillis() <= pending.expiresAtUptimeMs) {
+                                postPlayOnFeedbackThread(pool, soundId, pending.gain, pending.rate)
+                            }
                         } else {
-                            pendingPreviewPlays[soundId] = PendingPreview(previewGain, 1.0f)
+                            pendingPreviewPlays[soundId] = pending
+                            if (readySoundIds.contains(soundId)) {
+                                pendingPreviewPlays.remove(soundId)?.let { readyPending ->
+                                    if (SystemClock.uptimeMillis() <= readyPending.expiresAtUptimeMs) {
+                                        postPlayOnFeedbackThread(pool, soundId, readyPending.gain, readyPending.rate)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             } catch (_: Exception) {
-                // Fallback seguro: si falla caché o audio, se usará el sonido del sistema
+                // Fallback seguro: si falla caché o audio, se reintentará en la siguiente carga
             } finally {
+                pendingProfilePlayRequests.remove(profileId)
                 loadingProfiles.remove(profileId)
             }
         }
@@ -478,29 +580,33 @@ object FeedbackManager {
             return
         }
 
+        val gain = perceptualGain(volume)
+        val rate = if (soundType == KeyboardSoundSynthesizer.KeySoundType.STANDARD) {
+            val idx = (pitchVariationCounter.getAndIncrement() and 0x7FFFFFFF) % pitchRates.size
+            pitchRates[idx]
+        } else {
+            1.0f
+        }
+
         val pool = soundPool
         val sid = loadedSoundIds[soundKey(profile, soundType)]
         if (pool != null && sid != null && readySoundIds.contains(sid)) {
-            val gain = perceptualGain(volume)
-            val rate = if (soundType == KeyboardSoundSynthesizer.KeySoundType.STANDARD) {
-                val idx = (pitchVariationCounter.getAndIncrement() and 0x7FFFFFFF) % pitchRates.size
-                pitchRates[idx]
-            } else {
-                1.0f
-            }
             feedbackHandler.post {
                 try {
                     pool.play(sid, gain, gain, 1, 0, rate)
                 } catch (_: Exception) {}
             }
         } else {
-            preloadProfileAsync(appContextRef ?: context, profile)
-            val fx = systemSoundEffectFor(soundType)
-            feedbackHandler.post {
-                try {
-                    audioManager?.playSoundEffect(fx, volume)
-                } catch (_: Exception) {}
-            }
+            // Nunca reproducir el sonido predeterminado del sistema cuando hay un perfil personalizado
+            // seleccionado: precargar priorizando esta tecla y reproducirla al terminar de cargar.
+            preloadProfileAsync(
+                context = appContextRef ?: context,
+                profileId = profile,
+                previewKeyType = soundType,
+                previewGain = gain,
+                previewRate = rate,
+                previewExpiresAtUptimeMs = SystemClock.uptimeMillis() + PENDING_KEY_SOUND_MAX_DELAY_MS
+            )
         }
     }
 
@@ -515,10 +621,16 @@ object FeedbackManager {
         if (!isInitialized) initialize(context)
         val previewVol = soundVolume.coerceAtLeast(0.55f)
         if (!KeyboardSoundSynthesizer.isCustomProfile(profileId)) {
-            audioManager?.playSoundEffect(systemSoundEffectFor(soundType), previewVol)
+            feedbackHandler.post {
+                try {
+                    audioManager?.playSoundEffect(systemSoundEffectFor(soundType), previewVol)
+                } catch (_: Exception) {}
+            }
             return
         }
         val gain = perceptualGain(previewVol)
+        feedbackHandler.removeMessages(MSG_IDLE_RELEASE_SOUND_POOL)
+        feedbackHandler.sendEmptyMessageDelayed(MSG_IDLE_RELEASE_SOUND_POOL, SOUND_POOL_IDLE_RELEASE_MS)
         preloadProfileAsync(
             context = appContextRef ?: context,
             profileId = profileId,

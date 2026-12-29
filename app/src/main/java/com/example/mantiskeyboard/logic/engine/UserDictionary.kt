@@ -50,7 +50,7 @@ class UserDictionary(private val context: Context) {
     private val fastWordCounts = ConcurrentHashMap<String, Int>()
 
     private val ioScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private var saveJob: Job? = null
+    @Volatile private var saveJob: Job? = null
 
     data class UserWordData(
         val frequency: Int,
@@ -59,57 +59,69 @@ class UserDictionary(private val context: Context) {
     )
 
     fun loadUserDictionary() {
+        synchronized(saveJobLock) {
+            saveJob?.cancel()
+            saveJob = null
+        }
         var purgedInvalidEntries = false
-        rwLock.write {
-            root.children.clear()
-            userWordsMap.clear()
-            wordCounts.clear()
-            pendingTimestamps.clear()
-            fastUserWords.clear()
-            fastWordCounts.clear()
+        synchronized(fileWriteLock) {
+            rwLock.write {
+                root.children.clear()
+                userWordsMap.clear()
+                wordCounts.clear()
+                pendingTimestamps.clear()
+                fastUserWords.clear()
+                fastWordCounts.clear()
 
-            val file = File(context.filesDir, USER_DICT_FILE)
-            if (file.exists()) {
-                val baseTime = System.currentTimeMillis() - 1000000L
-                file.readLines().forEachIndexed { index, line ->
-                    if (line.isBlank()) return@forEachIndexed
-                    val parts = unescapeLine(line)
-                    if (parts.isNotEmpty()) {
-                        val rawWord = parts[0].trim()
-                        val word = rawWord.lowercase(Locale.ROOT)
-                        if (word.isNotEmpty()) {
-                            if (!WordSanitizer.hasLetter(word)) {
-                                // Purgar números puros, horas, fechas o símbolos sin letras guardados previamente
-                                purgedInvalidEntries = true
-                                return@forEachIndexed
-                            }
-                            val freq = parts.getOrNull(1)?.toIntOrNull() ?: 200
-                            val timestamp = parts.getOrNull(2)?.toLongOrNull() ?: (baseTime + index * 1000L)
-                            val count = parts.getOrNull(3)?.toIntOrNull() ?: 0
-
-                            if (freq <= 0) {
-                                // Candidato pendiente (aún no promovido al diccionario activo)
-                                if (count > 0) {
-                                    wordCounts[word] = count
-                                    fastWordCounts[word] = count
-                                    pendingTimestamps[word] = timestamp
+                val targetFile = File(context.filesDir, USER_DICT_FILE)
+                val backupFile = File(context.filesDir, "$USER_DICT_FILE.bak")
+                val file = when {
+                    targetFile.exists() -> targetFile
+                    backupFile.exists() -> backupFile
+                    else -> null
+                }
+                if (file != null) {
+                    val baseTime = System.currentTimeMillis() - 1000000L
+                    file.readLines().forEachIndexed { index, line ->
+                        if (line.isBlank()) return@forEachIndexed
+                        val parts = unescapeLine(line)
+                        if (parts.isNotEmpty()) {
+                            val rawWord = parts[0].trim()
+                            val word = rawWord.lowercase(Locale.ROOT)
+                            if (word.isNotEmpty()) {
+                                if (!WordSanitizer.hasLetter(word)) {
+                                    // Purgar números puros, horas, fechas o símbolos sin letras guardados previamente
+                                    purgedInvalidEntries = true
+                                    return@forEachIndexed
                                 }
-                            } else {
-                                insertLocked(word, freq, isUser = true, originalWord = rawWord)
-                                userWordsMap[word] = UserWordData(freq, timestamp, originalWord = rawWord)
-                                fastUserWords[word] = true
-                                if (count > 0) {
-                                    wordCounts[word] = count
-                                    fastWordCounts[word] = count
+                                val freq = parts.getOrNull(1)?.toIntOrNull() ?: 200
+                                val timestamp = parts.getOrNull(2)?.toLongOrNull() ?: (baseTime + index * 1000L)
+                                val count = parts.getOrNull(3)?.toIntOrNull() ?: 0
+
+                                if (freq <= 0) {
+                                    // Candidato pendiente (aún no promovido al diccionario activo)
+                                    if (count > 0) {
+                                        wordCounts[word] = count
+                                        fastWordCounts[word] = count
+                                        pendingTimestamps[word] = timestamp
+                                    }
+                                } else {
+                                    insertLocked(word, freq, isUser = true, originalWord = rawWord)
+                                    userWordsMap[word] = UserWordData(freq, timestamp, originalWord = rawWord)
+                                    fastUserWords[word] = true
+                                    if (count > 0) {
+                                        wordCounts[word] = count
+                                        fastWordCounts[word] = count
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
-        if (purgedInvalidEntries) {
-            saveUserDictionaryNow()
+            if (purgedInvalidEntries) {
+                saveUserDictionaryLocked()
+            }
         }
         evictOldAutoLearnedWords()
     }
@@ -213,9 +225,12 @@ class UserDictionary(private val context: Context) {
     }
 
     fun flushPendingSave(blocking: Boolean = false) {
-        val hadPending = saveJob?.isActive == true
-        saveJob?.cancel()
-        saveJob = null
+        val hadPending = synchronized(saveJobLock) {
+            val active = saveJob?.isActive == true
+            saveJob?.cancel()
+            saveJob = null
+            active
+        }
         if (hadPending) {
             if (blocking) {
                 saveUserDictionaryNow()
@@ -337,6 +352,7 @@ class UserDictionary(private val context: Context) {
                 val lower = word.lowercase(Locale.ROOT).trim()
                 if (userWordsMap.remove(lower) != null) {
                     fastUserWords.remove(lower)
+                    unmarkAndPruneLocked(lower)
                     changed = true
                 }
                 if (wordCounts.remove(lower) != null) {
@@ -344,9 +360,6 @@ class UserDictionary(private val context: Context) {
                     changed = true
                 }
                 pendingTimestamps.remove(lower)
-            }
-            if (changed) {
-                rebuildTrieLocked()
             }
             changed
         }
@@ -471,9 +484,10 @@ class UserDictionary(private val context: Context) {
         val now = System.currentTimeMillis()
         var removedAny = false
         rwLock.write {
+            // Proteger palabras añadidas manualmente (frequency > 350): solo caducar autoaprendidas
             val toRemove = userWordsMap.filter { (word, data) ->
                 val count = wordCounts[word] ?: 0
-                count < 3 && (now - data.timestamp) > maxAgeMs
+                data.frequency <= 350 && count < 3 && (now - data.timestamp) > maxAgeMs
             }.keys.toList()
 
             if (toRemove.isNotEmpty()) {
@@ -482,8 +496,8 @@ class UserDictionary(private val context: Context) {
                     wordCounts.remove(word)
                     fastUserWords.remove(word)
                     fastWordCounts.remove(word)
+                    unmarkAndPruneLocked(word)
                 }
-                rebuildTrieLocked()
                 removedAny = true
             }
 
@@ -504,17 +518,15 @@ class UserDictionary(private val context: Context) {
         }
     }
 
-    private fun rebuildTrieLocked() {
-        root.children.clear()
-        userWordsMap.forEach { (word, data) ->
-            insertLocked(word, data.frequency, isUser = true, originalWord = data.originalWord.ifEmpty { word })
-        }
-    }
-
     private fun evictIfOverCapacity() {
         if (userWordsMap.size >= MAX_ENTRIES) {
+            // Expulsar siempre entradas autoaprendidas (frequency <= 350) antes que palabras manuales
             val toRemove = userWordsMap.entries
-                .sortedWith(compareBy<Map.Entry<String, UserWordData>> { wordCounts[it.key] ?: 0 }.thenBy { it.value.timestamp })
+                .sortedWith(
+                    compareBy<Map.Entry<String, UserWordData>> { it.value.frequency > 350 }
+                        .thenBy { wordCounts[it.key] ?: 0 }
+                        .thenBy { it.value.timestamp }
+                )
                 .take(100)
                 .map { it.key }
 
@@ -523,8 +535,8 @@ class UserDictionary(private val context: Context) {
                 wordCounts.remove(word)
                 fastUserWords.remove(word)
                 fastWordCounts.remove(word)
+                unmarkAndPruneLocked(word)
             }
-            rebuildTrieLocked()
         }
     }
 

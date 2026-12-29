@@ -1,7 +1,6 @@
 package com.example.mantiskeyboard.ui.keyboard.panels
 
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -56,6 +55,7 @@ import com.example.mantiskeyboard.ui.component.rememberAdaptiveGlassContentColor
 import com.example.mantiskeyboard.ui.keyboard.components.PanelHeader
 import com.example.mantiskeyboard.ui.keyboard.components.keyboardGlassBehindColor
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -71,10 +71,14 @@ fun LanguagePanel(
     val scope = rememberCoroutineScope()
     val dataStore = remember { ThemeUtils.getDataStore(context) }
 
-    val primaryLangFlow = remember { dataStore.data.map { it[ThemeUtils.KEYBOARD_LANGUAGE] ?: "es" } }
+    val primaryLangFlow = remember(dataStore) {
+        dataStore.data.map { it[ThemeUtils.KEYBOARD_LANGUAGE] ?: "es" }.distinctUntilChanged()
+    }
     val primaryLang by primaryLangFlow.collectAsState("es")
 
-    val secLangFlow = remember { dataStore.data.map { it[ThemeUtils.SECONDARY_LANGUAGE] ?: "" } }
+    val secLangFlow = remember(dataStore) {
+        dataStore.data.map { it[ThemeUtils.SECONDARY_LANGUAGE] ?: "" }.distinctUntilChanged()
+    }
     val secLang by secLangFlow.collectAsState("")
 
     val parentBackdrop = LocalAppBackdrop.current
@@ -155,11 +159,12 @@ fun LanguagePanel(
                 .fillMaxSize()
                 .background(Color.Transparent)
         ) {
-            Box(
+            val canRecordScrollBackdrop = com.example.mantiskeyboard.ui.component.canRecordGlassBackdrop(glassConfig)
+        Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .then(
-                        if (glassConfig.globalEnabled) Modifier.layerBackdrop(scrollBackdrop) else Modifier
+                        if (canRecordScrollBackdrop) Modifier.layerBackdrop(scrollBackdrop) else Modifier
                     )
             ) {
                 LazyColumn(
@@ -172,7 +177,7 @@ fun LanguagePanel(
                     ),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    item {
+                    item(key = "header_primary", contentType = "section_header") {
                         Crossfade(
                             targetState = context.getKeyboardString(R.string.lang_primary, primaryLang),
                             animationSpec = tween(150),
@@ -193,7 +198,8 @@ fun LanguagePanel(
                             "es" to context.getKeyboardString(R.string.lang_spanish, primaryLang),
                             "en" to context.getKeyboardString(R.string.lang_english, primaryLang)
                         ),
-                        key = { "primary_${it.first}" }
+                        key = { "primary_${it.first}" },
+                        contentType = { "lang_option" }
                     ) { (code, name) ->
                         LanguageOptionCard(
                             label = name,
@@ -212,7 +218,7 @@ fun LanguagePanel(
                         )
                     }
 
-                    item {
+                    item(key = "header_secondary", contentType = "section_header") {
                         Spacer(Modifier.height(6.dp))
                         Crossfade(
                             targetState = context.getKeyboardString(R.string.lang_secondary, primaryLang),
@@ -235,7 +241,8 @@ fun LanguagePanel(
                             "es" to context.getKeyboardString(R.string.lang_spanish, primaryLang),
                             "en" to context.getKeyboardString(R.string.lang_english, primaryLang)
                         ),
-                        key = { "secondary_${it.first}" }
+                        key = { "secondary_${it.first}" },
+                        contentType = { "lang_option" }
                     ) { (code, name) ->
                         LanguageOptionCard(
                             label = name,
@@ -316,14 +323,11 @@ private fun LanguageOptionCard(
     } else {
         baseTintColor
     }
-    val animatedTintColor by animateColorAsState(
-        targetValue = targetTintColor,
-        animationSpec = tween(170, easing = FastOutSlowInEasing),
-        label = "lang_glass_tint"
-    )
-    val tileGlassConfig = remember(baseGlassConfig, animatedTintColor, isSelected) {
+    // Pasar targetTintColor directamente: Modifier.liquidGlass ya anima surfaceTintColor en fase de dibujo
+    // sin provocar recomposiciones por frame ni doble interpolación.
+    val tileGlassConfig = remember(baseGlassConfig, targetTintColor, isSelected) {
         baseGlassConfig.copy(
-            surfaceTintColor = animatedTintColor,
+            surfaceTintColor = targetTintColor,
             surfaceOpacity = if (isSelected) {
                 (baseGlassConfig.surfaceOpacity + 0.08f).coerceIn(0f, 1f)
             } else {
@@ -332,20 +336,19 @@ private fun LanguageOptionCard(
         )
     }
 
-    val animatedFallbackBg by animateColorAsState(
-        targetValue = if (isSelected) {
-            accentColor.copy(alpha = if (isGlassTheme) 0.18f else 0.12f)
-        } else {
-            fallbackUnselectedColor
-        },
-        animationSpec = tween(170, easing = FastOutSlowInEasing),
-        label = "lang_fallback_bg"
-    )
+    val fallbackBg = if (baseGlassConfig.globalEnabled) {
+        fallbackUnselectedColor
+    } else if (isSelected) {
+        accentColor.copy(alpha = if (isGlassTheme) 0.18f else 0.12f)
+    } else {
+        fallbackUnselectedColor
+    }
+    val behindColor = remember(theme) { keyboardGlassBehindColor(theme) }
     val textColor = rememberAdaptiveGlassContentColor(
         preferredContentColor = Color(theme.keyTextColor),
-        tintColor = animatedTintColor,
+        tintColor = targetTintColor,
         config = tileGlassConfig,
-        behindColor = keyboardGlassBehindColor(theme)
+        behindColor = behindColor
     )
 
     LiquidGlassSurfaceBox(
@@ -358,7 +361,7 @@ private fun LanguageOptionCard(
         shape = shape,
         highlightAlpha = 0.30f,
         pressScaleDp = 2.5.dp,
-        fallbackColor = animatedFallbackBg,
+        fallbackColor = fallbackBg,
         contentAlignment = Alignment.CenterStart,
         modifier = Modifier.fillMaxWidth()
     ) {

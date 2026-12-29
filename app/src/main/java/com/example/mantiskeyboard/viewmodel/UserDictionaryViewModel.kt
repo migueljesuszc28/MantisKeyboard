@@ -7,11 +7,16 @@ import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.model.TextShortcut
 import com.example.mantiskeyboard.data.repository.TextShortcutsManager
 import com.example.mantiskeyboard.logic.engine.PredictionEngine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.Collator
+import java.util.Locale
 
 enum class UserDictionarySortType {
     ALPHABETICAL,
@@ -44,11 +49,17 @@ data class UserDictionaryUiState(
 
 class UserDictionaryViewModel(
     private val engine: PredictionEngine,
-    private val appContext: Context? = null
+    appContext: Context? = null
 ) : ViewModel() {
+
+    private val appContext: Context? = appContext?.applicationContext
 
     private val _uiState = MutableStateFlow(UserDictionaryUiState())
     val uiState: StateFlow<UserDictionaryUiState> = _uiState.asStateFlow()
+
+    private var loadWordsJob: Job? = null
+    private var loadShortcutsJob: Job? = null
+    private var filterJob: Job? = null
 
     init {
         loadWords()
@@ -60,16 +71,28 @@ class UserDictionaryViewModel(
     }
 
     private fun loadWords(showLoading: Boolean = true) {
-        viewModelScope.launch {
+        loadWordsJob?.cancel()
+        loadWordsJob = viewModelScope.launch {
             if (showLoading) _uiState.update { it.copy(isLoading = true) }
-            engine.initialize(includeBase = false)
-            val entries = engine.getUserWordEntries()
+            val sortType = _uiState.value.sortType
+            val query = _uiState.value.searchQuery
+            val (entries, sortedWords, filtered) = withContext(Dispatchers.IO) {
+                engine.ensureUserDictionaryLoaded()
+                val loadedEntries = engine.getUserWordEntries()
+                val sorted = sortEntries(loadedEntries, sortType)
+                Triple(loadedEntries, sorted, filterWords(sorted, query))
+            }
             _uiState.update { state ->
-                val sortedWords = sortEntries(entries, state.sortType)
+                val effectiveSorted = if (state.sortType == sortType) sortedWords else sortEntries(entries, state.sortType)
+                val effectiveFiltered = if (state.sortType == sortType && state.searchQuery == query) {
+                    filtered
+                } else {
+                    filterWords(effectiveSorted, state.searchQuery)
+                }
                 state.copy(
                     entries = entries,
-                    words = sortedWords,
-                    filteredWords = filterWords(sortedWords, state.searchQuery),
+                    words = effectiveSorted,
+                    filteredWords = effectiveFiltered,
                     isLoading = false
                 )
             }
@@ -78,8 +101,11 @@ class UserDictionaryViewModel(
 
     private fun loadShortcuts() {
         val ctx = appContext ?: return
-        viewModelScope.launch {
-            val loaded = TextShortcutsManager.getAllShortcuts(ctx)
+        loadShortcutsJob?.cancel()
+        loadShortcutsJob = viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                TextShortcutsManager.getAllShortcuts(ctx)
+            }
             _uiState.update { state ->
                 state.copy(
                     shortcuts = loaded,
@@ -90,31 +116,54 @@ class UserDictionaryViewModel(
     }
 
     fun setSortType(sortType: UserDictionarySortType) {
-        _uiState.update { state ->
-            val sortedWords = sortEntries(state.entries, sortType)
-            state.copy(
-                sortType = sortType,
-                words = sortedWords,
-                filteredWords = filterWords(sortedWords, state.searchQuery)
-            )
+        _uiState.update { it.copy(sortType = sortType) }
+        val entriesSnapshot = _uiState.value.entries
+        val querySnapshot = _uiState.value.searchQuery
+        filterJob?.cancel()
+        filterJob = viewModelScope.launch {
+            val (sortedWords, filtered) = withContext(Dispatchers.Default) {
+                val sorted = sortEntries(entriesSnapshot, sortType)
+                sorted to filterWords(sorted, querySnapshot)
+            }
+            _uiState.update { state ->
+                if (state.sortType != sortType) state
+                else state.copy(
+                    words = sortedWords,
+                    filteredWords = if (state.searchQuery == querySnapshot) filtered else filterWords(sortedWords, state.searchQuery)
+                )
+            }
         }
     }
 
     private fun sortEntries(entries: List<PredictionEngine.UserWordEntry>, sortType: UserDictionarySortType): List<String> {
         return when (sortType) {
-            UserDictionarySortType.ALPHABETICAL -> entries.map { it.word }.sorted()
+            UserDictionarySortType.ALPHABETICAL -> {
+                val collator = Collator.getInstance(Locale.getDefault()).apply {
+                    strength = Collator.PRIMARY
+                }
+                entries.map { it.word }.sortedWith(collator)
+            }
             UserDictionarySortType.DATE_ADDED_DESC -> entries.sortedByDescending { it.timestamp }.map { it.word }
             UserDictionarySortType.DATE_ADDED_ASC -> entries.sortedBy { it.timestamp }.map { it.word }
         }
     }
 
     fun onSearchQueryChange(query: String) {
-        _uiState.update {
-            it.copy(
-                searchQuery = query,
-                filteredWords = filterWords(it.words, query),
-                filteredShortcuts = filterShortcuts(it.shortcuts, query)
-            )
+        _uiState.update { it.copy(searchQuery = query) }
+        val wordsSnapshot = _uiState.value.words
+        val shortcutsSnapshot = _uiState.value.shortcuts
+        filterJob?.cancel()
+        filterJob = viewModelScope.launch {
+            val (filteredW, filteredS) = withContext(Dispatchers.Default) {
+                filterWords(wordsSnapshot, query) to filterShortcuts(shortcutsSnapshot, query)
+            }
+            _uiState.update { state ->
+                if (state.searchQuery != query) state
+                else state.copy(
+                    filteredWords = filteredW,
+                    filteredShortcuts = filteredS
+                )
+            }
         }
     }
 
@@ -147,7 +196,10 @@ class UserDictionaryViewModel(
                 return
             }
             viewModelScope.launch {
-                engine.updateUserWord(editing, trimmed)
+                withContext(Dispatchers.IO) {
+                    engine.updateUserWord(editing, trimmed)
+                    engine.flushPendingWrites(blocking = false)
+                }
                 loadWords(showLoading = false)
                 closeWordDialog()
             }
@@ -157,7 +209,9 @@ class UserDictionaryViewModel(
                 return
             }
             viewModelScope.launch {
-                engine.addUserWord(trimmed)
+                withContext(Dispatchers.IO) {
+                    engine.addUserWord(trimmed)
+                }
                 loadWords(showLoading = false)
                 closeWordDialog()
             }
@@ -166,16 +220,27 @@ class UserDictionaryViewModel(
 
     fun removeWord(word: String) {
         viewModelScope.launch {
-            engine.removeUserWord(word)
+            withContext(Dispatchers.IO) {
+                engine.removeUserWord(word)
+                engine.flushPendingWrites(blocking = false)
+            }
             loadWords(showLoading = false)
         }
     }
 
     fun clearAllWords() {
         viewModelScope.launch {
-            engine.removeAllUserWords()
+            withContext(Dispatchers.IO) {
+                engine.removeAllUserWords()
+                engine.flushPendingWrites(blocking = false)
+            }
             loadWords(showLoading = false)
         }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        engine.flushPendingWrites(blocking = false)
     }
 
     fun openWordDialog(editing: String? = null) {
@@ -257,7 +322,9 @@ class UserDictionaryViewModel(
         }
 
         viewModelScope.launch {
-            TextShortcutsManager.saveShortcut(ctx, item)
+            withContext(Dispatchers.IO) {
+                TextShortcutsManager.saveShortcut(ctx, item)
+            }
             loadShortcuts()
             closeShortcutDialog()
         }
@@ -266,7 +333,9 @@ class UserDictionaryViewModel(
     fun removeShortcut(id: String) {
         val ctx = appContext ?: return
         viewModelScope.launch {
-            TextShortcutsManager.deleteShortcut(ctx, id)
+            withContext(Dispatchers.IO) {
+                TextShortcutsManager.deleteShortcut(ctx, id)
+            }
             loadShortcuts()
         }
     }
@@ -274,7 +343,9 @@ class UserDictionaryViewModel(
     fun clearAllShortcuts() {
         val ctx = appContext ?: return
         viewModelScope.launch {
-            TextShortcutsManager.clearAllShortcuts(ctx)
+            withContext(Dispatchers.IO) {
+                TextShortcutsManager.clearAllShortcuts(ctx)
+            }
             loadShortcuts()
         }
     }

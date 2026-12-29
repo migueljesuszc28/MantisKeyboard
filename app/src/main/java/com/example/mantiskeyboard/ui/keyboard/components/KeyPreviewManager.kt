@@ -105,6 +105,12 @@ class KeyPreviewManager(private val context: Context) {
     private val winLocScratch = IntArray(2)
     private val screenLocScratch = IntArray(2)
     private val parentLocScratch = IntArray(2)
+    private var cachedMinPopupY: Int = 0
+    private var cachedParentWinY: Int = 0
+    private var cachedParentHeight: Int = -1
+    private var cachedParentIdentity: Int = 0
+    private var cachedScreenWidth: Int = -1
+    private var lastWindowMetricsUptimeMs: Long = 0L
 
     private var keyboardRenderer: KeyboardRenderer? = null
 
@@ -122,12 +128,21 @@ class KeyPreviewManager(private val context: Context) {
 
     private fun dp(value: Float): Float = value * context.resources.displayMetrics.density
 
-    private fun minPopupYInWindow(parentView: View): Int {
+    private fun refreshWindowMetricsIfNeeded(parentView: View, screenWidth: Int, nowMs: Long) {
+        val parentId = System.identityHashCode(parentView)
         val root = parentView.rootView ?: parentView
+        // Lectura en memoria de coordenadas del árbol de vistas (~1µs, sin IPC ni asignaciones):
+        // mantiene el overlay preciso tras arrastrar el teclado flotante o cambiar de modo.
         root.getLocationInWindow(winLocScratch)
         root.getLocationOnScreen(screenLocScratch)
         val windowTopOnScreen = screenLocScratch[1] - winLocScratch[1]
-        return dp(6f).roundToInt() - windowTopOnScreen
+        cachedMinPopupY = dp(6f).roundToInt() - windowTopOnScreen
+        parentView.getLocationInWindow(parentLocScratch)
+        cachedParentWinY = parentLocScratch[1]
+        cachedParentHeight = parentView.height
+        cachedParentIdentity = parentId
+        cachedScreenWidth = screenWidth
+        lastWindowMetricsUptimeMs = nowMs
     }
 
     fun updateTheme(renderer: KeyboardRenderer, theme: KeyboardTheme?) {
@@ -202,13 +217,16 @@ class KeyPreviewManager(private val context: Context) {
         val w = (prx * 2.2f).roundToInt()
         val h = (pry * 2.2f).roundToInt()
 
+        val screenWidth = parentView.rootView?.width?.takeIf { it > 0 }
+            ?: context.resources.displayMetrics.widthPixels
+        refreshWindowMetricsIfNeeded(parentView, screenWidth, nowMs)
+
         var x = (keyWindowX - w / 2f).roundToInt()
         val bubbleBottomInWindow = keyWindowY - key.ry - gapAboveKey
         val drawnBottomOffset = h * 0.5f + pry
-        val minY = minPopupYInWindow(parentView)
+        val minY = cachedMinPopupY
         val y = (bubbleBottomInWindow - drawnBottomOffset).roundToInt().coerceAtLeast(minY)
 
-        val screenWidth = context.resources.displayMetrics.widthPixels
         val edgeMargin = dp(8f).roundToInt()
         if (x < edgeMargin) x = edgeMargin
         if (x + w > screenWidth - edgeMargin) x = (screenWidth - w - edgeMargin).coerceAtLeast(edgeMargin)
@@ -252,8 +270,7 @@ class KeyPreviewManager(private val context: Context) {
         bubbleBottomY: Int,
         screenWidth: Int
     ) {
-        parentView.getLocationInWindow(parentLocScratch)
-        val parentWinY = parentLocScratch[1]
+        val parentWinY = cachedParentWinY
         val extraTop = dp(96f).roundToInt()
         val desiredTop = minOf(parentWinY - extraTop, bubbleTopY - dp(8f).roundToInt()).coerceAtLeast(minY)
         val desiredBottom = maxOf(parentWinY + parentView.height, bubbleBottomY + dp(8f).roundToInt())
@@ -343,6 +360,7 @@ class KeyPreviewManager(private val context: Context) {
 
     private fun dismissOverlayWindow() {
         mainHandler.removeCallbacks(idleDismissRunnable)
+        lastWindowMetricsUptimeMs = 0L
         try {
             if (overlayPopup?.isShowing == true) {
                 overlayPopup?.dismiss()

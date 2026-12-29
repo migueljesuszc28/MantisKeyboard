@@ -54,6 +54,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -140,8 +141,12 @@ fun ClipboardPanel(
     val lastInlineCursor = lastInlineRef.cursor
 
     LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) {
+        val pruned = withContext(Dispatchers.IO) {
             ClipboardHistoryManager.cleanUpExpiredItems(context)
+        }
+        if (pruned) {
+            (context as? com.example.mantiskeyboard.service.KeyboardService)
+                ?.refreshClipboardHistory(triggerSuggestionsUpdate = false)
         }
     }
 
@@ -258,7 +263,11 @@ fun ClipboardPanel(
                         modifier = Modifier
                             .fillMaxSize()
                             .then(
-                                if (glassConfig.globalEnabled) Modifier.layerBackdrop(scrollBackdrop) else Modifier
+                                if (com.example.mantiskeyboard.ui.component.canRecordGlassBackdrop(glassConfig)) {
+                                    Modifier.layerBackdrop(scrollBackdrop)
+                                } else {
+                                    Modifier
+                                }
                             )
                     ) {
                     AnimatedContent(
@@ -506,18 +515,19 @@ private fun ClipboardInlineEditor(
             border = effectiveBorder,
             tonalElevation = cardElevation
         ) {
+            val currentOnCursorPositionChange by rememberUpdatedState(onCursorPositionChange)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(scrollState)
-                    .pointerInput(text) {
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .pointerInput(Unit) {
                         detectTapGestures { pos ->
                             val layout = textLayoutResult ?: return@detectTapGestures
                             val offset = layout.getOffsetForPosition(pos)
-                            onCursorPositionChange(offset)
+                            currentOnCursorPositionChange(offset)
                         }
                     }
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
                 if (text.isEmpty()) {
                     Text(
@@ -610,7 +620,7 @@ internal fun loadOrDecodeClipboardThumbnail(
         if (w > targetMaxDim || h > targetMaxDim) {
             val halfW = w / 2
             val halfH = h / 2
-            while ((halfW / sampleSize) >= targetMaxDim && (halfH / sampleSize) >= targetMaxDim) {
+            while ((halfW / sampleSize) >= targetMaxDim || (halfH / sampleSize) >= targetMaxDim) {
                 sampleSize *= 2
             }
         }

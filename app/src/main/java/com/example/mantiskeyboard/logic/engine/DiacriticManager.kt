@@ -150,6 +150,19 @@ class DiacriticManager {
             "ayer", "anoche", "anteayer", "ya", "jamás", "jamas", "recién", "recien",
             "me", "te", "se", "nos", "le", "les", "lo", "la"
         )
+
+        private val TU_NEUTRAL_TRIGGERS = setOf("y", "o", "pero", "si", "que", "como", "cuando", "donde", "porque")
+        private val AFFIRMATIVE_QUE_P2 = setOf("claro", "creo", "dijo", "digo", "dice", "pienso", "seguro", "obvio", "supuesto")
+        private val SI_PREPOSITION_TRIGGERS = setOf("a", "entre", "para", "contra")
+        private val SE_ACCENTED_TRIGGERS = setOf("no", "yo", "ya", "lo", "sí", "si", "bien", "solo", "sólo", "tampoco")
+        private val TE_ACCENTED_TRIGGERS = setOf("un", "el", "del", "tomar", "quiero", "beber", "taza")
+        private val DE_SUBJUNCTIVE_TRIGGERS = setOf("me", "te", "le", "nos", "les", "no", "ojalá", "ojala")
+        private val ESTE_STANDALONE_SUBJUNCTIVE_PREV1 = setOf("cuando", "ojalá", "ojala", "aunque")
+        private val ESTE_SUBJUNCTIVE_PREV1 = setOf("que", "no", "cuando", "donde", "aunque", "ojalá", "ojala")
+        private val ESTE_SUBJUNCTIVE_P2 = setOf("espero", "quiero", "cuando", "donde", "no")
+        private val INTERROGATIVE_PREP_P2_EXTRAS = setOf("sé", "se", "entiendo", "dime", "pregunta")
+        private val VERB_BEBE_QUE_P2 = setOf("dice", "dijo", "digo", "creo", "pienso", "parece", "veo", "siento")
+        private val YO_SUBJUNCTIVE_P2 = setOf("que", "para", "cuando", "aunque", "ojalá", "ojala", "si")
     }
 
     /**
@@ -208,7 +221,7 @@ class DiacriticManager {
                     }
                 }
                 "tu" -> {
-                    if (prev1.isEmpty() || prev1 in setOf("y", "o", "pero", "si", "que", "como", "cuando", "donde", "porque")) {
+                    if (prev1.isEmpty() || prev1 in TU_NEUTRAL_TRIGGERS) {
                         ContextPreference.NEUTRAL
                     } else if (prev1 in PREPOSITIONS_FOR_PRONOUNS) {
                         ContextPreference.PREFER_UNACCENTED // "en tu", "con tu", "para tu", "por tu", "de tu"
@@ -217,29 +230,28 @@ class DiacriticManager {
                     }
                 }
                 "si" -> {
-                    val affirmativeQueP2 = setOf("claro", "creo", "dijo", "digo", "dice", "pienso", "seguro", "obvio", "supuesto")
-                    if (prev1 in setOf("a", "entre", "para", "contra") || (prev1 == "que" && (p2.isEmpty() || p2 in affirmativeQueP2))) {
+                    if (prev1 in SI_PREPOSITION_TRIGGERS || (prev1 == "que" && (p2.isEmpty() || p2 in AFFIRMATIVE_QUE_P2))) {
                         ContextPreference.PREFER_ACCENTED // "que sí", "por sí", "para sí"
                     } else {
                         ContextPreference.PREFER_UNACCENTED
                     }
                 }
                 "se" -> {
-                    if (prev1 in setOf("no", "yo", "ya", "lo", "sí", "si", "bien", "solo", "sólo", "tampoco")) {
+                    if (prev1 in SE_ACCENTED_TRIGGERS) {
                         ContextPreference.PREFER_ACCENTED // "no sé", "yo sé", "ya sé", "lo sé"
                     } else {
                         ContextPreference.PREFER_UNACCENTED // "se fue", "se puede", "que se"
                     }
                 }
                 "te" -> {
-                    if (prev1 in setOf("un", "el", "del", "tomar", "quiero", "beber", "taza")) {
+                    if (prev1 in TE_ACCENTED_TRIGGERS) {
                         ContextPreference.PREFER_ACCENTED // "un té", "el té"
                     } else {
                         ContextPreference.PREFER_UNACCENTED // "te quiero", "te digo"
                     }
                 }
                 "de" -> {
-                    if (prev1 in setOf("me", "te", "le", "nos", "les", "no", "ojalá", "ojala") || (p2 == "espero" && prev1 == "que") || (p2 == "quiero" && prev1 == "que")) {
+                    if (prev1 in DE_SUBJUNCTIVE_TRIGGERS || (p2 == "espero" && prev1 == "que") || (p2 == "quiero" && prev1 == "que")) {
                         ContextPreference.PREFER_ACCENTED // "me dé", "no le dé", "espero que dé"
                     } else {
                         ContextPreference.PREFER_UNACCENTED
@@ -255,8 +267,10 @@ class DiacriticManager {
                     }
                 }
                 "este" -> {
-                    if (prev1 in setOf("que", "no", "cuando", "donde", "aunque", "ojalá", "ojala") && p2 in setOf("espero", "quiero", "cuando", "donde", "no")) {
-                        ContextPreference.PREFER_ACCENTED // "espero que esté", "cuando esté"
+                    if (prev1 in ESTE_STANDALONE_SUBJUNCTIVE_PREV1 ||
+                        (prev1 in ESTE_SUBJUNCTIVE_PREV1 && p2 in ESTE_SUBJUNCTIVE_P2)
+                    ) {
+                        ContextPreference.PREFER_ACCENTED // "cuando esté", "ojalá esté", "espero que esté"
                     } else {
                         ContextPreference.PREFER_UNACCENTED
                     }
@@ -268,7 +282,7 @@ class DiacriticManager {
                         ContextPreference.PREFER_ACCENTED // "dime qué", "mira cómo", "sabes dónde"
                     } else if (p2 == "no" && (prev1 == "sé" || prev1 == "se")) {
                         ContextPreference.PREFER_ACCENTED // "no sé qué", "no sé cómo", "no sé dónde"
-                    } else if (INTERROGATIVE_PREPS[normWord]?.contains(prev1) == true && (p2.isEmpty() || p2 in INTERROGATIVE_TRIGGERS || p2 in setOf("sé", "se", "entiendo", "dime", "pregunta"))) {
+                    } else if (INTERROGATIVE_PREPS[normWord]?.contains(prev1) == true && (p2.isEmpty() || p2 in INTERROGATIVE_TRIGGERS || p2 in INTERROGATIVE_PREP_P2_EXTRAS)) {
                         ContextPreference.PREFER_ACCENTED // "¿por qué", "no sé por qué", "¿a dónde"
                     } else if (prev1 in RELATIVE_QUE_TRIGGERS) {
                         ContextPreference.PREFER_UNACCENTED // "creo que", "dijo que", "el que", "lo que", "tengo que"
@@ -295,18 +309,21 @@ class DiacriticManager {
                 if (normWord == "papa" && prev1 in FEMININE_POTATO_TRIGGERS) {
                     return ContextPreference.PREFER_UNACCENTED // "la papa", "una papa", "esa papa"
                 }
-                if (normWord == "bebe" && (prev1 in VERB_BEBE_TRIGGERS || (prev1 == "que" && p2 in setOf("dice", "dijo", "digo", "creo", "pienso", "parece", "veo", "siento")))) {
+                if (normWord == "bebe" && (prev1 in VERB_BEBE_TRIGGERS || (prev1 == "que" && p2 in VERB_BEBE_QUE_P2))) {
                     return ContextPreference.PREFER_UNACCENTED // "él bebe", "se bebe", "no bebe"
                 }
                 return ContextPreference.PREFER_ACCENTED
             }
 
-            val endsWithAccentedVowel = accentedWord.lastOrNull() in setOf('ó', 'é', 'á', 'í', 'ú')
+            val endsWithAccentedVowel = when (accentedWord.lastOrNull()) {
+                'ó', 'é', 'á', 'í', 'ú' -> true
+                else -> false
+            }
             if (endsWithAccentedVowel) {
                 // Clase A: Homógrafos agudos verbales/nominales (ej. "paso/pasó", "hablo/habló", "hable/hablé", "trabajo/trabajó")
                 if (prev1 == "yo") {
                     // "yo pasé", "yo hablé", "yo llamé" -> pretérito (CON tilde), salvo subjuntivo tras "que"/"ojalá"
-                    if (accentedWord.endsWith('é') && p2 !in setOf("que", "para", "cuando", "aunque", "ojalá", "ojala", "si")) {
+                    if (accentedWord.endsWith('é') && p2 !in YO_SUBJUNCTIVE_P2) {
                         return ContextPreference.PREFER_ACCENTED
                     }
                     return ContextPreference.PREFER_UNACCENTED

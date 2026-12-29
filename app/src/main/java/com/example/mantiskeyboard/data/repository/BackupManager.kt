@@ -104,81 +104,186 @@ object BackupManager {
         }
     }
 
-    private val ALLOWED_PREFERENCE_KEYS = setOf(
-        ThemeUtils.APP_THEME.name,
-        ThemeUtils.APP_LANGUAGE.name,
-        ThemeUtils.KEYBOARD_THEME.name,
-        ThemeUtils.AUTO_DAY_NIGHT_THEME_ENABLED.name,
-        ThemeUtils.DAY_THEME_ID.name,
-        ThemeUtils.NIGHT_THEME_ID.name,
-        ThemeUtils.CUSTOM_THEMES.name,
-        ThemeUtils.KEYBOARD_LANGUAGE.name,
-        ThemeUtils.SECONDARY_LANGUAGE.name,
-        ThemeUtils.MULTILINGUAL_ENABLED.name,
-        ThemeUtils.KEYBOARD_LAYOUT_TYPE.name,
-        ThemeUtils.SHOW_NUMBER_ROW.name,
-        ThemeUtils.NUMBER_ROW_MODE.name,
-        ThemeUtils.CLIPBOARD_HISTORY.name,
-        ThemeUtils.RECENT_EMOJIS.name,
-        ThemeUtils.RECENT_SYMBOLS.name,
-        ThemeUtils.KEYBOARD_VIBRATION.name,
-        ThemeUtils.KEYBOARD_VIBRATION_INTENSITY.name,
-        ThemeUtils.KEYBOARD_SOUND.name,
-        ThemeUtils.KEYBOARD_SOUND_VOLUME.name,
-        ThemeUtils.KEYBOARD_SOUND_PROFILE.name,
-        ThemeUtils.KEYBOARD_HEIGHT.name,
-        ThemeUtils.KEYBOARD_KEY_SIZE.name,
-        ThemeUtils.HEX_KEY_SIZE.name,
-        ThemeUtils.QWERTY_KEY_SIZE.name,
-        ThemeUtils.HEX_KEY_CORNER_RADIUS.name,
-        ThemeUtils.QWERTY_KEY_CORNER_RADIUS.name,
-        ThemeUtils.HEX_POPUP_SCALE.name,
-        ThemeUtils.QWERTY_POPUP_SCALE.name,
-        ThemeUtils.KEYBOARD_BOTTOM_OFFSET.name,
-        ThemeUtils.RESET_ON_CLOSE.name,
-        ThemeUtils.CLIPBOARD_AUTO_DELETE.name,
-        ThemeUtils.CLIPBOARD_EXPIRY_HOURS.name,
-        ThemeUtils.AUTO_COPY_SCREENSHOTS.name,
-        ThemeUtils.AUTO_CAPITALIZE.name,
-        ThemeUtils.AUTO_CORRECT.name,
-        ThemeUtils.GESTURE_TYPING_ENABLED.name,
-        ThemeUtils.N_SWIPE_ENYE_ENABLED.name,
-        ThemeUtils.SPACEBAR_CURSOR_CONTROL.name,
-        ThemeUtils.DOUBLE_SPACE_PERIOD.name,
-        ThemeUtils.UNDO_CORRECTION_ON_BACKSPACE.name,
-        ThemeUtils.SHOW_KEY_POPUP.name,
-        ThemeUtils.KEY_BOUNCE_ANIMATION.name,
-        ThemeUtils.SHOW_LONG_PRESS_INDICATORS.name,
-        ThemeUtils.POPUP_SCALE.name,
-        ThemeUtils.LONG_PRESS_DURATION.name,
-        ThemeUtils.GLASS_GLOBAL_ENABLED.name,
-        ThemeUtils.GLASS_STYLE.name,
-        ThemeUtils.GLASS_BLUR_RADIUS.name,
-        ThemeUtils.GLASS_VIBRANCY.name,
-        ThemeUtils.GLASS_LENS_HEIGHT.name,
-        ThemeUtils.GLASS_LENS_AMOUNT.name,
-        ThemeUtils.GLASS_SURFACE_OPACITY.name,
-        ThemeUtils.GLASS_PREVIOUS_LIQUID_OPACITY.name,
-        ThemeUtils.GLASS_DEPTH_EFFECT.name,
-        ThemeUtils.GLASS_CHROMATIC_ABERRATION.name,
-        ThemeUtils.GLASS_GYROSCOPE_HIGHLIGHT.name,
-        ThemeUtils.GLASS_GYROSCOPE_SURFACE_SHEEN.name,
-        ThemeUtils.CUSTOM_FONT_PATH.name,
-        ThemeUtils.FLOATING_KEYBOARD_ENABLED.name,
-        ThemeUtils.FLOATING_KEYBOARD_X.name,
-        ThemeUtils.FLOATING_KEYBOARD_Y.name,
-        ThemeUtils.FLOATING_KEYBOARD_SCALE.name,
-        ThemeUtils.AUTO_FLOATING_IN_MULTIWINDOW.name,
-        ThemeUtils.AUTO_FLOATING_IN_LANDSCAPE.name,
-        ThemeUtils.SPLIT_KEYBOARD_ENABLED.name,
-        ThemeUtils.ONE_HANDED_MODE.name,
-        ThemeUtils.FUNCTIONS_PANEL_ORDER.name,
-        ThemeUtils.SUGGESTIONS_BAR_SHORTCUTS.name,
-        "require_biometric_keyboard"
-    )
+    private val REQUIRE_BIOMETRIC_KEYBOARD_KEY = booleanPreferencesKey("require_biometric_keyboard")
+
+    private val ALLOWED_PREFERENCE_KEYS: Map<String, androidx.datastore.preferences.core.Preferences.Key<*>> = listOf(
+        ThemeUtils.APP_THEME,
+        ThemeUtils.APP_LANGUAGE,
+        ThemeUtils.KEYBOARD_THEME,
+        ThemeUtils.AUTO_DAY_NIGHT_THEME_ENABLED,
+        ThemeUtils.DAY_THEME_ID,
+        ThemeUtils.NIGHT_THEME_ID,
+        ThemeUtils.CUSTOM_THEMES,
+        ThemeUtils.KEYBOARD_LANGUAGE,
+        ThemeUtils.SECONDARY_LANGUAGE,
+        ThemeUtils.MULTILINGUAL_ENABLED,
+        ThemeUtils.KEYBOARD_LAYOUT_TYPE,
+        ThemeUtils.SHOW_NUMBER_ROW,
+        ThemeUtils.NUMBER_ROW_MODE,
+        ThemeUtils.CLIPBOARD_HISTORY,
+        ThemeUtils.RECENT_EMOJIS,
+        ThemeUtils.RECENT_SYMBOLS,
+        ThemeUtils.KEYBOARD_VIBRATION,
+        ThemeUtils.KEYBOARD_VIBRATION_INTENSITY,
+        ThemeUtils.KEYBOARD_SOUND,
+        ThemeUtils.KEYBOARD_SOUND_VOLUME,
+        ThemeUtils.KEYBOARD_SOUND_PROFILE,
+        ThemeUtils.KEYBOARD_HEIGHT,
+        ThemeUtils.KEYBOARD_KEY_SIZE,
+        ThemeUtils.HEX_KEY_SIZE,
+        ThemeUtils.QWERTY_KEY_SIZE,
+        ThemeUtils.HEX_KEY_CORNER_RADIUS,
+        ThemeUtils.QWERTY_KEY_CORNER_RADIUS,
+        ThemeUtils.HEX_POPUP_SCALE,
+        ThemeUtils.QWERTY_POPUP_SCALE,
+        ThemeUtils.KEYBOARD_BOTTOM_OFFSET,
+        ThemeUtils.RESET_ON_CLOSE,
+        ThemeUtils.CLIPBOARD_AUTO_DELETE,
+        ThemeUtils.CLIPBOARD_EXPIRY_HOURS,
+        ThemeUtils.AUTO_COPY_SCREENSHOTS,
+        ThemeUtils.AUTO_CAPITALIZE,
+        ThemeUtils.AUTO_CORRECT,
+        ThemeUtils.GESTURE_TYPING_ENABLED,
+        ThemeUtils.N_SWIPE_ENYE_ENABLED,
+        ThemeUtils.SPACEBAR_CURSOR_CONTROL,
+        ThemeUtils.DOUBLE_SPACE_PERIOD,
+        ThemeUtils.UNDO_CORRECTION_ON_BACKSPACE,
+        ThemeUtils.SHOW_KEY_POPUP,
+        ThemeUtils.KEY_BOUNCE_ANIMATION,
+        ThemeUtils.SHOW_LONG_PRESS_INDICATORS,
+        ThemeUtils.POPUP_SCALE,
+        ThemeUtils.LONG_PRESS_DURATION,
+        ThemeUtils.GLASS_GLOBAL_ENABLED,
+        ThemeUtils.GLASS_STYLE,
+        ThemeUtils.GLASS_BLUR_RADIUS,
+        ThemeUtils.GLASS_VIBRANCY,
+        ThemeUtils.GLASS_LENS_HEIGHT,
+        ThemeUtils.GLASS_LENS_AMOUNT,
+        ThemeUtils.GLASS_SURFACE_OPACITY,
+        ThemeUtils.GLASS_PREVIOUS_LIQUID_OPACITY,
+        ThemeUtils.GLASS_DEPTH_EFFECT,
+        ThemeUtils.GLASS_CHROMATIC_ABERRATION,
+        ThemeUtils.GLASS_GYROSCOPE_HIGHLIGHT,
+        ThemeUtils.GLASS_GYROSCOPE_SURFACE_SHEEN,
+        ThemeUtils.CUSTOM_FONT_PATH,
+        ThemeUtils.FLOATING_KEYBOARD_ENABLED,
+        ThemeUtils.FLOATING_KEYBOARD_X,
+        ThemeUtils.FLOATING_KEYBOARD_Y,
+        ThemeUtils.FLOATING_KEYBOARD_SCALE,
+        ThemeUtils.AUTO_FLOATING_IN_MULTIWINDOW,
+        ThemeUtils.AUTO_FLOATING_IN_LANDSCAPE,
+        ThemeUtils.SPLIT_KEYBOARD_ENABLED,
+        ThemeUtils.ONE_HANDED_MODE,
+        ThemeUtils.FUNCTIONS_PANEL_ORDER,
+        ThemeUtils.SUGGESTIONS_BAR_SHORTCUTS,
+        REQUIRE_BIOMETRIC_KEYBOARD_KEY
+    ).associateBy { it.name }
 
     private fun isAllowedPreferenceKey(keyName: String): Boolean {
         return keyName in ALLOWED_PREFERENCE_KEYS || keyName.startsWith("sticky_emoji_")
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    internal fun applyTypedPreference(
+        editPrefs: androidx.datastore.preferences.core.MutablePreferences,
+        keyName: String,
+        element: JsonPrimitive
+    ) {
+        if (keyName.startsWith("sticky_emoji_")) {
+            if (element.isString) {
+                editPrefs[stringPreferencesKey(keyName)] = element.content
+            }
+            return
+        }
+        val typedKey = ALLOWED_PREFERENCE_KEYS[keyName] ?: return
+        when (typedKey) {
+            ThemeUtils.APP_THEME,
+            ThemeUtils.APP_LANGUAGE,
+            ThemeUtils.KEYBOARD_THEME,
+            ThemeUtils.DAY_THEME_ID,
+            ThemeUtils.NIGHT_THEME_ID,
+            ThemeUtils.CUSTOM_THEMES,
+            ThemeUtils.KEYBOARD_LANGUAGE,
+            ThemeUtils.SECONDARY_LANGUAGE,
+            ThemeUtils.KEYBOARD_LAYOUT_TYPE,
+            ThemeUtils.NUMBER_ROW_MODE,
+            ThemeUtils.CLIPBOARD_HISTORY,
+            ThemeUtils.RECENT_EMOJIS,
+            ThemeUtils.RECENT_SYMBOLS,
+            ThemeUtils.KEYBOARD_SOUND_PROFILE,
+            ThemeUtils.GLASS_STYLE,
+            ThemeUtils.CUSTOM_FONT_PATH,
+            ThemeUtils.ONE_HANDED_MODE,
+            ThemeUtils.FUNCTIONS_PANEL_ORDER,
+            ThemeUtils.SUGGESTIONS_BAR_SHORTCUTS -> {
+                if (element.isString) {
+                    editPrefs[typedKey as androidx.datastore.preferences.core.Preferences.Key<String>] = element.content
+                }
+            }
+            ThemeUtils.AUTO_DAY_NIGHT_THEME_ENABLED,
+            ThemeUtils.MULTILINGUAL_ENABLED,
+            ThemeUtils.SHOW_NUMBER_ROW,
+            ThemeUtils.KEYBOARD_VIBRATION,
+            ThemeUtils.KEYBOARD_SOUND,
+            ThemeUtils.RESET_ON_CLOSE,
+            ThemeUtils.CLIPBOARD_AUTO_DELETE,
+            ThemeUtils.AUTO_COPY_SCREENSHOTS,
+            ThemeUtils.AUTO_CAPITALIZE,
+            ThemeUtils.AUTO_CORRECT,
+            ThemeUtils.GESTURE_TYPING_ENABLED,
+            ThemeUtils.N_SWIPE_ENYE_ENABLED,
+            ThemeUtils.SPACEBAR_CURSOR_CONTROL,
+            ThemeUtils.DOUBLE_SPACE_PERIOD,
+            ThemeUtils.UNDO_CORRECTION_ON_BACKSPACE,
+            ThemeUtils.SHOW_KEY_POPUP,
+            ThemeUtils.KEY_BOUNCE_ANIMATION,
+            ThemeUtils.SHOW_LONG_PRESS_INDICATORS,
+            ThemeUtils.GLASS_GLOBAL_ENABLED,
+            ThemeUtils.GLASS_DEPTH_EFFECT,
+            ThemeUtils.GLASS_CHROMATIC_ABERRATION,
+            ThemeUtils.GLASS_GYROSCOPE_HIGHLIGHT,
+            ThemeUtils.GLASS_GYROSCOPE_SURFACE_SHEEN,
+            ThemeUtils.FLOATING_KEYBOARD_ENABLED,
+            ThemeUtils.AUTO_FLOATING_IN_MULTIWINDOW,
+            ThemeUtils.AUTO_FLOATING_IN_LANDSCAPE,
+            ThemeUtils.SPLIT_KEYBOARD_ENABLED,
+            REQUIRE_BIOMETRIC_KEYBOARD_KEY -> {
+                element.booleanOrNull?.let {
+                    editPrefs[typedKey as androidx.datastore.preferences.core.Preferences.Key<Boolean>] = it
+                }
+            }
+            ThemeUtils.KEYBOARD_VIBRATION_INTENSITY,
+            ThemeUtils.KEYBOARD_SOUND_VOLUME,
+            ThemeUtils.KEYBOARD_HEIGHT,
+            ThemeUtils.KEYBOARD_KEY_SIZE,
+            ThemeUtils.HEX_KEY_SIZE,
+            ThemeUtils.QWERTY_KEY_SIZE,
+            ThemeUtils.HEX_KEY_CORNER_RADIUS,
+            ThemeUtils.QWERTY_KEY_CORNER_RADIUS,
+            ThemeUtils.HEX_POPUP_SCALE,
+            ThemeUtils.QWERTY_POPUP_SCALE,
+            ThemeUtils.KEYBOARD_BOTTOM_OFFSET,
+            ThemeUtils.CLIPBOARD_EXPIRY_HOURS,
+            ThemeUtils.POPUP_SCALE,
+            ThemeUtils.LONG_PRESS_DURATION -> {
+                element.intOrNull?.let {
+                    editPrefs[typedKey as androidx.datastore.preferences.core.Preferences.Key<Int>] = it
+                }
+            }
+            ThemeUtils.GLASS_BLUR_RADIUS,
+            ThemeUtils.GLASS_VIBRANCY,
+            ThemeUtils.GLASS_LENS_HEIGHT,
+            ThemeUtils.GLASS_LENS_AMOUNT,
+            ThemeUtils.GLASS_SURFACE_OPACITY,
+            ThemeUtils.GLASS_PREVIOUS_LIQUID_OPACITY,
+            ThemeUtils.FLOATING_KEYBOARD_X,
+            ThemeUtils.FLOATING_KEYBOARD_Y,
+            ThemeUtils.FLOATING_KEYBOARD_SCALE -> {
+                element.floatOrNull?.let {
+                    editPrefs[typedKey as androidx.datastore.preferences.core.Preferences.Key<Float>] = it
+                }
+            }
+        }
     }
 
     private fun readBoundedEntryBytes(input: InputStream, remainingTotalBytes: Long): ByteArray {
@@ -240,21 +345,26 @@ object BackupManager {
             val rawOutputStream = context.contentResolver.openOutputStream(destinationUri)
                 ?: return@withContext Result.failure(IOException("No se pudo abrir el stream de salida para exportar"))
 
-            val bufferedOut = BufferedOutputStream(rawOutputStream)
-            val targetStream: OutputStream = if (!password.isNullOrEmpty()) {
-                val random = SecureRandom()
-                val salt = ByteArray(SALT_BYTES).also { random.nextBytes(it) }
-                val iv = ByteArray(IV_BYTES).also { random.nextBytes(it) }
-                val key = deriveBackupKey(password, salt)
-                val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
-                    init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+            val targetStream: OutputStream = try {
+                val bufferedOut = BufferedOutputStream(rawOutputStream)
+                if (!password.isNullOrEmpty()) {
+                    val random = SecureRandom()
+                    val salt = ByteArray(SALT_BYTES).also { random.nextBytes(it) }
+                    val iv = ByteArray(IV_BYTES).also { random.nextBytes(it) }
+                    val key = deriveBackupKey(password, salt)
+                    val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+                        init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+                    }
+                    bufferedOut.write(ENCRYPTED_MAGIC)
+                    bufferedOut.write(salt)
+                    bufferedOut.write(iv)
+                    CipherOutputStream(bufferedOut, cipher)
+                } else {
+                    bufferedOut
                 }
-                bufferedOut.write(ENCRYPTED_MAGIC)
-                bufferedOut.write(salt)
-                bufferedOut.write(iv)
-                CipherOutputStream(bufferedOut, cipher)
-            } else {
-                bufferedOut
+            } catch (e: Exception) {
+                try { rawOutputStream.close() } catch (_: Exception) {}
+                throw e
             }
 
             ZipOutputStream(targetStream).use { zipOut ->
@@ -290,6 +400,7 @@ object BackupManager {
                     val customThemes = ThemeUtils.getAllThemes(context).filter { it.id.startsWith("custom_") }
                     themesCount = customThemes.size
                     val exportedThemes = mutableListOf<KeyboardTheme>()
+                    val addedImageEntries = mutableSetOf<String>()
 
                     customThemes.forEach { theme ->
                         var exportedTheme = theme
@@ -306,17 +417,22 @@ object BackupManager {
 
                                 if (imageFile.exists() && imageFile.isFile) {
                                     val entryName = "$THEME_IMAGES_DIR_ENTRY${imageFile.name}"
-                                    zipOut.putNextEntry(ZipEntry(entryName))
-                                    imageFile.inputStream().use { input -> input.copyTo(zipOut) }
-                                    zipOut.closeEntry()
+                                    if (addedImageEntries.add(entryName)) {
+                                        zipOut.putNextEntry(ZipEntry(entryName))
+                                        imageFile.inputStream().use { input -> input.copyTo(zipOut) }
+                                        zipOut.closeEntry()
+                                    }
                                     exportedTheme = theme.copy(backgroundImageUri = "theme_images/${imageFile.name}")
                                 } else {
                                     // Intentar leer InputStream directamente si es Content Uri
                                     context.contentResolver.openInputStream(uri)?.use { input ->
                                         val fileName = "keyboard_bg_${theme.id}.jpg"
-                                        zipOut.putNextEntry(ZipEntry("$THEME_IMAGES_DIR_ENTRY$fileName"))
-                                        input.copyTo(zipOut)
-                                        zipOut.closeEntry()
+                                        val entryName = "$THEME_IMAGES_DIR_ENTRY$fileName"
+                                        if (addedImageEntries.add(entryName)) {
+                                            zipOut.putNextEntry(ZipEntry(entryName))
+                                            input.copyTo(zipOut)
+                                            zipOut.closeEntry()
+                                        }
                                         exportedTheme = theme.copy(backgroundImageUri = "theme_images/$fileName")
                                     }
                                 }
@@ -536,8 +652,8 @@ object BackupManager {
             val rawInputStream = context.contentResolver.openInputStream(sourceUri)
                 ?: return@withContext Result.failure(IOException("No se pudo abrir el stream de lectura de la copia de seguridad"))
 
-            val zipSourceStream: InputStream = rawInputStream.let { raw ->
-                val pushback = PushbackInputStream(BufferedInputStream(raw), ENCRYPTED_MAGIC.size)
+            val zipSourceStream: InputStream = try {
+                val pushback = PushbackInputStream(BufferedInputStream(rawInputStream), ENCRYPTED_MAGIC.size)
                 val header = ByteArray(ENCRYPTED_MAGIC.size)
                 val read = pushback.read(header)
                 if (matchesMagic(header, read)) {
@@ -555,6 +671,9 @@ object BackupManager {
                     }
                     pushback
                 }
+            } catch (e: Exception) {
+                try { rawInputStream.close() } catch (_: Exception) {}
+                throw e
             }
 
             // 1. Primera pasada: streaming directo a disco para binarios/diccionarios y buffering acotado para JSON
@@ -631,12 +750,12 @@ object BackupManager {
                 }
             }
 
-            // 3. Restaurar Temas Personalizados
+            // 3. Restaurar Temas Personalizados en lote (evita borrar imágenes de temas 2..N)
             byteEntries[CUSTOM_THEMES_ENTRY]?.let { bytes ->
                 try {
                     val themesJson = String(bytes, Charsets.UTF_8)
                     val themes = ThemeUtils.json.decodeFromString<List<KeyboardTheme>>(themesJson)
-                    themes.forEach { theme ->
+                    val restoredThemes = themes.map { theme ->
                         var restoredTheme = theme
                         theme.backgroundImageUri?.let { bgUriStr ->
                             if (bgUriStr.startsWith("theme_images/")) {
@@ -647,16 +766,17 @@ object BackupManager {
                                 }
                             }
                         }
-                        ThemeUtils.saveCustomTheme(context, restoredTheme)
-                        themesCount++
+                        restoredTheme
                     }
+                    ThemeUtils.saveCustomThemesBatch(context, restoredThemes)
+                    themesCount = restoredThemes.size
                 } catch (e: Exception) {
                     Log.e(TAG, "Error restaurando temas personalizados", e)
                     themesFailed = true
                 }
             }
 
-            // 4. Restaurar Preferencias de DataStore
+            // 4. Restaurar Preferencias de DataStore con registro tipado exacto
             byteEntries[PREFERENCES_ENTRY]?.let { bytes ->
                 try {
                     val prefsJson = String(bytes, Charsets.UTF_8)
@@ -680,30 +800,15 @@ object BackupManager {
                                     return@forEach
                                 }
 
-                                when (element) {
-                                    is JsonPrimitive -> {
-                                        when {
-                                            element.isString -> editPrefs[stringPreferencesKey(keyName)] = element.content
-                                            element.booleanOrNull != null -> editPrefs[booleanPreferencesKey(keyName)] = element.boolean
-                                            element.intOrNull != null -> editPrefs[intPreferencesKey(keyName)] = element.int
-                                            element.longOrNull != null -> editPrefs[longPreferencesKey(keyName)] = element.long
-                                            element.floatOrNull != null -> editPrefs[floatPreferencesKey(keyName)] = element.float
-                                        }
-                                    }
-                                    else -> {}
+                                if (element is JsonPrimitive) {
+                                    applyTypedPreference(editPrefs, keyName, element)
                                 }
                             }
                         }
                         if (transientEntries.isNotEmpty()) {
                             ThemeUtils.getTransientDataStore(context).edit { transientEdit ->
                                 transientEntries.forEach { (keyName, element) ->
-                                    when {
-                                        element.isString -> transientEdit[stringPreferencesKey(keyName)] = element.content
-                                        element.booleanOrNull != null -> transientEdit[booleanPreferencesKey(keyName)] = element.boolean
-                                        element.intOrNull != null -> transientEdit[intPreferencesKey(keyName)] = element.int
-                                        element.longOrNull != null -> transientEdit[longPreferencesKey(keyName)] = element.long
-                                        element.floatOrNull != null -> transientEdit[floatPreferencesKey(keyName)] = element.float
-                                    }
+                                    applyTypedPreference(transientEdit, keyName, element)
                                 }
                             }
                         }
@@ -750,6 +855,7 @@ object BackupManager {
                 }
             }
 
+            ThemeUtils.warmUpCaches(context)
             ThemeUtils.notifyDynamicColorsChanged()
 
             Result.success(

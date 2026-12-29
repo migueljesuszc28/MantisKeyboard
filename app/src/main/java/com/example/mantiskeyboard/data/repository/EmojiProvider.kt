@@ -109,7 +109,9 @@ object EmojiProvider {
         val order: Int
     )
 
-    private val emojiToFamily = mutableMapOf<String, EmojiFamily>()
+    @Volatile
+    private var emojiToFamily: Map<String, EmojiFamily> = emptyMap()
+    @Volatile
     private var skinVariantsMap: Map<String, List<String>> = emptyMap()
     @Volatile
     private var searchEntries: List<EmojiSearchEntry> = emptyList()
@@ -158,26 +160,46 @@ object EmojiProvider {
     private val _catalogVersion = MutableStateFlow(0)
     val catalogVersion: StateFlow<Int> = _catalogVersion.asStateFlow()
 
+    private val _searchIndexVersion = MutableStateFlow(0)
+    val searchIndexVersion: StateFlow<Int> = _searchIndexVersion.asStateFlow()
+
+    private fun resolveReadyEmojiCompat(): EmojiCompat? {
+        return try {
+            if (EmojiCompat.isConfigured()) {
+                val compat = EmojiCompat.get()
+                if (compat.loadState == EmojiCompat.LOAD_STATE_SUCCEEDED) compat else null
+            } else {
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     fun isEmojiSupported(emoji: String): Boolean {
         if (emoji.isBlank()) return false
         emojiSupportEvaluatorOverride?.let { return it(emoji) }
         supportCache[emoji]?.let { return it }
 
-        val supported = computeEmojiSupport(emoji)
+        val supported = computeEmojiSupport(emoji, resolveReadyEmojiCompat(), glyphCheckPaint.get() ?: Paint())
         supportCache[emoji] = supported
         return supported
     }
 
-    private fun computeEmojiSupport(emoji: String): Boolean {
-        val emojiCompatReady = try {
-            EmojiCompat.isConfigured() && EmojiCompat.get().loadState == EmojiCompat.LOAD_STATE_SUCCEEDED
-        } catch (_: Throwable) {
-            false
-        }
+    private fun isEmojiSupportedFast(emoji: String, emojiCompat: EmojiCompat?, paint: Paint): Boolean {
+        if (emoji.isBlank()) return false
+        emojiSupportEvaluatorOverride?.let { return it(emoji) }
+        supportCache[emoji]?.let { return it }
 
-        if (emojiCompatReady) {
+        val supported = computeEmojiSupport(emoji, emojiCompat, paint)
+        supportCache[emoji] = supported
+        return supported
+    }
+
+    private fun computeEmojiSupport(emoji: String, emojiCompat: EmojiCompat?, paint: Paint): Boolean {
+        if (emojiCompat != null) {
             val match = try {
-                EmojiCompat.get().getEmojiMatch(emoji, Int.MAX_VALUE)
+                emojiCompat.getEmojiMatch(emoji, Int.MAX_VALUE)
             } catch (_: Throwable) {
                 EmojiCompat.EMOJI_UNSUPPORTED
             }
@@ -188,10 +210,9 @@ object EmojiProvider {
 
         if (!systemHasEmojiFont) {
             // En entornos JVM/Robolectric sin fuente del sistema no filtramos el catálogo
-            return !emojiCompatReady
+            return emojiCompat == null
         }
 
-        val paint = glyphCheckPaint.get() ?: Paint()
         return try {
             PaintCompat.hasGlyph(paint, emoji)
         } catch (_: Throwable) {
@@ -199,67 +220,79 @@ object EmojiProvider {
         }
     }
 
+    private val catalogLock = Any()
+
     fun onEmojiCompatInitialized() {
-        if (emojiSupportEvaluatorOverride == null) {
-            val emojiCompatReady = try {
-                EmojiCompat.isConfigured() && EmojiCompat.get().loadState == EmojiCompat.LOAD_STATE_SUCCEEDED
-            } catch (_: Throwable) {
-                false
-            }
-            if (!emojiCompatReady) return
+        if (emojiSupportEvaluatorOverride == null && resolveReadyEmojiCompat() == null) {
+            return
         }
-        supportCache = ConcurrentHashMap()
-        variationGridCache = ConcurrentHashMap()
-        if (rawCategories.isNotEmpty()) {
-            rebuildVisibleCatalog()
-        } else {
-            _catalogVersion.value += 1
+        synchronized(catalogLock) {
+            supportCache = ConcurrentHashMap()
+            variationGridCache = ConcurrentHashMap()
+            if (rawCategories.isNotEmpty()) {
+                rebuildVisibleCatalog()
+            } else {
+                _catalogVersion.value = _catalogVersion.value + 1
+            }
         }
     }
 
     internal fun setEmojiSupportEvaluatorForTest(evaluator: ((String) -> Boolean)?) {
-        emojiSupportEvaluatorOverride = evaluator
-        supportCache = ConcurrentHashMap()
-        variationGridCache = ConcurrentHashMap()
-        if (rawCategories.isNotEmpty()) {
-            rebuildVisibleCatalog()
+        synchronized(catalogLock) {
+            emojiSupportEvaluatorOverride = evaluator
+            supportCache = ConcurrentHashMap()
+            variationGridCache = ConcurrentHashMap()
+            if (rawCategories.isNotEmpty()) {
+                rebuildVisibleCatalog()
+            }
         }
     }
 
     private fun rebuildVisibleCatalog() {
-        val source = rawCategories
-        if (source.isEmpty()) return
-        variationGridCache = ConcurrentHashMap()
+        synchronized(catalogLock) {
+            val source = rawCategories
+            if (source.isEmpty()) return
+            variationGridCache = ConcurrentHashMap()
 
-        val filteredCategories = ArrayList<EmojiCategory>(source.size)
-        for (cat in source) {
-            if (cat.name == "Recientes") {
-                filteredCategories.add(cat)
-            } else {
-                val supportedList = cat.emojis.filter { isEmojiSupported(it) }
-                if (supportedList.isNotEmpty()) {
-                    filteredCategories.add(cat.copy(emojis = supportedList))
+            val emojiCompat = resolveReadyEmojiCompat()
+            val paint = glyphCheckPaint.get() ?: Paint()
+            val familyLookup = emojiToFamily
+
+            val filteredCategories = ArrayList<EmojiCategory>(source.size)
+            for (cat in source) {
+                if (cat.name == "Recientes") {
+                    filteredCategories.add(cat)
+                } else {
+                    val supportedList = ArrayList<String>(cat.emojis.size)
+                    for (code in cat.emojis) {
+                        if (isEmojiSupportedFast(code, emojiCompat, paint)) {
+                            supportedList.add(code)
+                        }
+                    }
+                    if (supportedList.isNotEmpty()) {
+                        filteredCategories.add(cat.copy(emojis = supportedList))
+                    }
                 }
             }
-        }
 
-        val flatItems = ArrayList<EmojiGridItem>(2048)
-        filteredCategories.forEachIndexed { index, category ->
-            if (category.name != "Recientes") {
-                flatItems.add(EmojiGridItem.Header(category.name, index))
-                category.emojis.forEach { code ->
-                    val canonical = getCanonicalEmoji(code)
-                    val family = getEmojiFamily(canonical)
-                    flatItems.add(EmojiGridItem.Emoji(code, category.name, index, canonical, family))
+            val flatItems = ArrayList<EmojiGridItem>(2048)
+            filteredCategories.forEachIndexed { index, category ->
+                if (category.name != "Recientes") {
+                    flatItems.add(EmojiGridItem.Header(category.name, index))
+                    category.emojis.forEach { code ->
+                        val family = familyLookup[code] ?: EmojiFamily(neutral = code, allVariations = listOf(code))
+                        val canonical = family.neutral ?: code
+                        flatItems.add(EmojiGridItem.Emoji(code, category.name, index, canonical, family))
+                    }
                 }
             }
-        }
 
-        categories = filteredCategories
-        flatGridItems = flatItems
-        _categoriesFlow.value = filteredCategories
-        _isLoaded.value = true
-        _catalogVersion.value += 1
+            categories = filteredCategories
+            flatGridItems = flatItems
+            _categoriesFlow.value = filteredCategories
+            _isLoaded.value = true
+            _catalogVersion.value = _catalogVersion.value + 1
+        }
     }
 
     val skinToneModifiers = listOf(
@@ -484,8 +517,13 @@ object EmojiProvider {
     }
 
     @Volatile
+    private var isCatalogInitialized = false
+    @Volatile
     private var isInitialized = false
-    private val initLock = Any()
+    @Volatile
+    private var pendingRootToMembers: Map<String, List<EmojibaseItem>>? = null
+    private val catalogInitLock = Any()
+    private val searchInitLock = Any()
 
     internal fun decodeEmojiDataset(rawJson: String): List<EmojibaseItem> {
         return StringReader(rawJson).use { decodeEmojiDataset(it) }
@@ -638,122 +676,149 @@ object EmojiProvider {
         return hex?.uppercase(java.util.Locale.ROOT)?.replace("-FE0F", "")?.trim().orEmpty()
     }
 
-    fun initialize(context: Context) {
-        if (isInitialized) return
-
-        synchronized(initLock) {
-            if (isInitialized) return
+    /**
+     * Inicializa únicamente el catálogo visible de emojis (Fases 1–3) para abrir el panel sin esperar
+     * al índice bilingüe de búsqueda (Fase 4). Seguro ante concurrencia con [initialize].
+     */
+    fun ensureCatalogReady(context: Context) {
+        if (isCatalogInitialized) return
+        synchronized(catalogInitLock) {
+            if (isCatalogInitialized) return
             try {
-            val loadedEmojis = openAssetOrFile(context, "emojis.json")?.use { stream ->
-                BufferedReader(InputStreamReader(stream, Charsets.UTF_8), 32 * 1024).use { reader ->
-                    decodeEmojiDataset(reader)
-                }
-            } ?: throw IllegalStateException("emojis.json not found")
+                val loadedEmojis = openAssetOrFile(context, "emojis.json")?.use { stream ->
+                    BufferedReader(InputStreamReader(stream, Charsets.UTF_8), 32 * 1024).use { reader ->
+                        decodeEmojiDataset(reader)
+                    }
+                } ?: throw IllegalStateException("emojis.json not found")
 
-            // FASE 1: Identificación estricta de variaciones (Skins)
-            val newSkinVariantsMap = HashMap<String, List<String>>(loadedEmojis.size / 4)
-            val variationUnicodes = HashSet<String>(loadedEmojis.size)
-            for (item in loadedEmojis) {
-                val skins = item.skins
-                if (!skins.isNullOrEmpty()) {
-                    val baseChar = item.resolvedUnicode
-                    val skinChars = ArrayList<String>(skins.size)
-                    for (skin in skins) {
-                        val skinChar = skin.resolvedUnicode
-                        if (skinChar.isNotEmpty()) {
-                            skinChars.add(skinChar)
-                            variationUnicodes.add(skinChar)
+                // FASE 1: Identificación estricta de variaciones (Skins)
+                val newSkinVariantsMap = HashMap<String, List<String>>(loadedEmojis.size / 4)
+                val variationUnicodes = HashSet<String>(loadedEmojis.size)
+                for (item in loadedEmojis) {
+                    val skins = item.skins
+                    if (!skins.isNullOrEmpty()) {
+                        val baseChar = item.resolvedUnicode
+                        val skinChars = ArrayList<String>(skins.size)
+                        for (skin in skins) {
+                            val skinChar = skin.resolvedUnicode
+                            if (skinChar.isNotEmpty()) {
+                                skinChars.add(skinChar)
+                                variationUnicodes.add(skinChar)
+                            }
+                        }
+                        if (baseChar.isNotEmpty() && skinChars.isNotEmpty()) {
+                            newSkinVariantsMap[baseChar] = skinChars
                         }
                     }
-                    if (baseChar.isNotEmpty() && skinChars.isNotEmpty()) {
-                        newSkinVariantsMap[baseChar] = skinChars
-                    }
                 }
-            }
-            skinVariantsMap = newSkinVariantsMap
+                skinVariantsMap = newSkinVariantsMap
 
-            // FASE 2: Agrupación por Concepto (Familias)
-            val baseEmojis = loadedEmojis.filter { !variationUnicodes.contains(it.resolvedUnicode) }
+                // FASE 2: Agrupación por Concepto (Familias)
+                val baseEmojis = loadedEmojis.filter { !variationUnicodes.contains(it.resolvedUnicode) }
 
-            val familiesMap = baseEmojis.groupBy { item ->
-                val hex = item.hexcode ?: ""
-                val isSocialGroup = item.subgroup == 30
-                val hasMultiplePeople = hex.split("-").count { it.startsWith("1F46") || it.startsWith("1F9D") } > 1
+                val familiesMap = baseEmojis.groupBy { item ->
+                    val hex = item.hexcode ?: ""
+                    val isSocialGroup = item.subgroup == 30
+                    val hasMultiplePeople = hex.split("-").count { it.startsWith("1F46") || it.startsWith("1F9D") } > 1
 
-                if (isSocialGroup || hasMultiplePeople) {
-                    "social_${item.resolvedUnicode}"
-                } else {
-                    val isProfession = hex.contains("200D") && (hex.startsWith("1F468") || hex.startsWith("1F469") || hex.startsWith("1F9D1"))
-                    val conceptHex = hex.replace("-FE0F", "")
-                        .replace(genderSuffixRegex, "")
-                        .replace(personPrefixRegex, "")
+                    if (isSocialGroup || hasMultiplePeople) {
+                        "social_${item.resolvedUnicode}"
+                    } else {
+                        val isProfession = hex.contains("200D") && (hex.startsWith("1F468") || hex.startsWith("1F469") || hex.startsWith("1F9D1"))
+                        val conceptHex = hex.replace("-FE0F", "")
+                            .replace(genderSuffixRegex, "")
+                            .replace(personPrefixRegex, "")
 
-                    if (isProfession) "profession_$conceptHex" else "family_$conceptHex"
-                }
-            }
-
-            emojiToFamily.clear()
-            val rootsToInclude = HashSet<String>(familiesMap.size * 2)
-            val rootToMembers = HashMap<String, List<EmojibaseItem>>(familiesMap.size * 2)
-
-            familiesMap.forEach { (_, members) ->
-                var neutral: String? = null
-                var male: String? = null
-                var female: String? = null
-
-                members.forEach { m ->
-                    val hex = m.hexcode ?: ""
-                    val char = m.resolvedUnicode
-                    when {
-                        hex.contains("2642") || hex.startsWith("1F468") -> male = char
-                        hex.contains("2640") || hex.startsWith("1F469") -> female = char
-                        else -> neutral = char
+                        if (isProfession) "profession_$conceptHex" else "family_$conceptHex"
                     }
                 }
 
-                val root = neutral ?: male ?: female ?: members.first().resolvedUnicode
-                rootsToInclude.add(root)
-                rootToMembers[root] = members
+                val builtEmojiToFamily = HashMap<String, EmojiFamily>(familiesMap.size * 6)
+                val rootsToInclude = HashSet<String>(familiesMap.size * 2)
+                val rootToMembers = HashMap<String, List<EmojibaseItem>>(familiesMap.size * 2)
 
-                val allVars = members.flatMap { m ->
-                    listOf(m.resolvedUnicode) + (m.skins?.map { it.resolvedUnicode }?.filter { it.isNotEmpty() } ?: emptyList())
-                }.distinct()
+                familiesMap.forEach { (_, members) ->
+                    var neutral: String? = null
+                    var male: String? = null
+                    var female: String? = null
 
-                val family = EmojiFamily(neutral, male, female, allVars)
+                    members.forEach { m ->
+                        val hex = m.hexcode ?: ""
+                        val char = m.resolvedUnicode
+                        when {
+                            hex.contains("2642") || hex.startsWith("1F468") -> male = char
+                            hex.contains("2640") || hex.startsWith("1F469") -> female = char
+                            else -> neutral = char
+                        }
+                    }
 
-                members.forEach { m ->
-                    emojiToFamily[m.resolvedUnicode] = family
-                    m.skins?.forEach { skin ->
-                        val skinChar = skin.resolvedUnicode
-                        if (skinChar.isNotEmpty()) emojiToFamily[skinChar] = family
+                    val root = neutral ?: male ?: female ?: members.first().resolvedUnicode
+                    rootsToInclude.add(root)
+                    rootToMembers[root] = members
+
+                    val allVars = members.flatMap { m ->
+                        listOf(m.resolvedUnicode) + (m.skins?.map { it.resolvedUnicode }?.filter { it.isNotEmpty() } ?: emptyList())
+                    }.distinct()
+
+                    val family = EmojiFamily(neutral, male, female, allVars)
+
+                    members.forEach { m ->
+                        builtEmojiToFamily[m.resolvedUnicode] = family
+                        m.skins?.forEach { skin ->
+                            val skinChar = skin.resolvedUnicode
+                            if (skinChar.isNotEmpty()) builtEmojiToFamily[skinChar] = family
+                        }
                     }
                 }
-            }
+                emojiToFamily = builtEmojiToFamily
 
-            // FASE 3: Construcción de Categorías en una sola pasada O(N) y publicación inmediata para la UI
-            val rootItemsByGroup = HashMap<Int, MutableList<EmojibaseItem>>(groupNames.size * 2)
-            for (item in baseEmojis) {
-                val g = item.group ?: continue
-                if (rootsToInclude.contains(item.resolvedUnicode)) {
-                    rootItemsByGroup.getOrPut(g) { ArrayList() }.add(item)
+                // FASE 3: Construcción de Categorías en una sola pasada O(N) y publicación inmediata para la UI
+                val rootItemsByGroup = HashMap<Int, MutableList<EmojibaseItem>>(groupNames.size * 2)
+                for (item in baseEmojis) {
+                    val g = item.group ?: continue
+                    if (rootsToInclude.contains(item.resolvedUnicode)) {
+                        rootItemsByGroup.getOrPut(g) { ArrayList() }.add(item)
+                    }
+                }
+
+                val categoryList = ArrayList<EmojiCategory>(groupNames.size + 1)
+                categoryList.add(EmojiCategory("Recientes", "🕒", emptyList()))
+
+                groupNames.forEach { (groupId, name) ->
+                    val itemsInGroup = rootItemsByGroup[groupId]
+                    if (!itemsInGroup.isNullOrEmpty()) {
+                        itemsInGroup.sortWith(compareBy({ it.subgroup ?: 0 }, { it.order ?: 0 }))
+                        val filteredUnicodes = itemsInGroup.map { it.resolvedUnicode }
+                        categoryList.add(EmojiCategory(name, categoryIcons[name] ?: "❓", filteredUnicodes))
+                    }
+                }
+
+                pendingRootToMembers = rootToMembers
+                rawCategories = categoryList
+                rebuildVisibleCatalog()
+                isCatalogInitialized = true
+            } catch (e: Exception) {
+                Log.e("EmojiProvider", "Error cargando catálogo de emojis: ${e.message}", e)
+                synchronized(catalogLock) {
+                    val fallback = listOf(EmojiCategory("Recientes", "🕒", emptyList()))
+                    rawCategories = fallback
+                    categories = fallback
+                    _categoriesFlow.value = fallback
+                    _catalogVersion.value = _catalogVersion.value + 1
                 }
             }
+        }
+    }
 
-            val categoryList = ArrayList<EmojiCategory>(groupNames.size + 1)
-            categoryList.add(EmojiCategory("Recientes", "🕒", emptyList()))
+    fun initialize(context: Context) {
+        if (isInitialized) return
+        ensureCatalogReady(context)
+        if (!isCatalogInitialized) return
 
-            groupNames.forEach { (groupId, name) ->
-                val itemsInGroup = rootItemsByGroup[groupId]
-                if (!itemsInGroup.isNullOrEmpty()) {
-                    itemsInGroup.sortWith(compareBy({ it.subgroup ?: 0 }, { it.order ?: 0 }))
-                    val filteredUnicodes = itemsInGroup.map { it.resolvedUnicode }
-                    categoryList.add(EmojiCategory(name, categoryIcons[name] ?: "❓", filteredUnicodes))
-                }
-            }
-
-            rawCategories = categoryList
-            rebuildVisibleCatalog()
-
+        synchronized(searchInitLock) {
+            if (isInitialized) return
+            val rootToMembers = pendingRootToMembers ?: return
+            try {
             // FASE 4: Carga de inglés e Índice de Búsqueda Bilingüe (ES + EN + Emoticonos)
             val loadedEmojisEn = openAssetOrFile(context, "emojis_en.json")?.use { stream ->
                 try {
@@ -781,7 +846,7 @@ object EmojiProvider {
                 }
             }
 
-            val newSearchEntries = ArrayList<EmojiSearchEntry>(rootsToInclude.size)
+            val newSearchEntries = ArrayList<EmojiSearchEntry>(rootToMembers.size)
 
             rootToMembers.forEach { (rootUnicode, members) ->
                 val primaryEs = members.firstOrNull { it.resolvedUnicode == rootUnicode } ?: members.first()
@@ -921,14 +986,11 @@ object EmojiProvider {
             }
 
             searchEntries = newSearchEntries
+            pendingRootToMembers = null
             isInitialized = true
+            _searchIndexVersion.value = _searchIndexVersion.value + 1
         } catch (e: Exception) {
-            Log.e("EmojiProvider", "Error cargando emojis: ${e.message}", e)
-            val fallback = listOf(EmojiCategory("Recientes", "🕒", emptyList()))
-            rawCategories = fallback
-            categories = fallback
-            _categoriesFlow.value = fallback
-            _catalogVersion.value += 1
+            Log.e("EmojiProvider", "Error construyendo índice de búsqueda de emojis: ${e.message}", e)
         }
         }
     }
@@ -951,12 +1013,18 @@ object EmojiProvider {
     fun getEmojiVariationGrid(emoji: String): List<List<String>> {
         variationGridCache[emoji]?.let { return it }
         val family = getEmojiFamily(emoji)
+        if (family.allVariations.size <= 1) {
+            variationGridCache[emoji] = emptyList()
+            return emptyList()
+        }
         val roots = listOfNotNull(family.neutral, family.male, family.female).distinct()
+        val emojiCompat = resolveReadyEmojiCompat()
+        val paint = glyphCheckPaint.get() ?: Paint()
 
         val grid = roots.map { root ->
             skinToneModifiers.map { modifier ->
                 applySkinTone(root, modifier)
-            }.distinct().filter { isEmojiSupported(it) }
+            }.distinct().filter { isEmojiSupportedFast(it, emojiCompat, paint) }
         }.filter { it.isNotEmpty() }
 
         val result = if (grid.isEmpty() || (grid.size == 1 && grid[0].size <= 1)) emptyList() else grid

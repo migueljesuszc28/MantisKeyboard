@@ -93,7 +93,7 @@ object QuickMathEvaluator {
                     hasUnambiguousOperator = true
                     i++
                 }
-                ch == '-' || ch == '/' -> {
+                ch == '-' || ch == '−' || ch == '/' -> {
                     if (i > 0) hasOperatorOrFunc = true
                     i++
                 }
@@ -112,9 +112,17 @@ object QuickMathEvaluator {
                     if (ident == "e") {
                         if (!endsWithEquals) return null
                         hasDigitOrConstant = true
+                        if (prevCanImplicitMultiply) {
+                            hasOperatorOrFunc = true
+                            hasUnambiguousOperator = true
+                        }
                     } else if (ident == "pi") {
                         if (!endsWithEquals) return null
                         hasDigitOrConstant = true
+                        if (prevCanImplicitMultiply) {
+                            hasOperatorOrFunc = true
+                            hasUnambiguousOperator = true
+                        }
                     } else if (ident in SCIENTIFIC_FUNCTIONS) {
                         if (!endsWithEquals) return null
                         if (i >= compact.length || compact[i] != '(') return null
@@ -132,9 +140,10 @@ object QuickMathEvaluator {
         if (!endsWithEquals && !hasUnambiguousOperator) return null
 
         val lastChar = compact.last()
+        val endsWithPi = compact.endsWith("pi", ignoreCase = true)
         if (!lastChar.isDigit() && lastChar != ')' && lastChar != '%' &&
             lastChar != '²' && lastChar != '³' && lastChar != '!' &&
-            lastChar != 'π' && lastChar != 'e' && lastChar != 'E'
+            lastChar != 'π' && lastChar != 'e' && lastChar != 'E' && !endsWithPi
         ) {
             return null
         }
@@ -218,6 +227,8 @@ object QuickMathEvaluator {
                 c == '+' || c == '*' || c == '/' || c == '%' || c == '^' ||
                     c == '²' || c == '³' || c == '√' || c == '!' ||
                     (c == '-' && idx > 0) ||
+                    (c == '(' && idx > 0) ||
+                    (c == ')' && idx < normalized.lastIndex) ||
                     c.isLetter()
             }
             if (!hasOp) return null
@@ -247,7 +258,7 @@ object QuickMathEvaluator {
 
     private fun isMathCandidateChar(ch: Char): Boolean {
         return ch.isDigit() || ch.isLetter() || ch == ' ' ||
-            ch == '+' || ch == '-' || ch == '*' || ch == '×' ||
+            ch == '+' || ch == '-' || ch == '−' || ch == '*' || ch == '×' ||
             ch == '/' || ch == '÷' || ch == '%' || ch == '^' ||
             ch == '²' || ch == '³' || ch == '√' || ch == '!' ||
             ch == 'π' || ch == '(' || ch == ')' || ch == '.' || ch == ','
@@ -419,12 +430,12 @@ object QuickMathEvaluator {
         }
 
         private fun parseTerm(): TermResult? {
-            var left = parsePower() ?: return null
+            var left = parseUnary() ?: return null
             while (!isAtEnd()) {
                 val op = peek()
                 if (op == '*' || op == '/') {
                     pos++
-                    val right = parsePower() ?: return null
+                    val right = parseUnary() ?: return null
                     val leftVal = if (left.isPercentage) left.value / 100.0 else left.value
                     val rightVal = if (right.isPercentage) right.value / 100.0 else right.value
                     val combined = if (op == '/') {
@@ -435,7 +446,7 @@ object QuickMathEvaluator {
                     }
                     left = TermResult(combined, isPercentage = false)
                 } else if (startsImplicitMultiplication()) {
-                    val right = parsePower() ?: return null
+                    val right = parseUnary() ?: return null
                     val leftVal = if (left.isPercentage) left.value / 100.0 else left.value
                     val rightVal = if (right.isPercentage) right.value / 100.0 else right.value
                     left = TermResult(leftVal * rightVal, isPercentage = false)
@@ -450,20 +461,6 @@ object QuickMathEvaluator {
             if (isAtEnd()) return false
             val ch = peek()
             return ch == '(' || ch == 'π' || ch == '√' || ch.isLetter()
-        }
-
-        private fun parsePower(): TermResult? {
-            val base = parseUnary() ?: return null
-            if (!isAtEnd() && peek() == '^') {
-                pos++
-                val exponent = parsePower() ?: return null
-                val baseVal = if (base.isPercentage) base.value / 100.0 else base.value
-                val expVal = if (exponent.isPercentage) exponent.value / 100.0 else exponent.value
-                val result = baseVal.pow(expVal)
-                if (!result.isFinite()) return null
-                return TermResult(result, isPercentage = false)
-            }
-            return base
         }
 
         private fun parseUnary(): TermResult? {
@@ -484,7 +481,21 @@ object QuickMathEvaluator {
                 if (innerVal < 0.0) return null
                 return TermResult(sqrt(innerVal), isPercentage = false)
             }
-            return parsePostfix()
+            return parsePower()
+        }
+
+        private fun parsePower(): TermResult? {
+            val base = parsePostfix() ?: return null
+            if (!isAtEnd() && peek() == '^') {
+                pos++
+                val exponent = parseUnary() ?: return null
+                val baseVal = if (base.isPercentage) base.value / 100.0 else base.value
+                val expVal = if (exponent.isPercentage) exponent.value / 100.0 else exponent.value
+                val result = baseVal.pow(expVal)
+                if (!result.isFinite()) return null
+                return TermResult(result, isPercentage = false)
+            }
+            return base
         }
 
         private fun parsePostfix(): TermResult? {

@@ -31,9 +31,11 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.BlurEffect
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.ColorMatrixColorFilter
@@ -44,9 +46,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.asAndroidPath
-import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.scale
@@ -147,17 +147,18 @@ internal const val LENS_MAX_DP = 48f
 internal const val MIN_GLASS_RESOLUTION_SCALE = 0.30f
 
 /** Blur radius (dp) at or above which the minimum resolution scale is safe to use. */
-internal const val FULL_QUALITY_BLUR_DP = 8f
+internal const val FULL_QUALITY_BLUR_DP = 16f
 
 /** Blur radius (dp) below which native RenderEffect blur is cheaper than allocating a scaled GraphicsLayer. */
-internal const val SCALED_LAYER_MIN_BLUR_DP = 2.5f
+internal const val SCALED_LAYER_MIN_BLUR_DP = 8.0f
 
 /**
  * Resolution fraction at which a glass surface records and processes its backdrop.
  */
 fun glassResolutionScale(blurRadiusDp: Float): Float {
     if (blurRadiusDp <= SCALED_LAYER_MIN_BLUR_DP) return 1f
-    val t = ((blurRadiusDp - SCALED_LAYER_MIN_BLUR_DP) / (FULL_QUALITY_BLUR_DP - SCALED_LAYER_MIN_BLUR_DP)).coerceIn(0f, 1f)
+    val span = (FULL_QUALITY_BLUR_DP - SCALED_LAYER_MIN_BLUR_DP).coerceAtLeast(0.001f)
+    val t = ((blurRadiusDp - SCALED_LAYER_MIN_BLUR_DP) / span).coerceIn(0f, 1f)
     return 1f - t * (1f - MIN_GLASS_RESOLUTION_SCALE)
 }
 
@@ -184,11 +185,25 @@ fun isLowRamDevice(): Boolean {
 fun isGlassAllowed(): Boolean = isGlassSupported() && !isLowRamDevice()
 
 /**
- * Returns true if the current theme appears dark based on surface luminance.
+ * Returns true only when glass surfaces will actually sample a recorded backdrop layer
+ * (i.e. global glass is enabled, device supports RenderEffect and isn't low-RAM, and style != TRANSPARENT).
+ */
+@Composable
+fun canRecordGlassBackdrop(config: GlassEffectConfig = LocalGlassEffectConfig.current): Boolean =
+    config.globalEnabled && isGlassAllowed() && !shouldUseTranslucentGlassFallback(config.style, isRenderEffectSupported())
+
+/**
+ * Optional override for glass appearance polarity (e.g. KeyboardScreen providing active KeyboardTheme
+ * polarity instead of the Settings app/system MaterialTheme surface).
+ */
+val LocalGlassDarkAppearance = androidx.compose.runtime.compositionLocalOf<Boolean?> { null }
+
+/**
+ * Returns true if the current theme appears dark based on active glass appearance or surface luminance.
  */
 @Composable
 fun glassUsesDarkAppearance(): Boolean =
-    MaterialTheme.colorScheme.surface.luminance() <= 0.5f
+    LocalGlassDarkAppearance.current ?: (MaterialTheme.colorScheme.surface.luminance() <= 0.5f)
 
 /**
  * Resolves configured or adaptive text color for glass chrome.
@@ -229,15 +244,21 @@ private const val FrostedBaseHighlightAngle = 75f
 private const val GlassThemeFadeMillis = 280
 
 private val IosLiquidRimWidth = 0.85.dp
-private val IosFrostedRimWidth = 0.80.dp
-private val IosRimBlurRadius = 0.45.dp
+private val IosFrostedRimWidth = 0.75.dp
 private val IosLiquidShadowBlur = 4.dp
 private val IosLiquidShadowOffsetY = 1.5.dp
-private val IosFrostedShadowBlur = 5.dp
-private val IosFrostedShadowOffsetY = 2.dp
-private val FrostedBevelStrokeWidth = 0.70.dp
-private const val FrostedMinBlurDp = 4.5f
-private const val FrostedBlurMultiplier = 1.45f
+private val IosFrostedShadowBlur = 6.dp
+private val IosFrostedShadowOffsetY = 2.2.dp
+private val IosFrostedContactShadowBlur = 2.dp
+private val IosFrostedContactShadowOffsetY = 0.8.dp
+private val FrostedBevelStrokeWidth = 0.85.dp
+private val FrostedInnerBevelInset = 1.35.dp
+private const val FrostedMinBlurDp = 9.0f
+private const val FrostedBlurMultiplier = 1.75f
+internal const val FrostedBaseAlphaDark = 0.24f
+internal const val FrostedBaseAlphaLight = 0.30f
+private val FrostedMaxEdgeLensHeightDp = 5.dp
+private val FrostedMaxEdgeLensAmountDp = 6.dp
 private const val GyroUpdateMinIntervalMs = 20L
 private const val GyroDeadbandDegrees = 0.45f
 private const val GyroMaxTiltDeltaDegrees = 135f
@@ -245,6 +266,58 @@ private val ReactiveSweepPositions = floatArrayOf(
     0.00f, 0.08f, 0.16f, 0.25f, 0.34f, 0.42f, 0.50f, 0.58f, 0.66f, 0.75f, 0.84f, 0.92f, 1.00f
 )
 private val LightModeRefractiveInk = Color(0xFF1A2230)
+private val DarkModeRefractiveShade = Color(0xFF0A0D14)
+
+/**
+ * Process-wide 64×64 tileable micro-frost sandblasted noise texture (bipolar white/slate speckles).
+ * Generated once deterministically (~16 KB total) and shared across all frosted surfaces as a
+ * repeating [android.graphics.BitmapShader] with zero per-frame allocations.
+ */
+private object FrostedGrainCache {
+    private const val TILE_SIZE = 64
+
+    @Volatile
+    private var cachedShader: android.graphics.BitmapShader? = null
+
+    fun getShader(): android.graphics.BitmapShader? {
+        cachedShader?.let { return it }
+        return synchronized(this) {
+            cachedShader?.let { return@synchronized it }
+            runCatching {
+                val pixels = IntArray(TILE_SIZE * TILE_SIZE)
+                var state = 0x5A17C3E9
+                for (idx in pixels.indices) {
+                    state = state xor (state shl 13)
+                    state = state xor (state ushr 17)
+                    state = state xor (state shl 5)
+                    val v = state and 0xFF
+                    pixels[idx] = when {
+                        v >= 136 -> {
+                            val a = 48 + ((v - 136) * 160) / 119
+                            (a shl 24) or 0x00FFFFFF
+                        }
+                        v < 88 -> {
+                            val a = 32 + ((87 - v) * 116) / 87
+                            (a shl 24) or 0x001A2230
+                        }
+                        else -> 0
+                    }
+                }
+                val bitmap = android.graphics.Bitmap.createBitmap(
+                    pixels,
+                    TILE_SIZE,
+                    TILE_SIZE,
+                    android.graphics.Bitmap.Config.ARGB_8888,
+                )
+                android.graphics.BitmapShader(
+                    bitmap,
+                    android.graphics.Shader.TileMode.REPEAT,
+                    android.graphics.Shader.TileMode.REPEAT,
+                ).also { cachedShader = it }
+            }.getOrNull()
+        }
+    }
+}
 
 /**
  * AGSL shader (API 33+) that computes the exact outward contour normal of a rounded rectangle
@@ -531,6 +604,15 @@ private fun Modifier.iosGlassDropShadow(
     isLightSurface: Boolean,
 ): Modifier {
     val shadowPath = remember { Path() }
+    val shadowOutlineCache = remember {
+        object {
+            var width: Float = -1f
+            var height: Float = -1f
+            var layoutDir: LayoutDirection? = null
+            var shapeRef: Shape? = null
+            var outline: Outline? = null
+        }
+    }
     val shadowPaint = remember {
         android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             style = android.graphics.Paint.Style.FILL
@@ -539,48 +621,104 @@ private fun Modifier.iosGlassDropShadow(
     val density = LocalDensity.current
     val blurPx = with(density) { (if (isFrosted) IosFrostedShadowBlur else IosLiquidShadowBlur).toPx() }
     val offsetYPx = with(density) { (if (isFrosted) IosFrostedShadowOffsetY else IosLiquidShadowOffsetY).toPx() }
+    val contactBlurPx = with(density) { IosFrostedContactShadowBlur.toPx() }
+    val contactOffsetYPx = with(density) { IosFrostedContactShadowOffsetY.toPx() }
     val blurMask = remember(blurPx) {
         if (blurPx > 0.5f) BlurMaskFilter(blurPx, BlurMaskFilter.Blur.NORMAL) else null
     }
+    val contactBlurMask = remember(isFrosted, contactBlurPx) {
+        if (isFrosted && contactBlurPx > 0.5f) BlurMaskFilter(contactBlurPx, BlurMaskFilter.Blur.NORMAL) else null
+    }
+    val shadowBaseColor = if (isFrosted && isLightSurface) LightModeRefractiveInk else Color.Black
     val shadowAlpha = if (isFrosted) {
-        if (isLightSurface) 0.14f else 0.25f
+        if (isLightSurface) 0.14f else 0.28f
     } else {
         if (isLightSurface) 0.11f else 0.22f
     }
-    val shadowArgb = remember(shadowAlpha) { Color.Black.copy(alpha = shadowAlpha).toArgb() }
+    val shadowArgb = remember(shadowBaseColor, shadowAlpha) {
+        shadowBaseColor.copy(alpha = shadowAlpha).toArgb()
+    }
+    val contactShadowArgb = remember(shadowBaseColor, shadowAlpha, isFrosted) {
+        if (isFrosted) shadowBaseColor.copy(alpha = shadowAlpha * 0.55f).toArgb() else 0
+    }
 
     return this.drawWithContent {
         if (size.width > 1f && size.height > 1f) {
-            val outline = shape.createOutline(size, layoutDirection, this)
-            shadowPath.reset()
-            shadowPath.addOutline(outline)
+            val outline = if (
+                shadowOutlineCache.outline != null &&
+                shadowOutlineCache.width == size.width &&
+                shadowOutlineCache.height == size.height &&
+                shadowOutlineCache.layoutDir == layoutDirection &&
+                shadowOutlineCache.shapeRef === shape
+            ) {
+                shadowOutlineCache.outline!!
+            } else {
+                val created = shape.createOutline(size, layoutDirection, this)
+                shadowOutlineCache.width = size.width
+                shadowOutlineCache.height = size.height
+                shadowOutlineCache.layoutDir = layoutDirection
+                shadowOutlineCache.shapeRef = shape
+                shadowOutlineCache.outline = created
+                shadowPath.rewind()
+                shadowPath.addOutline(created)
+                created
+            }
             val androidPath = shadowPath.asAndroidPath()
-
-            shadowPaint.color = shadowArgb
-            shadowPaint.maskFilter = blurMask
+            val uniformRoundRect = (outline as? Outline.Rounded)?.roundRect?.takeIf { rr ->
+                val rx = rr.topLeftCornerRadius.x
+                val ry = rr.topLeftCornerRadius.y
+                rx == rr.topRightCornerRadius.x &&
+                    rx == rr.bottomRightCornerRadius.x &&
+                    rx == rr.bottomLeftCornerRadius.x &&
+                    ry == rr.topRightCornerRadius.y &&
+                    ry == rr.bottomRightCornerRadius.y &&
+                    ry == rr.bottomLeftCornerRadius.y
+            }
 
             drawIntoCanvas { canvas ->
                 canvas.nativeCanvas.withSave {
                     clipOutPath(androidPath)
-                    translate(0f, offsetYPx)
-                    if (outline is Outline.Rounded) {
-                        val rr = outline.roundRect
-                        val rx = rr.topLeftCornerRadius.x
-                        val ry = rr.topLeftCornerRadius.y
-                        val uniformCorners =
-                            rx == rr.topRightCornerRadius.x &&
-                                rx == rr.bottomRightCornerRadius.x &&
-                                rx == rr.bottomLeftCornerRadius.x &&
-                                ry == rr.topRightCornerRadius.y &&
-                                ry == rr.bottomRightCornerRadius.y &&
-                                ry == rr.bottomLeftCornerRadius.y
-                        if (uniformCorners) {
-                            drawRoundRect(rr.left, rr.top, rr.right, rr.bottom, rx, ry, shadowPaint)
+
+                    // 1) Ambient elevation shadow
+                    shadowPaint.color = shadowArgb
+                    shadowPaint.maskFilter = blurMask
+                    withSave {
+                        translate(0f, offsetYPx)
+                        if (uniformRoundRect != null) {
+                            drawRoundRect(
+                                uniformRoundRect.left,
+                                uniformRoundRect.top,
+                                uniformRoundRect.right,
+                                uniformRoundRect.bottom,
+                                uniformRoundRect.topLeftCornerRadius.x,
+                                uniformRoundRect.topLeftCornerRadius.y,
+                                shadowPaint,
+                            )
                         } else {
                             drawPath(androidPath, shadowPaint)
                         }
-                    } else {
-                        drawPath(androidPath, shadowPaint)
+                    }
+
+                    // 2) Tight contact shadow for 3D Frosted grounding
+                    if (isFrosted && contactShadowArgb != 0) {
+                        shadowPaint.color = contactShadowArgb
+                        shadowPaint.maskFilter = contactBlurMask
+                        withSave {
+                            translate(0f, contactOffsetYPx)
+                            if (uniformRoundRect != null) {
+                                drawRoundRect(
+                                    uniformRoundRect.left,
+                                    uniformRoundRect.top,
+                                    uniformRoundRect.right,
+                                    uniformRoundRect.bottom,
+                                    uniformRoundRect.topLeftCornerRadius.x,
+                                    uniformRoundRect.topLeftCornerRadius.y,
+                                    shadowPaint,
+                                )
+                            } else {
+                                drawPath(androidPath, shadowPaint)
+                            }
+                        }
                     }
                 }
             }
@@ -590,48 +728,220 @@ private fun Modifier.iosGlassDropShadow(
 }
 
 /**
- * Draws a discreet dual-tone 3D beveled lip (subtle top specular transitioning to a
- * soft underside edge) for [GlassStyle.FROSTED]. Rotates its lighting axis smoothly
- * with [tiltDeltaState] strictly in the draw phase (zero recompositions, zero backdrop re-blur).
+ * Renders the 3D frosted surface lighting & physically inset chamfered inner bevel for
+ * [GlassStyle.FROSTED], strictly in the GPU draw phase AFTER [drawBackdrop] (so 50 Hz
+ * gyroscope updates never re-compose or re-record the backdrop blur):
+ * - Pre-content: subtle tilt-reactive 3D surface volume gradient behind labels/icons.
+ * - Post-content: concentric inset chamfered lip (`~1.35dp` inward from the outer AGSL rim)
+ *   so outer specular edge and inner glass thickness never collide.
  */
+@Composable
 private fun Modifier.frosted3DBevelRim(
     shape: Shape,
     isLightSurface: Boolean,
     intensity: Float,
     tiltDeltaState: State<Float>,
     reactive: Boolean,
-): Modifier = drawWithContent {
-    drawContent()
-    if (intensity <= 0f || size.height <= 0f || size.width <= 0f) return@drawWithContent
-    val outline = shape.createOutline(size, layoutDirection, this)
-    val topAlpha = ((if (isLightSurface) 0.30f else 0.20f) * intensity).coerceIn(0f, 0.42f)
-    val midAlpha = ((if (isLightSurface) 0.08f else 0.05f) * intensity).coerceIn(0f, 0.16f)
-    val bottomAlpha = ((if (isLightSurface) 0.17f else 0.18f) * intensity).coerceIn(0f, 0.28f)
-    val shadowColor = if (isLightSurface) LightModeRefractiveInk else Color.Black
+    reactiveSurface: Boolean,
+): Modifier {
+    val outerPath = remember { Path() }
+    val innerBevelPath = remember { Path() }
+    val shaderMatrix = remember { android.graphics.Matrix() }
+    val volumePaint = remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.FILL
+        }
+    }
+    val bevelPaint = remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+        }
+    }
+    val density = LocalDensity.current
+    val strokeWidthPx = with(density) { FrostedBevelStrokeWidth.toPx() }
+    val insetPx = with(density) { FrostedInnerBevelInset.toPx() }
 
-    val tiltDeg = if (reactive) tiltDeltaState.value * 0.65f else 0f
-    val rad = (tiltDeg * (PI / 180.0)).toFloat()
-    val cx = size.width * 0.5f
-    val cy = size.height * 0.5f
-    val halfDiag = maxOf(size.height, size.width * 0.45f) * 0.5f
-    val dx = sin(rad) * halfDiag
-    val dy = cos(rad) * halfDiag
+    val volumeShader = remember(isLightSurface) {
+        if (isLightSurface) {
+            android.graphics.LinearGradient(
+                0f, -1f, 0f, 1f,
+                intArrayOf(
+                    Color.White.copy(alpha = 0.28f).toArgb(),
+                    Color.White.copy(alpha = 0.09f).toArgb(),
+                    0,
+                    LightModeRefractiveInk.copy(alpha = 0.035f).toArgb(),
+                    LightModeRefractiveInk.copy(alpha = 0.075f).toArgb(),
+                ),
+                floatArrayOf(0.00f, 0.26f, 0.58f, 0.85f, 1.00f),
+                android.graphics.Shader.TileMode.CLAMP,
+            )
+        } else {
+            android.graphics.LinearGradient(
+                0f, -1f, 0f, 1f,
+                intArrayOf(
+                    Color.White.copy(alpha = 0.16f).toArgb(),
+                    Color.White.copy(alpha = 0.045f).toArgb(),
+                    0,
+                    DarkModeRefractiveShade.copy(alpha = 0.08f).toArgb(),
+                    DarkModeRefractiveShade.copy(alpha = 0.17f).toArgb(),
+                ),
+                floatArrayOf(0.00f, 0.24f, 0.60f, 0.86f, 1.00f),
+                android.graphics.Shader.TileMode.CLAMP,
+            )
+        }
+    }
 
-    val bevelBrush = Brush.linearGradient(
-        colorStops = arrayOf(
-            0.0f to Color.White.copy(alpha = topAlpha),
-            0.28f to Color.White.copy(alpha = midAlpha),
-            0.62f to shadowColor.copy(alpha = bottomAlpha * 0.36f),
-            1.0f to shadowColor.copy(alpha = bottomAlpha),
-        ),
-        start = Offset(cx - dx, cy - dy),
-        end = Offset(cx + dx, cy + dy),
-    )
-    drawOutline(
-        outline = outline,
-        brush = bevelBrush,
-        style = Stroke(width = FrostedBevelStrokeWidth.toPx()),
-    )
+    val topAlpha = ((if (isLightSurface) 0.34f else 0.24f) * intensity).coerceIn(0f, 0.46f)
+    val midAlpha = ((if (isLightSurface) 0.09f else 0.06f) * intensity).coerceIn(0f, 0.18f)
+    val bottomAlpha = ((if (isLightSurface) 0.16f else 0.20f) * intensity).coerceIn(0f, 0.30f)
+    val bevelShadowColor = if (isLightSurface) LightModeRefractiveInk else DarkModeRefractiveShade
+    val bevelShader = remember(topAlpha, midAlpha, bottomAlpha, isLightSurface) {
+        android.graphics.LinearGradient(
+            0f, -1f, 0f, 1f,
+            intArrayOf(
+                Color.White.copy(alpha = topAlpha).toArgb(),
+                Color.White.copy(alpha = midAlpha).toArgb(),
+                bevelShadowColor.copy(alpha = bottomAlpha * 0.34f).toArgb(),
+                bevelShadowColor.copy(alpha = bottomAlpha).toArgb(),
+            ),
+            floatArrayOf(0.0f, 0.26f, 0.64f, 1.0f),
+            android.graphics.Shader.TileMode.CLAMP,
+        )
+    }
+    val outlineCache = remember {
+        object {
+            var width: Float = -1f
+            var height: Float = -1f
+            var layoutDir: LayoutDirection? = null
+            var shapeRef: Shape? = null
+            var hasInsetBevel: Boolean = false
+            var valid: Boolean = false
+        }
+    }
+
+    return this.drawWithContent {
+        if (size.height <= 1f || size.width <= 1f) {
+            drawContent()
+            return@drawWithContent
+        }
+        if (
+            !outlineCache.valid ||
+            outlineCache.width != size.width ||
+            outlineCache.height != size.height ||
+            outlineCache.layoutDir != layoutDirection ||
+            outlineCache.shapeRef !== shape
+        ) {
+            val outline = shape.createOutline(size, layoutDirection, this)
+            outerPath.rewind()
+            outerPath.addOutline(outline)
+            innerBevelPath.rewind()
+            var builtInset = false
+            if (size.width > insetPx * 4f && size.height > insetPx * 4f) {
+                when (outline) {
+                    is Outline.Rounded -> {
+                        val rr = outline.roundRect
+                        val l = rr.left + insetPx
+                        val t = rr.top + insetPx
+                        val r = rr.right - insetPx
+                        val b = rr.bottom - insetPx
+                        if (r > l && b > t) {
+                            innerBevelPath.addRoundRect(
+                                RoundRect(
+                                    left = l,
+                                    top = t,
+                                    right = r,
+                                    bottom = b,
+                                    topLeftCornerRadius = CornerRadius(
+                                        (rr.topLeftCornerRadius.x - insetPx).coerceAtLeast(0f),
+                                        (rr.topLeftCornerRadius.y - insetPx).coerceAtLeast(0f),
+                                    ),
+                                    topRightCornerRadius = CornerRadius(
+                                        (rr.topRightCornerRadius.x - insetPx).coerceAtLeast(0f),
+                                        (rr.topRightCornerRadius.y - insetPx).coerceAtLeast(0f),
+                                    ),
+                                    bottomRightCornerRadius = CornerRadius(
+                                        (rr.bottomRightCornerRadius.x - insetPx).coerceAtLeast(0f),
+                                        (rr.bottomRightCornerRadius.y - insetPx).coerceAtLeast(0f),
+                                    ),
+                                    bottomLeftCornerRadius = CornerRadius(
+                                        (rr.bottomLeftCornerRadius.x - insetPx).coerceAtLeast(0f),
+                                        (rr.bottomLeftCornerRadius.y - insetPx).coerceAtLeast(0f),
+                                    ),
+                                )
+                            )
+                            builtInset = true
+                        }
+                    }
+                    is Outline.Rectangle -> {
+                        val rc = outline.rect
+                        val l = rc.left + insetPx
+                        val t = rc.top + insetPx
+                        val r = rc.right - insetPx
+                        val b = rc.bottom - insetPx
+                        if (r > l && b > t) {
+                            innerBevelPath.addRect(Rect(l, t, r, b))
+                            builtInset = true
+                        }
+                    }
+                    is Outline.Generic -> {
+                        innerBevelPath.addOutline(outline)
+                        builtInset = true
+                    }
+                }
+            }
+            outlineCache.width = size.width
+            outlineCache.height = size.height
+            outlineCache.layoutDir = layoutDirection
+            outlineCache.shapeRef = shape
+            outlineCache.hasInsetBevel = builtInset
+            outlineCache.valid = true
+        }
+
+        val tiltDeg = if (reactive) tiltDeltaState.value * 0.65f else 0f
+        val cx = size.width * 0.5f
+        val cy = size.height * 0.5f
+        val halfDiag = maxOf(size.height, size.width * 0.45f) * 0.5f
+        val androidOuterPath = outerPath.asAndroidPath()
+
+        // 1) 3D frosted surface volume (drawn BEHIND labels/icons).
+        //    Solo rota con el giroscopio si el usuario activó la luz directa en superficie;
+        //    de lo contrario mantiene un relieve vertical estático y solo giran los biseles.
+        shaderMatrix.reset()
+        if (reactiveSurface && tiltDeg != 0f) {
+            shaderMatrix.postScale(halfDiag, halfDiag)
+            shaderMatrix.postRotate(-tiltDeg)
+            shaderMatrix.postTranslate(cx, cy)
+        } else {
+            shaderMatrix.postScale(1f, cy)
+            shaderMatrix.postTranslate(cx, cy)
+        }
+        volumeShader.setLocalMatrix(shaderMatrix)
+        volumePaint.shader = volumeShader
+        drawIntoCanvas { canvas ->
+            canvas.nativeCanvas.withClip(androidOuterPath) {
+                drawRect(0f, 0f, size.width, size.height, volumePaint)
+            }
+        }
+
+        drawContent()
+
+        // 2) Physically inset chamfered inner bevel (drawn cleanly inside the outer AGSL rim)
+        if (intensity > 0f && outlineCache.hasInsetBevel) {
+            shaderMatrix.reset()
+            shaderMatrix.postScale(halfDiag, halfDiag)
+            if (tiltDeg != 0f) shaderMatrix.postRotate(-tiltDeg)
+            shaderMatrix.postTranslate(cx, cy)
+            bevelShader.setLocalMatrix(shaderMatrix)
+            bevelPaint.strokeWidth = strokeWidthPx
+            bevelPaint.shader = bevelShader
+            val androidInnerPath = innerBevelPath.asAndroidPath()
+            drawIntoCanvas { canvas ->
+                canvas.nativeCanvas.withClip(androidOuterPath) {
+                    drawPath(androidInnerPath, bevelPaint)
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -671,11 +981,23 @@ private fun Modifier.iosGlassRimAndSheen(
             var sweepCy: Float = -1f
             var sweepColorArgb: Int = 0
             var sweepIsLight: Boolean = false
+            var sweepAmbientAlpha: Float = -1f
+            var sweepPeakAlpha: Float = -1f
+            var sweepShadowAlpha: Float = -1f
+            var sheenShader: android.graphics.LinearGradient? = null
+            var sheenColorArgb: Int = 0
+            var sheenIsLight: Boolean = false
+            var sheenPeakAlpha: Float = -1f
         }
     }
     val rimPaint = remember {
         android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             style = android.graphics.Paint.Style.STROKE
+        }
+    }
+    val sheenPaint = remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.FILL
         }
     }
     val shaderHolder = remember {
@@ -689,26 +1011,23 @@ private fun Modifier.iosGlassRimAndSheen(
     val density = LocalDensity.current
     val rimWidthDp = if (isFrosted) IosFrostedRimWidth else IosLiquidRimWidth
     val rimWidthPx = with(density) { rimWidthDp.toPx() }
-    val rimBlurPx = with(density) { IosRimBlurRadius.toPx() }
-    val rimBlurMask = remember(rimBlurPx) {
-        if (rimBlurPx > 0.25f) BlurMaskFilter(rimBlurPx, BlurMaskFilter.Blur.NORMAL) else null
-    }
+    val rimBlurMask: BlurMaskFilter? = null
 
-    val falloff = if (isFrosted) 2.1f else 2.4f
+    val falloff = if (isFrosted) 2.0f else 2.4f
     val baseAmbientAlpha = if (isFrosted) {
-        if (isLightSurface) 0.12f else 0.07f
+        if (isLightSurface) 0.13f else 0.08f
     } else {
         if (isLightSurface) 0.14f else 0.08f
     }
     val basePeakAlpha = if (isFrosted) {
-        if (isLightSurface) 0.48f else 0.38f
+        if (isLightSurface) 0.52f else 0.42f
     } else {
         if (isLightSurface) 0.58f else 0.46f
     }
     val baseShadowAlpha = if (!isLightSurface) {
         0f
     } else if (isFrosted) {
-        0.17f
+        0.16f
     } else {
         0.19f
     }
@@ -758,41 +1077,61 @@ private fun Modifier.iosGlassRimAndSheen(
 
         if (reactive && surfaceSheenEnabled) {
             // 1) Luz directa opcional deslizándose suavemente sobre la superficie del cristal
+            //    (LinearGradient en espacio unitario [-1, 1] + Matrix mutable = 0 asignaciones a 50 Hz)
             val normShift = (tiltDeg / GyroMaxTiltDeltaDegrees).coerceIn(-1f, 1f)
             val bandShiftX = normShift * size.width * 0.36f
             val bandShiftY = normShift * size.height * 0.22f
-            val sheenHalfSpanX = size.width * 0.42f
-            val sheenHalfSpanY = size.height * 0.55f
-            val sheenBrush = if (isLightSurface) {
-                Brush.linearGradient(
-                    colorStops = arrayOf(
-                        0.00f to Color.Transparent,
-                        0.28f to LightModeRefractiveInk.copy(alpha = 0.04f),
-                        0.43f to rimColor.copy(alpha = sheenPeakAlpha * 0.68f),
-                        0.50f to rimColor.copy(alpha = sheenPeakAlpha),
-                        0.57f to rimColor.copy(alpha = sheenPeakAlpha * 0.68f),
-                        0.72f to LightModeRefractiveInk.copy(alpha = 0.04f),
-                        1.00f to Color.Transparent,
-                    ),
-                    start = Offset(cx + bandShiftX - sheenHalfSpanX, cy + bandShiftY - sheenHalfSpanY),
-                    end = Offset(cx + bandShiftX + sheenHalfSpanX, cy + bandShiftY + sheenHalfSpanY),
-                )
+            val sheenHalfSpanX = (size.width * 0.42f).coerceAtLeast(1f)
+            val sheenHalfSpanY = (size.height * 0.55f).coerceAtLeast(1f)
+            val sheenColorArgb = rimColor.toArgb()
+            val cachedSheen = if (
+                outlineCache.sheenShader != null &&
+                outlineCache.sheenColorArgb == sheenColorArgb &&
+                outlineCache.sheenIsLight == isLightSurface &&
+                outlineCache.sheenPeakAlpha == sheenPeakAlpha
+            ) {
+                outlineCache.sheenShader!!
             } else {
-                Brush.linearGradient(
-                    colorStops = arrayOf(
-                        0.00f to Color.Transparent,
-                        0.36f to rimColor.copy(alpha = sheenPeakAlpha * 0.40f),
-                        0.50f to rimColor.copy(alpha = sheenPeakAlpha),
-                        0.64f to rimColor.copy(alpha = sheenPeakAlpha * 0.40f),
-                        1.00f to Color.Transparent,
-                    ),
-                    start = Offset(cx + bandShiftX - sheenHalfSpanX, cy + bandShiftY - sheenHalfSpanY),
-                    end = Offset(cx + bandShiftX + sheenHalfSpanX, cy + bandShiftY + sheenHalfSpanY),
-                )
+                val created = if (isLightSurface) {
+                    val inkSoft = LightModeRefractiveInk.copy(alpha = 0.04f).toArgb()
+                    val shoulder = rimColor.copy(alpha = sheenPeakAlpha * 0.68f).toArgb()
+                    val peak = rimColor.copy(alpha = sheenPeakAlpha).toArgb()
+                    android.graphics.LinearGradient(
+                        -1f, -1f, 1f, 1f,
+                        intArrayOf(0, inkSoft, shoulder, peak, shoulder, inkSoft, 0),
+                        floatArrayOf(0.00f, 0.28f, 0.43f, 0.50f, 0.57f, 0.72f, 1.00f),
+                        android.graphics.Shader.TileMode.CLAMP,
+                    )
+                } else {
+                    val shoulder = rimColor.copy(alpha = sheenPeakAlpha * 0.40f).toArgb()
+                    val peak = rimColor.copy(alpha = sheenPeakAlpha).toArgb()
+                    android.graphics.LinearGradient(
+                        -1f, -1f, 1f, 1f,
+                        intArrayOf(0, shoulder, peak, shoulder, 0),
+                        floatArrayOf(0.00f, 0.36f, 0.50f, 0.64f, 1.00f),
+                        android.graphics.Shader.TileMode.CLAMP,
+                    )
+                }
+                outlineCache.sheenShader = created
+                outlineCache.sheenColorArgb = sheenColorArgb
+                outlineCache.sheenIsLight = isLightSurface
+                outlineCache.sheenPeakAlpha = sheenPeakAlpha
+                created
             }
 
-            clipPath(clipPath) {
-                drawRect(brush = sheenBrush, size = size)
+            shaderMatrix.reset()
+            shaderMatrix.setScale(sheenHalfSpanX, sheenHalfSpanY)
+            shaderMatrix.postTranslate(cx + bandShiftX, cy + bandShiftY)
+            cachedSheen.setLocalMatrix(shaderMatrix)
+            sheenPaint.shader = cachedSheen
+
+            val androidClip = clipPath.asAndroidPath()
+            drawIntoCanvas { canvas ->
+                val nc = canvas.nativeCanvas
+                nc.save()
+                nc.clipPath(androidClip)
+                nc.drawRect(0f, 0f, size.width, size.height, sheenPaint)
+                nc.restore()
             }
         }
 
@@ -847,7 +1186,10 @@ private fun Modifier.iosGlassRimAndSheen(
                 outlineCache.sweepCx == cx &&
                 outlineCache.sweepCy == cy &&
                 outlineCache.sweepColorArgb == rimColorArgb &&
-                outlineCache.sweepIsLight == isLightSurface
+                outlineCache.sweepIsLight == isLightSurface &&
+                outlineCache.sweepAmbientAlpha == ambientAlpha &&
+                outlineCache.sweepPeakAlpha == peakAlpha &&
+                outlineCache.sweepShadowAlpha == shadowAlpha
             ) {
                 outlineCache.sweepShader!!
             } else {
@@ -877,6 +1219,9 @@ private fun Modifier.iosGlassRimAndSheen(
                     outlineCache.sweepCy = cy
                     outlineCache.sweepColorArgb = rimColorArgb
                     outlineCache.sweepIsLight = isLightSurface
+                    outlineCache.sweepAmbientAlpha = ambientAlpha
+                    outlineCache.sweepPeakAlpha = peakAlpha
+                    outlineCache.sweepShadowAlpha = shadowAlpha
                 }
             }
             shaderMatrix.reset()
@@ -951,8 +1296,11 @@ fun Modifier.liquidGlass(
     val useScaledLayer = resolutionScale < 0.999f
     val blurPx = with(density) { effectiveBlurRadiusDp.dp.toPx() } * resolutionScale
     val saturation = glassSaturation(config.vibrancy)
+    val effectiveSaturation = if (isFrosted) 1f + (saturation - 1f) * 0.72f else saturation
     val lensHeightPx = with(density) { (config.lensHeight * LENS_MAX_DP).dp.toPx() }
     val lensAmountPx = with(density) { (config.lensAmount * LENS_MAX_DP).dp.toPx() }
+    val maxFrostedLensHeightPx = with(density) { FrostedMaxEdgeLensHeightDp.toPx() }
+    val maxFrostedLensAmountPx = with(density) { FrostedMaxEdgeLensAmountDp.toPx() }
 
     val isDark = glassUsesDarkAppearance()
     val baseSurfaceColor = if (isDark) Color(0xFF1E1E22) else Color(0xFFFAFAFA)
@@ -972,12 +1320,12 @@ fun Modifier.liquidGlass(
             .background(fallbackColor.copy(alpha = config.surfaceOpacity.coerceIn(0.1f, 1f)))
     }
 
-    val frostedBrightness = if (isDark) 0.03f else 0.05f
-    val frostedContrast = if (isDark) 0.94f else 0.92f
+    val frostedBrightness = if (isDark) 0.045f else 0.075f
+    val frostedContrast = if (isDark) 0.88f else 0.86f
 
     val glassFade = tween<Color>(GlassThemeFadeMillis)
     val baseAlpha = if (isFrosted) {
-        if (isDark) 0.22f else 0.26f
+        if (isDark) FrostedBaseAlphaDark else FrostedBaseAlphaLight
     } else {
         if (isDark) 0.10f else 0.14f
     }
@@ -999,19 +1347,19 @@ fun Modifier.liquidGlass(
             null
         }
     }
-    val scaledColorFilter = remember(useScaledLayer, isFrosted, saturation, frostedBrightness, frostedContrast) {
+    val scaledColorFilter = remember(useScaledLayer, isFrosted, effectiveSaturation, frostedBrightness, frostedContrast) {
         if (!useScaledLayer) {
             null
         } else if (isFrosted) {
             ColorMatrixColorFilter(
                 buildFrostedColorMatrix(
-                    saturation = saturation,
+                    saturation = effectiveSaturation,
                     brightness = frostedBrightness,
                     contrast = frostedContrast,
                 )
             )
-        } else if (saturation != 1f) {
-            ColorMatrixColorFilter(ColorMatrix().apply { setToSaturation(saturation) })
+        } else if (effectiveSaturation != 1f) {
+            ColorMatrixColorFilter(ColorMatrix().apply { setToSaturation(effectiveSaturation) })
         } else {
             null
         }
@@ -1052,13 +1400,15 @@ fun Modifier.liquidGlass(
     val effectsBlock: BackdropEffectScope.() -> Unit = remember(
         useScaledLayer,
         isFrosted,
-        saturation,
+        effectiveSaturation,
         frostedBrightness,
         frostedContrast,
         blurPx,
         applyEdgeEffects,
         lensHeightPx,
         lensAmountPx,
+        maxFrostedLensHeightPx,
+        maxFrostedLensAmountPx,
         config.depthEffect,
         config.chromaticAberration,
     ) {
@@ -1068,26 +1418,39 @@ fun Modifier.liquidGlass(
                     colorControls(
                         brightness = frostedBrightness,
                         contrast = frostedContrast,
-                        saturation = saturation,
+                        saturation = effectiveSaturation,
                     )
-                } else if (saturation != 1f) {
-                    colorControls(saturation = saturation)
+                } else if (effectiveSaturation != 1f) {
+                    colorControls(saturation = effectiveSaturation)
                 }
                 if (blurPx > 0f) {
                     blur(blurPx)
                 }
             }
-            if (!isFrosted &&
-                applyEdgeEffects &&
+            if (applyEdgeEffects &&
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 (lensHeightPx > 0f || lensAmountPx > 0f)
             ) {
-                lens(
-                    refractionHeight = lensHeightPx,
-                    refractionAmount = lensAmountPx,
-                    depthEffect = config.depthEffect,
-                    chromaticAberration = config.chromaticAberration,
-                )
+                if (isFrosted) {
+                    // Micro-refracción sutil contenida al perímetro (sin aberración cromática)
+                    val edgeHeight = (lensHeightPx * 0.28f).coerceAtMost(maxFrostedLensHeightPx)
+                    val edgeAmount = (lensAmountPx * 0.22f).coerceAtMost(maxFrostedLensAmountPx)
+                    if (edgeHeight > 0.5f && edgeAmount > 0.5f) {
+                        lens(
+                            refractionHeight = edgeHeight,
+                            refractionAmount = edgeAmount,
+                            depthEffect = false,
+                            chromaticAberration = false,
+                        )
+                    }
+                } else {
+                    lens(
+                        refractionHeight = lensHeightPx,
+                        refractionAmount = lensAmountPx,
+                        depthEffect = config.depthEffect,
+                        chromaticAberration = config.chromaticAberration,
+                    )
+                }
             }
         }
     }
@@ -1115,9 +1478,13 @@ fun Modifier.liquidGlass(
         } else if (isFrosted) {
             {
                 InnerShadow(
-                    radius = 7.dp,
-                    offset = DpOffset(0.dp, (-2.2).dp),
-                    color = Color.Black.copy(alpha = if (isLightSurface) 0.12f else 0.22f),
+                    radius = 8.dp,
+                    offset = DpOffset(0.dp, (-2.5).dp),
+                    color = if (isLightSurface) {
+                        LightModeRefractiveInk.copy(alpha = 0.11f)
+                    } else {
+                        DarkModeRefractiveShade.copy(alpha = 0.22f)
+                    },
                 )
             }
         } else {
@@ -1140,13 +1507,19 @@ fun Modifier.liquidGlass(
     val rimIntensity = (callerHighlightScale * (config.highlightOpacity / EdgeHighlightAlpha)).coerceIn(0f, 1.35f)
     val bevelIntensity = (config.highlightOpacity / EdgeHighlightAlpha).coerceIn(0.30f, 1.15f)
 
-    val frostedSheenCache = remember(isDark) {
-        object {
-            var height: Float = -1f
-            var brush: Brush? = null
+    val grainPaint = remember(isFrosted, isLightSurface) {
+        if (!isFrosted) {
+            null
+        } else {
+            FrostedGrainCache.getShader()?.let { shader ->
+                android.graphics.Paint().apply {
+                    this.shader = shader
+                    this.alpha = if (isLightSurface) 16 else 22
+                }
+            }
         }
     }
-    val surfaceBlock: DrawScope.() -> Unit = remember(animBaseColor, animTintColor, isFrosted, isDark, frostedSheenCache) {
+    val surfaceBlock: DrawScope.() -> Unit = remember(animBaseColor, animTintColor, grainPaint) {
         {
             if (animBaseColor.value.alpha > 0f) {
                 drawRect(color = animBaseColor.value, size = size)
@@ -1154,27 +1527,10 @@ fun Modifier.liquidGlass(
             if (animTintColor.value.alpha > 0f) {
                 drawRect(color = animTintColor.value, size = size)
             }
-            if (isFrosted && size.height > 0f) {
-                // Brillo especular 3D superior y profundidad inferior sutiles cacheados por altura
-                val bevelSheenBrush = if (frostedSheenCache.brush != null && frostedSheenCache.height == size.height) {
-                    frostedSheenCache.brush!!
-                } else {
-                    Brush.verticalGradient(
-                        colorStops = arrayOf(
-                            0.00f to Color.White.copy(alpha = if (isDark) 0.15f else 0.26f),
-                            0.22f to Color.White.copy(alpha = if (isDark) 0.04f else 0.08f),
-                            0.58f to Color.Transparent,
-                            0.86f to Color.Black.copy(alpha = if (isDark) 0.06f else 0.03f),
-                            1.00f to Color.Black.copy(alpha = if (isDark) 0.15f else 0.08f),
-                        ),
-                        startY = 0f,
-                        endY = size.height,
-                    ).also {
-                        frostedSheenCache.height = size.height
-                        frostedSheenCache.brush = it
-                    }
+            if (grainPaint != null && size.width > 0f && size.height > 0f) {
+                drawIntoCanvas { canvas ->
+                    canvas.nativeCanvas.drawRect(0f, 0f, size.width, size.height, grainPaint)
                 }
-                drawRect(brush = bevelSheenBrush, size = size)
             }
         }
     }
@@ -1212,6 +1568,7 @@ fun Modifier.liquidGlass(
                 intensity = bevelIntensity,
                 tiltDeltaState = tiltDeltaState,
                 reactive = reactiveBevel,
+                reactiveSurface = reactiveBevel && config.gyroscopeSurfaceSheenEnabled,
             )
         } else {
             Modifier

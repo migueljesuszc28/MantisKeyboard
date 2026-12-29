@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
+import android.media.ExifInterface
 import android.net.Uri
 import android.util.AttributeSet
 import android.view.GestureDetector
@@ -23,6 +24,8 @@ class CropImageView(context: Context, attrs: AttributeSet? = null) : View(contex
 
     private var bitmap: Bitmap? = null
     private val matrix = Matrix()
+    private val matrixValues = FloatArray(9)
+    private val mappedImageRect = RectF()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val dimOverlayColor = "#AA000000".toColorInt()
 
@@ -31,12 +34,16 @@ class CropImageView(context: Context, attrs: AttributeSet? = null) : View(contex
     private val scaleDetector =
         ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
-                matrix.postScale(
-                    detector.scaleFactor,
-                    detector.scaleFactor,
-                    detector.focusX,
-                    detector.focusY
-                )
+                val b = bitmap ?: return false
+                if (b.isRecycled || cropRect.isEmpty) return false
+                val minScale = max(cropRect.width() / b.width, cropRect.height() / b.height)
+                val maxScale = minScale * 6f
+                matrix.getValues(matrixValues)
+                val currentScale = matrixValues[Matrix.MSCALE_X].coerceAtLeast(0.0001f)
+                val targetScale = (currentScale * detector.scaleFactor).coerceIn(minScale, maxScale)
+                val clampedFactor = targetScale / currentScale
+                matrix.postScale(clampedFactor, clampedFactor, detector.focusX, detector.focusY)
+                clampTranslationToCropRect()
                 invalidate()
                 return true
             }
@@ -51,6 +58,7 @@ class CropImageView(context: Context, attrs: AttributeSet? = null) : View(contex
                 distanceY: Float
             ): Boolean {
                 matrix.postTranslate(-distanceX, -distanceY)
+                clampTranslationToCropRect()
                 invalidate()
                 return true
             }
@@ -62,11 +70,8 @@ class CropImageView(context: Context, attrs: AttributeSet? = null) : View(contex
         })
 
     fun setImageBitmap(newBitmap: Bitmap?) {
-        val oldBitmap = bitmap
+        // En API 26+, soltar la referencia permite al GC liberar sin carreras contra createCroppedBitmapAsync
         bitmap = newBitmap
-        if (oldBitmap != null && oldBitmap !== newBitmap && !oldBitmap.isRecycled) {
-            oldBitmap.recycle()
-        }
         centerImage()
         invalidate()
     }
@@ -95,6 +100,29 @@ class CropImageView(context: Context, attrs: AttributeSet? = null) : View(contex
         val dx = cropRect.left + (cropRect.width() - b.width * scale) / 2f
         val dy = cropRect.top + (cropRect.height() - b.height * scale) / 2f
         matrix.postTranslate(dx, dy)
+        clampTranslationToCropRect()
+    }
+
+    private fun clampTranslationToCropRect() {
+        val b = bitmap ?: return
+        if (b.isRecycled || cropRect.isEmpty) return
+        mappedImageRect.set(0f, 0f, b.width.toFloat(), b.height.toFloat())
+        matrix.mapRect(mappedImageRect)
+        var dx = 0f
+        var dy = 0f
+        if (mappedImageRect.left > cropRect.left) {
+            dx = cropRect.left - mappedImageRect.left
+        } else if (mappedImageRect.right < cropRect.right) {
+            dx = cropRect.right - mappedImageRect.right
+        }
+        if (mappedImageRect.top > cropRect.top) {
+            dy = cropRect.top - mappedImageRect.top
+        } else if (mappedImageRect.bottom < cropRect.bottom) {
+            dy = cropRect.bottom - mappedImageRect.bottom
+        }
+        if (dx != 0f || dy != 0f) {
+            matrix.postTranslate(dx, dy)
+        }
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
@@ -104,11 +132,8 @@ class CropImageView(context: Context, attrs: AttributeSet? = null) : View(contex
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
-        val oldBitmap = bitmap
+        // No reciclar explícitamente aquí: una coroutine createCroppedBitmapAsync() en curso podría estar leyendo el bitmap.
         bitmap = null
-        if (oldBitmap != null && !oldBitmap.isRecycled) {
-            oldBitmap.recycle()
-        }
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -149,21 +174,50 @@ class CropImageView(context: Context, attrs: AttributeSet? = null) : View(contex
                 }
 
                 var sampleSize = 1
-                if (boundsOptions.outWidth > maxDim || boundsOptions.outHeight > maxDim) {
-                    val halfW = boundsOptions.outWidth / 2
-                    val halfH = boundsOptions.outHeight / 2
-                    while ((halfW / sampleSize) >= maxDim && (halfH / sampleSize) >= maxDim) {
-                        sampleSize *= 2
-                    }
+                while ((boundsOptions.outWidth / sampleSize) > maxDim ||
+                    (boundsOptions.outHeight / sampleSize) > maxDim
+                ) {
+                    sampleSize *= 2
                 }
 
                 val decodeOptions = BitmapFactory.Options().apply {
                     inSampleSize = sampleSize
                     inPreferredConfig = Bitmap.Config.ARGB_8888
                 }
-                context.contentResolver.openInputStream(uri)?.use { stream ->
+                val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
                     BitmapFactory.decodeStream(stream, null, decodeOptions)
+                } ?: return null
+
+                val orientation = try {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        ExifInterface(stream).getAttributeInt(
+                            ExifInterface.TAG_ORIENTATION,
+                            ExifInterface.ORIENTATION_NORMAL
+                        )
+                    } ?: ExifInterface.ORIENTATION_NORMAL
+                } catch (_: Exception) {
+                    ExifInterface.ORIENTATION_NORMAL
                 }
+
+                val exifMatrix = Matrix()
+                when (orientation) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> exifMatrix.postRotate(90f)
+                    ExifInterface.ORIENTATION_ROTATE_180 -> exifMatrix.postRotate(180f)
+                    ExifInterface.ORIENTATION_ROTATE_270 -> exifMatrix.postRotate(270f)
+                    ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> exifMatrix.postScale(-1f, 1f)
+                    ExifInterface.ORIENTATION_FLIP_VERTICAL -> exifMatrix.postScale(1f, -1f)
+                    ExifInterface.ORIENTATION_TRANSPOSE -> {
+                        exifMatrix.postRotate(90f)
+                        exifMatrix.postScale(-1f, 1f)
+                    }
+                    ExifInterface.ORIENTATION_TRANSVERSE -> {
+                        exifMatrix.postRotate(270f)
+                        exifMatrix.postScale(-1f, 1f)
+                    }
+                    else -> return decoded
+                }
+
+                Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, exifMatrix, true)
             } catch (e: Exception) {
                 e.printStackTrace()
                 null

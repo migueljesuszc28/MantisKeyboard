@@ -72,8 +72,10 @@ fun CredentialsPanel(
     val currentLocaleFlow = remember(viewModel) { viewModel?.currentLocale ?: MutableStateFlow("es") }
     val currentLocale by currentLocaleFlow.collectAsState("es")
 
-    val searchQuery by (viewModel?.credentialsSearchQuery ?: MutableStateFlow("")).collectAsState()
-    val isCredentialsSearchActive by (viewModel?.isCredentialsSearchActive ?: MutableStateFlow(false)).collectAsState()
+    val searchQueryFlow = remember(viewModel) { viewModel?.credentialsSearchQuery ?: MutableStateFlow("") }
+    val searchQuery by searchQueryFlow.collectAsState()
+    val isCredentialsSearchActiveFlow = remember(viewModel) { viewModel?.isCredentialsSearchActive ?: MutableStateFlow(false) }
+    val isCredentialsSearchActive by isCredentialsSearchActiveFlow.collectAsState()
     val effectiveInlineSearch = isCredentialsSearchActive || isInlineSlot
 
     val filteredCredentials = remember(credentials, searchQuery) {
@@ -169,11 +171,12 @@ fun CredentialsPanel(
                 .background(Color.Transparent)
         ) {
             // Capa del Backdrop registrada para capturar y difuminar dinámicamente las tarjetas al hacer scroll
-            Box(
+            val canRecordScrollBackdrop = com.example.mantiskeyboard.ui.component.canRecordGlassBackdrop(glassConfig)
+        Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .then(
-                        if (glassConfig.globalEnabled) Modifier.layerBackdrop(scrollBackdrop) else Modifier
+                        if (canRecordScrollBackdrop) Modifier.layerBackdrop(scrollBackdrop) else Modifier
                     )
             ) {
                 val credentialsUiState = when {
@@ -610,7 +613,8 @@ fun CredentialKeyboardCard(
                             text = item.username,
                             color = effectiveBtnContentColor,
                             fontSize = 12.sp,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                         )
                     }
                 }

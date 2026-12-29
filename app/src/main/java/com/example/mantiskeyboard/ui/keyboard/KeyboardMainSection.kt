@@ -266,7 +266,7 @@ fun KeyboardMainSection(
                 view.setCustomKeyboardHeight(overrideHeight)
             }
             val isKeyboardInteractive = keyboardVisible && !isResizeMode
-            if (!isKeyboardInteractive) {
+            if (view.isEnabled && !isKeyboardInteractive) {
                 view.clearTransientTouchState(dismissPopups = true)
             }
             view.isEnabled = isKeyboardInteractive

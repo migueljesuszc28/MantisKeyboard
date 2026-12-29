@@ -308,9 +308,10 @@ object ThemeUtils {
                         }
                     }
                 }
-            } catch (_: Exception) {
-            } finally {
                 transientDataMigrated = true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
             }
         }
     }
@@ -1221,17 +1222,24 @@ object ThemeUtils {
     }
 
     suspend fun saveCustomTheme(context: Context, theme: KeyboardTheme) {
+        saveCustomThemesBatch(context, listOf(theme))
+    }
+
+    suspend fun saveCustomThemesBatch(context: Context, themes: List<KeyboardTheme>) {
+        if (themes.isEmpty()) return
         context.dataStore.edit { prefs ->
             val customThemesJson = prefs[CUSTOM_THEMES] ?: "[]"
             val customThemes: MutableList<KeyboardTheme> = try {
                 json.decodeFromString<List<KeyboardTheme>>(customThemesJson).toMutableList()
             } catch (_: Exception) { mutableListOf() }
 
-            val existingIndex = customThemes.indexOfFirst { it.id == theme.id }
-            if (existingIndex >= 0) {
-                customThemes[existingIndex] = theme
-            } else {
-                customThemes.add(theme)
+            themes.forEach { theme ->
+                val existingIndex = customThemes.indexOfFirst { it.id == theme.id }
+                if (existingIndex >= 0) {
+                    customThemes[existingIndex] = theme
+                } else {
+                    customThemes.add(theme)
+                }
             }
 
             prefs[CUSTOM_THEMES] = json.encodeToString(customThemes)
@@ -1316,7 +1324,7 @@ object ThemeUtils {
             if ((options.outHeight > maxDim) || (options.outWidth > maxDim)) {
                 val halfHeight = options.outHeight / 2
                 val halfWidth = options.outWidth / 2
-                while ((halfHeight / inSampleSize >= maxDim) && (halfWidth / inSampleSize >= maxDim)) {
+                while ((halfHeight / inSampleSize >= maxDim) || (halfWidth / inSampleSize >= maxDim)) {
                     inSampleSize *= 2
                 }
             }
@@ -1345,9 +1353,10 @@ object ThemeUtils {
         val blurred = if (small !== bitmap && small.isMutable && small.config == Bitmap.Config.ARGB_8888) {
             small
         } else {
-            small.copy(Bitmap.Config.ARGB_8888, true).also {
-                if (small !== bitmap) small.recycle()
-            }
+            val copied = small.copy(Bitmap.Config.ARGB_8888, true)
+            if (copied == null) return small
+            if (small !== bitmap) small.recycle()
+            copied
         }
 
         val r = (radius * scale).toInt().coerceAtLeast(1)
@@ -1782,6 +1791,9 @@ object ThemeUtils {
             prefs.remove(APP_THEME)
             prefs.remove(APP_LANGUAGE)
             prefs.remove(KEYBOARD_THEME)
+            prefs.remove(AUTO_DAY_NIGHT_THEME_ENABLED)
+            prefs.remove(DAY_THEME_ID)
+            prefs.remove(NIGHT_THEME_ID)
             prefs.remove(KEYBOARD_LANGUAGE)
             prefs.remove(SECONDARY_LANGUAGE)
             prefs.remove(MULTILINGUAL_ENABLED)
@@ -1803,6 +1815,7 @@ object ThemeUtils {
             prefs.remove(RESET_ON_CLOSE)
             prefs.remove(CLIPBOARD_AUTO_DELETE)
             prefs.remove(CLIPBOARD_EXPIRY_HOURS)
+            prefs.remove(AUTO_COPY_SCREENSHOTS)
             prefs.remove(AUTO_CAPITALIZE)
             prefs.remove(AUTO_CORRECT)
             prefs.remove(GESTURE_TYPING_ENABLED)
@@ -1819,6 +1832,14 @@ object ThemeUtils {
             prefs.remove(LONG_PRESS_DURATION)
             prefs.remove(FUNCTIONS_PANEL_ORDER)
             prefs.remove(SUGGESTIONS_BAR_SHORTCUTS)
+            prefs.remove(FLOATING_KEYBOARD_ENABLED)
+            prefs.remove(FLOATING_KEYBOARD_X)
+            prefs.remove(FLOATING_KEYBOARD_Y)
+            prefs.remove(FLOATING_KEYBOARD_SCALE)
+            prefs.remove(AUTO_FLOATING_IN_MULTIWINDOW)
+            prefs.remove(AUTO_FLOATING_IN_LANDSCAPE)
+            prefs.remove(SPLIT_KEYBOARD_ENABLED)
+            prefs.remove(ONE_HANDED_MODE)
             prefs.remove(GLASS_GLOBAL_ENABLED)
             prefs.remove(GLASS_STYLE)
             prefs.remove(GLASS_BLUR_RADIUS)
@@ -1833,6 +1854,7 @@ object ThemeUtils {
             prefs.remove(GLASS_GYROSCOPE_SURFACE_SHEEN)
             prefs.remove(CUSTOM_FONT_PATH)
         }
+        notifyDynamicColorsChanged()
     }
 
     private val localizedResourcesCache = ConcurrentHashMap<String, Resources>()

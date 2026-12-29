@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -49,14 +50,17 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewModelScope
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
 import com.example.mantiskeyboard.data.model.CredentialItem
 import com.example.mantiskeyboard.data.repository.CredentialsManager
+import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.data.repository.ThemeUtils.enableMaxRefreshRate
 import com.example.mantiskeyboard.ui.component.ExpressiveLoadingScreen
 import com.example.mantiskeyboard.ui.component.LiquidGlassButton
@@ -65,13 +69,21 @@ import com.example.mantiskeyboard.ui.component.LiquidGlassIconButton
 import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.example.mantiskeyboard.ui.theme.MantisKeyboardTheme
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds
+
+sealed interface CredentialsUiEvent {
+    data class ImportSuccess(val count: Int) : CredentialsUiEvent
+    data class ImportError(val message: String?) : CredentialsUiEvent
+    data class GenericError(val message: String?) : CredentialsUiEvent
+}
 
 class CredentialsSettingsViewModel : ViewModel() {
     private val _credentials = MutableStateFlow<List<CredentialItem>>(emptyList())
@@ -83,11 +95,14 @@ class CredentialsSettingsViewModel : ViewModel() {
     private val _isAuthenticated = MutableStateFlow(false)
     val isAuthenticated: StateFlow<Boolean> = _isAuthenticated.asStateFlow()
 
+    private val _events = Channel<CredentialsUiEvent>(Channel.BUFFERED)
+    val events = _events.receiveAsFlow()
+
     fun setAuthenticated(authenticated: Boolean) {
         _isAuthenticated.value = authenticated
     }
 
-    fun loadCredentials(context: Context, onError: ((Throwable) -> Unit)? = null) {
+    fun loadCredentials(context: Context) {
         val appCtx = context.applicationContext
         viewModelScope.launch {
             var isCompleted = false
@@ -101,7 +116,7 @@ class CredentialsSettingsViewModel : ViewModel() {
                 val list = CredentialsManager.getAllCredentials(appCtx)
                 _credentials.value = list
             } catch (t: Throwable) {
-                onError?.invoke(t)
+                _events.trySend(CredentialsUiEvent.GenericError(t.localizedMessage))
             } finally {
                 isCompleted = true
                 loadingJob.cancel()
@@ -110,7 +125,7 @@ class CredentialsSettingsViewModel : ViewModel() {
         }
     }
 
-    fun importCsv(context: Context, uri: Uri, onComplete: (Result<Int>) -> Unit) {
+    fun importCsv(context: Context, uri: Uri) {
         val appCtx = context.applicationContext
         _isLoading.value = true
         viewModelScope.launch {
@@ -119,30 +134,33 @@ class CredentialsSettingsViewModel : ViewModel() {
                 _credentials.value = CredentialsManager.getAllCredentials(appCtx)
             } catch (_: Throwable) {}
             _isLoading.value = false
-            onComplete(result)
+            result.fold(
+                onSuccess = { count -> _events.trySend(CredentialsUiEvent.ImportSuccess(count)) },
+                onFailure = { err -> _events.trySend(CredentialsUiEvent.ImportError(err.localizedMessage)) }
+            )
         }
     }
 
-    fun saveCredential(context: Context, item: CredentialItem, onError: (Throwable) -> Unit) {
+    fun saveCredential(context: Context, item: CredentialItem) {
         val appCtx = context.applicationContext
         viewModelScope.launch {
             try {
                 CredentialsManager.saveCredential(appCtx, item)
                 _credentials.value = CredentialsManager.getAllCredentials(appCtx)
             } catch (t: Throwable) {
-                onError(t)
+                _events.trySend(CredentialsUiEvent.GenericError(t.localizedMessage))
             }
         }
     }
 
-    fun deleteCredential(context: Context, id: String, onError: (Throwable) -> Unit) {
+    fun deleteCredential(context: Context, id: String) {
         val appCtx = context.applicationContext
         viewModelScope.launch {
             try {
                 CredentialsManager.deleteCredential(appCtx, id)
                 _credentials.value = CredentialsManager.getAllCredentials(appCtx)
             } catch (t: Throwable) {
-                onError(t)
+                _events.trySend(CredentialsUiEvent.GenericError(t.localizedMessage))
             }
         }
     }
@@ -152,10 +170,27 @@ class CredentialsSettingsActivity : FragmentActivity() {
 
     private lateinit var importCsvLauncher: ActivityResultLauncher<Array<String>>
     private val viewModel: CredentialsSettingsViewModel by viewModels()
+    private var isLaunchingFilePicker: Boolean = false
+
+    private fun allowedAuthenticators(): Int {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        } else {
+            BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        }
+    }
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(ThemeUtils.getAppLanguageContext(newBase))
+    }
 
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.setFlags(
+            WindowManager.LayoutParams.FLAG_SECURE,
+            WindowManager.LayoutParams.FLAG_SECURE
+        )
         registerSettingsChildTransitions()
         enableMaxRefreshRate()
         enableEdgeToEdge(
@@ -163,18 +198,37 @@ class CredentialsSettingsActivity : FragmentActivity() {
             navigationBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
         )
 
-        importCsvLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-            if (uri != null) {
-                viewModel.importCsv(this@CredentialsSettingsActivity, uri) { result ->
-                    result.fold(
-                        onSuccess = { count ->
-                            Toast.makeText(this@CredentialsSettingsActivity, getString(R.string.toast_credentials_imported, count), Toast.LENGTH_SHORT).show()
-                        },
-                        onFailure = { err ->
-                            Toast.makeText(this@CredentialsSettingsActivity, getString(R.string.toast_import_error, err.localizedMessage), Toast.LENGTH_LONG).show()
-                        }
-                    )
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                viewModel.events.collect { event ->
+                    when (event) {
+                        is CredentialsUiEvent.ImportSuccess ->
+                            Toast.makeText(
+                                this@CredentialsSettingsActivity,
+                                getString(R.string.toast_credentials_imported, event.count),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        is CredentialsUiEvent.ImportError ->
+                            Toast.makeText(
+                                this@CredentialsSettingsActivity,
+                                getString(R.string.toast_import_error, event.message ?: ""),
+                                Toast.LENGTH_LONG
+                            ).show()
+                        is CredentialsUiEvent.GenericError ->
+                            Toast.makeText(
+                                this@CredentialsSettingsActivity,
+                                event.message ?: "Error",
+                                Toast.LENGTH_LONG
+                            ).show()
+                    }
                 }
+            }
+        }
+
+        importCsvLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+            isLaunchingFilePicker = false
+            if (uri != null) {
+                viewModel.importCsv(this@CredentialsSettingsActivity, uri)
             }
         }
 
@@ -264,6 +318,7 @@ class CredentialsSettingsActivity : FragmentActivity() {
                                         if (isAuthenticated) {
                                             LiquidGlassIconButton(
                                                 onClick = {
+                                                    isLaunchingFilePicker = true
                                                     importCsvLauncher.launch(arrayOf("text/comma-separated-values", "text/csv", "application/csv", "text/plain"))
                                                 },
                                                 interactionSource = uploadInteraction,
@@ -480,7 +535,11 @@ class CredentialsSettingsActivity : FragmentActivity() {
                                             }
                                         }
                                     } else {
-                                        items(filteredList, key = { it.id }) { item ->
+                                        items(
+                                items = filteredList,
+                                key = { it.id },
+                                contentType = { "credential_card" }
+                            ) { item ->
                                             Box(
                                                 modifier = Modifier.animateItem(
                                                     placementSpec = spring(
@@ -493,9 +552,7 @@ class CredentialsSettingsActivity : FragmentActivity() {
                                                     item = item,
                                                     onEdit = { editingCredential = item },
                                                     onDelete = {
-                                                        viewModel.deleteCredential(this@CredentialsSettingsActivity, item.id) { err ->
-                                                            Toast.makeText(this@CredentialsSettingsActivity, err.localizedMessage ?: "Error", Toast.LENGTH_LONG).show()
-                                                        }
+                                                        viewModel.deleteCredential(this@CredentialsSettingsActivity, item.id)
                                                     }
                                                 )
                                             }
@@ -515,9 +572,7 @@ class CredentialsSettingsActivity : FragmentActivity() {
                                 editingCredential = null
                             },
                             onSave = { newItem ->
-                                viewModel.saveCredential(this@CredentialsSettingsActivity, newItem) { err ->
-                                    Toast.makeText(this@CredentialsSettingsActivity, err.localizedMessage ?: "Error", Toast.LENGTH_LONG).show()
-                                }
+                                viewModel.saveCredential(this@CredentialsSettingsActivity, newItem)
                                 showAddDialog = false
                                 editingCredential = null
                             }
@@ -529,12 +584,19 @@ class CredentialsSettingsActivity : FragmentActivity() {
         }
     }
 
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations && !isLaunchingFilePicker) {
+            viewModel.setAuthenticated(false)
+        }
+    }
+
     private fun checkAndAuthenticate() {
         val biometricManager = BiometricManager.from(this)
-        val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        val authenticators = allowedAuthenticators()
 
         when (biometricManager.canAuthenticate(authenticators)) {
-            BiometricManager.BIOMETRIC_SUCCESS -> showBiometricPrompt()
+            BiometricManager.BIOMETRIC_SUCCESS -> showBiometricPrompt(authenticators)
             BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> {
                 viewModel.setAuthenticated(true)
                 loadCredentials()
@@ -546,7 +608,7 @@ class CredentialsSettingsActivity : FragmentActivity() {
         }
     }
 
-    private fun showBiometricPrompt() {
+    private fun showBiometricPrompt(authenticators: Int) {
         val executor = ContextCompat.getMainExecutor(this)
         val biometricPrompt = BiometricPrompt(
             this,
@@ -568,16 +630,14 @@ class CredentialsSettingsActivity : FragmentActivity() {
         val promptInfo = BiometricPrompt.PromptInfo.Builder()
             .setTitle(getString(R.string.biometric_prompt_title))
             .setSubtitle(getString(R.string.biometric_prompt_subtitle))
-            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+            .setAllowedAuthenticators(authenticators)
             .build()
 
         biometricPrompt.authenticate(promptInfo)
     }
 
     private fun loadCredentials() {
-        viewModel.loadCredentials(this) { err ->
-            Toast.makeText(this, err.localizedMessage ?: "Error al cargar credenciales", Toast.LENGTH_LONG).show()
-        }
+        viewModel.loadCredentials(this)
     }
 
     override fun finish() {

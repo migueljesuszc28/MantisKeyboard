@@ -59,6 +59,10 @@ import java.io.FileOutputStream
 
 class CropImageActivity : ComponentActivity() {
 
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(ThemeUtils.getAppLanguageContext(newBase))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         registerSettingsChildTransitions()

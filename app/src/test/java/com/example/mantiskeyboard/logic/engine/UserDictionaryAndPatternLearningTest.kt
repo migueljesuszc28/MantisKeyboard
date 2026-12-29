@@ -162,4 +162,24 @@ class UserDictionaryAndPatternLearningTest {
         assertFalse("Purged numbers should not remain in user_dict.txt", persistedText.contains("10:30|"))
         assertTrue("Valid email should remain persisted", persistedText.contains("miguel98@gmail.com|"))
     }
+
+    @Test
+    fun userDictionary_evictOldAutoLearnedWords_preservesManualWords() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val file = File(context.filesDir, "user_dict.txt")
+        val oldTs = System.currentTimeMillis() - (90L * 24 * 3600 * 1000L)
+        file.writeText(
+            listOf(
+                "ManualCustom|380|$oldTs|0",
+                "AutoOld|150|$oldTs|1"
+            ).joinToString("\n")
+        )
+
+        val dict = UserDictionary(context)
+        dict.loadUserDictionary()
+        dict.evictOldAutoLearnedWords(maxAgeMs = 60L * 24 * 3600 * 1000L)
+
+        assertTrue("Manually added word must survive auto-learned eviction", dict.contains("manualcustom"))
+        assertFalse("Old low-count auto-learned word must be evicted", dict.contains("autoold"))
+    }
 }

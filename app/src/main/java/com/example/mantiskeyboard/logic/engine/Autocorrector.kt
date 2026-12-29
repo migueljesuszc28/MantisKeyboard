@@ -13,7 +13,7 @@ class Autocorrector(
     private val isKnownWordExactFn: (String) -> Boolean = isKnownWordFn,
     private val weightedDistanceFn: (String, String) -> Double,
     private val isSpanishActiveFn: () -> Boolean = { true },
-    private val isSentenceSpanishFn: ((String?, String?) -> Boolean)? = null
+    private val isSentenceSpanishFn: ((String?, String?, String?) -> Boolean)? = null
 ) {
 
     companion object {
@@ -38,7 +38,7 @@ class Autocorrector(
         val sanitized = WordSanitizer.sanitizeToken(typedWord)
         val cleaned = sanitized.cleanWord
         val hasLeadingInterrogative = sanitized.leadingPunctuation.any { it == '¿' || it == '¡' }
-        val isSpanish = isSentenceSpanishFn?.invoke(previousWord, prev2) ?: isSpanishActiveFn()
+        val isSpanish = isSentenceSpanishFn?.invoke(previousWord, prev2, cleaned) ?: isSpanishActiveFn()
 
         // Regla idiomática en inglés: "i" -> "I" y contracciones ("i'm" -> "I'm", "im" -> "I'm")
         if (!isSpanish) {

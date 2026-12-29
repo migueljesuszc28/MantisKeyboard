@@ -54,6 +54,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
 import com.example.mantiskeyboard.R
+import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.data.repository.ThemeUtils.enableMaxRefreshRate
 import com.example.mantiskeyboard.ui.component.LiquidGlassButton
 import com.example.mantiskeyboard.ui.component.LocalAppBackdrop
@@ -62,10 +63,15 @@ import com.example.mantiskeyboard.ui.component.liquidGlass
 import com.example.mantiskeyboard.ui.component.rememberAdaptiveGlassContentColor
 import com.example.mantiskeyboard.ui.component.rememberAppButtonGlassConfig
 import com.example.mantiskeyboard.ui.theme.MantisKeyboardTheme
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(ThemeUtils.getAppLanguageContext(newBase))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
@@ -119,7 +125,7 @@ fun MainScreen(
         isImeEnabled = enabledList.any { it.packageName == context.packageName }
 
         val defaultIme = Settings.Secure.getString(context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
-        isImeSelected = defaultIme?.contains(context.packageName) == true
+        isImeSelected = defaultIme?.startsWith("${context.packageName}/") == true
         isBatteryUnrestricted = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)
     }
 
@@ -128,11 +134,13 @@ fun MainScreen(
     }
 
     DisposableEffect(lifecycleOwner) {
+        var recheckJob: Job? = null
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME || event == Lifecycle.Event.ON_START) {
+            if (event == Lifecycle.Event.ON_RESUME) {
                 checkImeState()
                 // Re-comprobar tras breves retrasos porque la configuración del sistema tarda unos ms en actualizarse
-                scope.launch {
+                recheckJob?.cancel()
+                recheckJob = scope.launch {
                     delay(250)
                     checkImeState()
                     delay(500)
@@ -142,6 +150,7 @@ fun MainScreen(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            recheckJob?.cancel()
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }

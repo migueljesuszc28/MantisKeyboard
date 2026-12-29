@@ -3,7 +3,6 @@ package com.example.mantiskeyboard.ui.keyboard.components
 import android.content.Context
 import android.graphics.*
 import android.graphics.drawable.Drawable
-import android.text.StaticLayout
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import androidx.compose.material.icons.Icons
@@ -23,6 +22,7 @@ import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.repository.KeyboardTheme
 import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.data.repository.ThemeUtils.getKeyboardString
+import java.util.IdentityHashMap
 import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.max
@@ -176,10 +176,11 @@ class KeyboardRenderer(private val context: Context) {
     var colorDeletePressedIcon = 0
     var isKeyTextColorCustom = false
 
-    // Caches
-    val staticLayoutCache = object : LinkedHashMap<String, StaticLayout>(100, 0.75f, true) {
-        override fun removeEldestEntry(eldest: Map.Entry<String, StaticLayout>?): Boolean = size > 100
-    }
+    // Caches precalculadas de contraste/tinte por tema para evitar ColorUtils.calculateContrast (Math.pow) por tecla
+    private val drawableTintCache = IdentityHashMap<Drawable, Int>(16)
+    private var lastSpaceLabel: String? = null
+    private var lastSpaceTextSize: Float = -1f
+    private var lastSpaceLabelWidth: Float = 0f
 
     private var isLightTextCached = false
     private var cachedAssumedBaseColor = Color.BLACK
@@ -189,15 +190,38 @@ class KeyboardRenderer(private val context: Context) {
     private var isLightShiftActiveBgCached = false
     private var isLightShiftInactiveBgCached = false
 
+    private var cachedTextFillColor = Color.WHITE
+    private var cachedTextSpecColor = Color.WHITE
+    private var cachedTextShiftActiveColor = Color.WHITE
+    private var cachedTextShiftInactiveColor = Color.WHITE
+    private var cachedTextPressNormalColor = Color.WHITE
+    private var cachedTextPressActionColor = Color.WHITE
+    private var cachedTextPressShiftActiveColor = Color.WHITE
+    private var cachedSpecialIconFillTint = Color.WHITE
+    private var cachedSpecialIconSpecTint = Color.WHITE
+    private var cachedSpecialIconPressTint = Color.WHITE
+
     private val rectF = RectF()
     private val fontMetrics = Paint.FontMetrics()
     private val hexPx = FloatArray(6)
     private val hexPy = FloatArray(6)
-    private var blurScratchBitmap: Bitmap? = null
+    // Pool de bitmaps por frame: evita que un 2º/3º drawKeyShape en el mismo frame
+    // sobrescriba o recicle un bitmap aún referenciado por el RecordingCanvas acelerado por HW.
+    private val blurScratchPool = ArrayList<Bitmap>(6)
+    private var blurPoolIndex = 0
     private val blurScratchCanvas = Canvas()
     private val blurSrcRect = Rect()
     private val blurDstRect = RectF()
     private val pBlurBitmap = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val pChevron = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+
+    fun beginFrame() {
+        blurPoolIndex = 0
+    }
 
     private var boldTypeface: Typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
 
@@ -207,6 +231,7 @@ class KeyboardRenderer(private val context: Context) {
                 field = value
                 boldTypeface = Typeface.create(value, Typeface.BOLD)
                 pText.typeface = value
+                lastSpaceLabel = null
             }
         }
 
@@ -231,8 +256,45 @@ class KeyboardRenderer(private val context: Context) {
         return ColorUtils.calculateContrast(fg, opaqueBackground) >= 3.0
     }
 
+    private fun resolveStandardTextColor(
+        themeId: String,
+        effectiveBgColor: Int,
+        isLightBg: Boolean,
+        isShiftActive: Boolean,
+        isActionKey: Boolean
+    ): Int {
+        val shiftText = colorShiftActiveText
+        val specialText = colorSpecialText
+        return when {
+            isShiftActive && shiftText != null -> {
+                if (hasReadableContrast(shiftText, effectiveBgColor)) shiftText
+                else if (isLightBg) Color.BLACK else Color.WHITE
+            }
+            isActionKey && specialText != null -> {
+                if (hasReadableContrast(specialText, effectiveBgColor)) specialText
+                else if (isLightBg) Color.BLACK else Color.WHITE
+            }
+            themeId == "m3_dynamic" -> colorText
+            isKeyTextColorCustom -> {
+                if (hasReadableContrast(colorText, effectiveBgColor)) colorText
+                else if (isLightBg) Color.BLACK else Color.WHITE
+            }
+            isLightBg != isLightTextCached && hasReadableContrast(colorText, effectiveBgColor) -> colorText
+            else -> if (isLightBg) Color.BLACK else Color.WHITE
+        }
+    }
+
+    private fun resolveSpecialIconTint(effectiveBgColor: Int, isLightBg: Boolean): Int {
+        return if (hasReadableContrast(colorIcon, effectiveBgColor)) colorIcon
+        else if (isLightBg) Color.BLACK else Color.WHITE
+    }
+
     fun clearCaches() {
-        staticLayoutCache.clear()
+        drawableTintCache.clear()
+        lastSpaceLabel = null
+        blurScratchCanvas.setBitmap(null)
+        blurScratchPool.clear()
+        blurPoolIndex = 0
     }
 
     fun release() {
@@ -241,9 +303,6 @@ class KeyboardRenderer(private val context: Context) {
         pSpec.maskFilter = null
         pPress.maskFilter = null
         pStroke.maskFilter = null
-        blurScratchCanvas.setBitmap(null)
-        blurScratchBitmap?.recycle()
-        blurScratchBitmap = null
     }
 
     fun applyThemeColors(theme: KeyboardTheme) {
@@ -279,6 +338,24 @@ class KeyboardRenderer(private val context: Context) {
         isLightPressBgCached = isColorLight(colorPress)
         isLightShiftActiveBgCached = isColorLight(colorShiftActive)
         isLightShiftInactiveBgCached = isColorLight(colorShiftInactive)
+
+        val effFillBg = compositeAgainstBase(colorFill)
+        val effSpecBg = compositeAgainstBase(colorSpec)
+        val effPressBg = compositeAgainstBase(colorPress)
+        val effShiftActiveBg = compositeAgainstBase(colorShiftActive)
+        val effShiftInactiveBg = compositeAgainstBase(colorShiftInactive)
+
+        cachedTextFillColor = resolveStandardTextColor(theme.id, effFillBg, isLightFillBgCached, isShiftActive = false, isActionKey = false)
+        cachedTextSpecColor = resolveStandardTextColor(theme.id, effSpecBg, isLightSpecBgCached, isShiftActive = false, isActionKey = true)
+        cachedTextShiftActiveColor = resolveStandardTextColor(theme.id, effShiftActiveBg, isLightShiftActiveBgCached, isShiftActive = true, isActionKey = true)
+        cachedTextShiftInactiveColor = resolveStandardTextColor(theme.id, effShiftInactiveBg, isLightShiftInactiveBgCached, isShiftActive = false, isActionKey = true)
+        cachedTextPressNormalColor = resolveStandardTextColor(theme.id, effPressBg, isLightPressBgCached, isShiftActive = false, isActionKey = false)
+        cachedTextPressActionColor = resolveStandardTextColor(theme.id, effPressBg, isLightPressBgCached, isShiftActive = false, isActionKey = true)
+        cachedTextPressShiftActiveColor = resolveStandardTextColor(theme.id, effPressBg, isLightPressBgCached, isShiftActive = true, isActionKey = true)
+        cachedSpecialIconFillTint = resolveSpecialIconTint(effFillBg, isLightFillBgCached)
+        cachedSpecialIconSpecTint = resolveSpecialIconTint(effSpecBg, isLightSpecBgCached)
+        cachedSpecialIconPressTint = resolveSpecialIconTint(effPressBg, isLightPressBgCached)
+        drawableTintCache.clear()
 
         pFill.color = colorFill
         pSpec.color = colorSpec
@@ -335,7 +412,6 @@ class KeyboardRenderer(private val context: Context) {
         }
     }
 
-    var isMultiLine: Boolean = false
     var currentImeAction: Int = 0
     private var cachedDisplayLocale: Locale = ThemeUtils.getCachedLocale("es")
     private var cachedLabelsLanguage: String? = null
@@ -396,6 +472,7 @@ class KeyboardRenderer(private val context: Context) {
         }
         return when (key.type) {
             KeyboardLayoutEngine.KeyType.TOGGLE,
+            KeyboardLayoutEngine.KeyType.SYMBOLS_TOGGLE,
             KeyboardLayoutEngine.KeyType.ENTER,
             KeyboardLayoutEngine.KeyType.SYMBOL_PAGE,
             KeyboardLayoutEngine.KeyType.FONT_PAGE,
@@ -444,15 +521,21 @@ class KeyboardRenderer(private val context: Context) {
             val logicalH = (ceil(b.height().toDouble()).toInt() + pad * 2).coerceAtLeast(1)
             val reqW = (ceil(logicalW * blurScale).toInt()).coerceAtLeast(1)
             val reqH = (ceil(logicalH * blurScale).toInt()).coerceAtLeast(1)
-            var bmp = blurScratchBitmap
+            val slotIdx = blurPoolIndex++
+            var bmp = if (slotIdx < blurScratchPool.size) blurScratchPool[slotIdx] else null
             if (bmp == null || bmp.isRecycled || bmp.width < reqW || bmp.height < reqH) {
                 val allocW = max(reqW, bmp?.takeIf { !it.isRecycled }?.width ?: 0)
                 val allocH = max(reqH, bmp?.takeIf { !it.isRecycled }?.height ?: 0)
-                bmp?.recycle()
+                // No reciclar bmp inline: en Canvas acelerado por HW el frame anterior o actual
+                // puede seguir referenciándolo desde el RenderThread; dejar que GC (API 26+) lo libere.
                 bmp = createBitmap(allocW, allocH)
-                blurScratchBitmap = bmp
-                blurScratchCanvas.setBitmap(bmp)
+                if (slotIdx < blurScratchPool.size) {
+                    blurScratchPool[slotIdx] = bmp
+                } else {
+                    blurScratchPool.add(bmp)
+                }
             }
+            blurScratchCanvas.setBitmap(bmp)
             blurScratchCanvas.withSave {
                 clipRect(0, 0, reqW, reqH)
                 drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
@@ -622,6 +705,8 @@ class KeyboardRenderer(private val context: Context) {
             val codePoints = if (txt.isEmpty()) 0 else txt.codePointCount(0, txt.length)
             if (key.type == KeyboardLayoutEngine.KeyType.TOGGLE) {
                 min(key.rx * 1.15f, key.ry * 0.70f)
+            } else if (key.type == KeyboardLayoutEngine.KeyType.SYMBOLS_TOGGLE) {
+                min(key.rx * 0.95f, key.ry * 0.70f)
             } else if (codePoints <= 1) {
                 min(key.rx * 1.85f, key.ry * 1.18f)
             } else if (codePoints <= 3) {
@@ -681,6 +766,7 @@ class KeyboardRenderer(private val context: Context) {
                         else -> iconEnter
                     }
                 }
+                KeyboardLayoutEngine.KeyType.SYMBOLS_TOGGLE -> null
                 KeyboardLayoutEngine.KeyType.SYMBOL_PAGE -> null
                 KeyboardLayoutEngine.KeyType.FONT_PAGE -> null
                 KeyboardLayoutEngine.KeyType.EMOJI -> if (themeObj.backgroundImageUri != null) iconEmojiFilled else iconEmoji
@@ -691,78 +777,118 @@ class KeyboardRenderer(private val context: Context) {
             }
         }
 
-        val effectiveBgColor = compositeAgainstBase(
-            if (isFlatPress) ColorUtils.setAlphaComponent(activeBgColor, targetAlpha) else activeBgColor
-        )
-        val isLightBg = when {
-            isFlatPress -> ColorUtils.calculateLuminance(effectiveBgColor) > 0.5
-            pressed -> if (activeBgColor == colorPress) isLightPressBgCached else ColorUtils.calculateLuminance(effectiveBgColor) > 0.5
-            isShiftActive -> isLightShiftActiveBgCached
-            key.type == KeyboardLayoutEngine.KeyType.SHIFT -> isLightShiftInactiveBgCached
-            individualColor != null -> ColorUtils.calculateLuminance(effectiveBgColor) > 0.5
-            isSpecialKey -> isLightSpecBgCached
-            else -> isLightFillBgCached
-        }
-        val isLightText = isLightTextCached
-        val textColorCalculated = when {
-            isShiftActive && colorShiftActiveText != null -> {
-                if (hasReadableContrast(colorShiftActiveText!!, effectiveBgColor)) colorShiftActiveText!!
-                else if (isLightBg) Color.BLACK else Color.WHITE
+        val useFastCachedColors = !isFlatPress && individualColor == null && (!pressed || activeBgColor == colorPress)
+        val isLightBg: Boolean
+        val textColorCalculated: Int
+        val iconTint: Int
+
+        if (useFastCachedColors) {
+            isLightBg = when {
+                pressed -> isLightPressBgCached
+                isShiftActive -> isLightShiftActiveBgCached
+                key.type == KeyboardLayoutEngine.KeyType.SHIFT -> isLightShiftInactiveBgCached
+                isSpecialKey -> isLightSpecBgCached
+                else -> isLightFillBgCached
             }
-            individualColor != null -> {
-                val shiftText = colorShiftActiveText
-                val specialText = colorSpecialText
-                if (individualColor != colorSpec) {
-                    when {
-                        shiftText != null && hasReadableContrast(shiftText, effectiveBgColor) -> shiftText
-                        specialText != null && hasReadableContrast(specialText, effectiveBgColor) -> specialText
-                        else -> if (isLightBg) Color.BLACK else Color.WHITE
-                    }
-                } else {
-                    when {
-                        specialText != null && hasReadableContrast(specialText, effectiveBgColor) -> specialText
-                        else -> if (isLightBg) Color.BLACK else Color.WHITE
+            textColorCalculated = when {
+                pressed -> when {
+                    isShiftActive -> cachedTextPressShiftActiveColor
+                    isActionKey -> cachedTextPressActionColor
+                    else -> cachedTextPressNormalColor
+                }
+                isShiftActive -> cachedTextShiftActiveColor
+                key.type == KeyboardLayoutEngine.KeyType.SHIFT -> cachedTextShiftInactiveColor
+                isSpecialKey -> cachedTextSpecColor
+                else -> cachedTextFillColor
+            }
+            iconTint = when {
+                key.type == KeyboardLayoutEngine.KeyType.DELETE && pressed && themeObj.deletePressedIconColor != null -> colorDeletePressedIcon
+                isShiftActive && colorShiftActiveText != null -> textColorCalculated
+                isActionKey && colorSpecialText != null -> textColorCalculated
+                themeObj.id == "m3_dynamic" -> {
+                    when (key.type) {
+                        KeyboardLayoutEngine.KeyType.EMOJI,
+                        KeyboardLayoutEngine.KeyType.FUNCTIONS,
+                        KeyboardLayoutEngine.KeyType.LANGUAGE -> colorIcon
+                        else -> textColorCalculated
                     }
                 }
+                isShiftActive -> if (isLightBg) Color.BLACK else Color.WHITE
+                key.type == KeyboardLayoutEngine.KeyType.EMOJI ||
+                    key.type == KeyboardLayoutEngine.KeyType.FUNCTIONS ||
+                    key.type == KeyboardLayoutEngine.KeyType.LANGUAGE -> {
+                    when {
+                        pressed -> cachedSpecialIconPressTint
+                        isSpecialKey -> cachedSpecialIconSpecTint
+                        else -> cachedSpecialIconFillTint
+                    }
+                }
+                else -> textColorCalculated
             }
-            isActionKey && colorSpecialText != null -> {
-                if (hasReadableContrast(colorSpecialText!!, effectiveBgColor)) colorSpecialText!!
-                else if (isLightBg) Color.BLACK else Color.WHITE
+        } else {
+            val effectiveBgColor = compositeAgainstBase(
+                if (isFlatPress) ColorUtils.setAlphaComponent(activeBgColor, targetAlpha) else activeBgColor
+            )
+            isLightBg = ColorUtils.calculateLuminance(effectiveBgColor) > 0.5
+            val shiftText = colorShiftActiveText
+            val specialText = colorSpecialText
+            textColorCalculated = when {
+                isShiftActive && shiftText != null -> {
+                    if (hasReadableContrast(shiftText, effectiveBgColor)) shiftText
+                    else if (isLightBg) Color.BLACK else Color.WHITE
+                }
+                individualColor != null -> {
+                    if (individualColor != colorSpec) {
+                        when {
+                            shiftText != null && hasReadableContrast(shiftText, effectiveBgColor) -> shiftText
+                            specialText != null && hasReadableContrast(specialText, effectiveBgColor) -> specialText
+                            else -> if (isLightBg) Color.BLACK else Color.WHITE
+                        }
+                    } else {
+                        when {
+                            specialText != null && hasReadableContrast(specialText, effectiveBgColor) -> specialText
+                            else -> if (isLightBg) Color.BLACK else Color.WHITE
+                        }
+                    }
+                }
+                isActionKey && specialText != null -> {
+                    if (hasReadableContrast(specialText, effectiveBgColor)) specialText
+                    else if (isLightBg) Color.BLACK else Color.WHITE
+                }
+                themeObj.id == "m3_dynamic" -> colorText
+                isKeyTextColorCustom -> {
+                    if (hasReadableContrast(colorText, effectiveBgColor)) colorText
+                    else if (isLightBg) Color.BLACK else Color.WHITE
+                }
+                isLightBg != isLightTextCached && hasReadableContrast(colorText, effectiveBgColor) -> colorText
+                else -> if (isLightBg) Color.BLACK else Color.WHITE
             }
-            themeObj.id == "m3_dynamic" -> colorText
-            isKeyTextColorCustom -> {
-                if (hasReadableContrast(colorText, effectiveBgColor)) colorText
-                else if (isLightBg) Color.BLACK else Color.WHITE
+            iconTint = when {
+                key.type == KeyboardLayoutEngine.KeyType.DELETE && pressed && themeObj.deletePressedIconColor != null -> colorDeletePressedIcon
+                isFlatPress -> textColorCalculated
+                isShiftActive && shiftText != null -> textColorCalculated
+                individualColor != null -> textColorCalculated
+                isActionKey && specialText != null -> textColorCalculated
+                themeObj.id == "m3_dynamic" -> {
+                    when (key.type) {
+                        KeyboardLayoutEngine.KeyType.EMOJI,
+                        KeyboardLayoutEngine.KeyType.FUNCTIONS,
+                        KeyboardLayoutEngine.KeyType.LANGUAGE -> colorIcon
+                        else -> textColorCalculated
+                    }
+                }
+                isShiftActive -> if (isLightBg) Color.BLACK else Color.WHITE
+                key.type == KeyboardLayoutEngine.KeyType.EMOJI ||
+                    key.type == KeyboardLayoutEngine.KeyType.FUNCTIONS ||
+                    key.type == KeyboardLayoutEngine.KeyType.LANGUAGE -> {
+                    if (hasReadableContrast(colorIcon, effectiveBgColor)) colorIcon
+                    else if (isLightBg) Color.BLACK else Color.WHITE
+                }
+                else -> textColorCalculated
             }
-            isLightBg != isLightText && hasReadableContrast(colorText, effectiveBgColor) -> colorText
-            else -> if (isLightBg) Color.BLACK else Color.WHITE
         }
 
         val contentAlpha = if (isFlatPress) PRESSED_FLAT_CONTENT_ALPHA else 255
-
-        val iconTint = when {
-            key.type == KeyboardLayoutEngine.KeyType.DELETE && pressed && themeObj.deletePressedIconColor != null -> colorDeletePressedIcon
-            isFlatPress -> textColorCalculated
-            isShiftActive && colorShiftActiveText != null -> textColorCalculated
-            individualColor != null -> textColorCalculated
-            isActionKey && colorSpecialText != null -> textColorCalculated
-            themeObj.id == "m3_dynamic" -> {
-                when (key.type) {
-                    KeyboardLayoutEngine.KeyType.EMOJI,
-                    KeyboardLayoutEngine.KeyType.FUNCTIONS,
-                    KeyboardLayoutEngine.KeyType.LANGUAGE -> colorIcon
-                    else -> textColorCalculated
-                }
-            }
-            isShiftActive -> if (isLightBg) Color.BLACK else Color.WHITE
-            key.type == KeyboardLayoutEngine.KeyType.EMOJI ||
-                key.type == KeyboardLayoutEngine.KeyType.FUNCTIONS ||
-                key.type == KeyboardLayoutEngine.KeyType.LANGUAGE -> {
-                if (hasReadableContrast(colorIcon, effectiveBgColor)) colorIcon
-                else if (isLightBg) Color.BLACK else Color.WHITE
-            }
-            else -> textColorCalculated
-        }
 
         if (vectorIcon != null) {
             val s = computeIconSize(key)
@@ -781,14 +907,21 @@ class KeyboardRenderer(private val context: Context) {
                 }
                 drawPath(vectorIcon.path, pVectorIcon)
             }
-            pVectorIcon.alpha = 255
+            if (contentAlpha != 255) pVectorIcon.alpha = 255
         } else if (dr != null) {
             val s = computeIconSize(key).toInt()
             dr.setBounds((drawCx - s / 2).toInt(), (key.cy - s / 2).toInt(), (drawCx + s / 2).toInt(), (key.cy + s / 2).toInt())
-            dr.setTint(iconTint)
-            dr.alpha = contentAlpha
-            dr.draw(canvas)
-            dr.alpha = 255
+            if (drawableTintCache[dr] != iconTint) {
+                dr.setTint(iconTint)
+                drawableTintCache[dr] = iconTint
+            }
+            if (contentAlpha != 255) {
+                dr.alpha = contentAlpha
+                dr.draw(canvas)
+                dr.alpha = 255
+            } else {
+                dr.draw(canvas)
+            }
         } else {
             pText.color = textColorCalculated
             pText.alpha = contentAlpha
@@ -802,28 +935,30 @@ class KeyboardRenderer(private val context: Context) {
                 layoutMode != KeyboardLayoutEngine.LayoutMode.PURE_NUMERIC
             ) {
                 val chevronSize = min(key.ry * 0.24f, 11f)
-                val baseOffset = if (drawLabel.isNotEmpty()) pText.measureText(drawLabel) * 0.5f + chevronSize * 2.2f else key.rx * 0.42f
+                val baseOffset = if (drawLabel.isNotBlank()) {
+                    if (drawLabel != lastSpaceLabel || sz != lastSpaceTextSize) {
+                        lastSpaceLabel = drawLabel
+                        lastSpaceTextSize = sz
+                        lastSpaceLabelWidth = pText.measureText(drawLabel)
+                    }
+                    lastSpaceLabelWidth * 0.5f + chevronSize * 2.2f
+                } else {
+                    key.rx * 0.42f
+                }
                 val spread = baseOffset + chevronSize * 0.65f * spaceSwipeProgress
-                val oldStroke = pStroke.strokeWidth
-                val oldColor = pStroke.color
-                val oldAlpha = pStroke.alpha
                 val chevronAlpha = (195f * spaceSwipeProgress * (contentAlpha / 255f)).toInt().coerceIn(0, 255)
-                pStroke.color = ColorUtils.setAlphaComponent(textColorCalculated, chevronAlpha)
-                pStroke.strokeWidth = max(2.2f, chevronSize * 0.22f)
+                pChevron.color = ColorUtils.setAlphaComponent(textColorCalculated, chevronAlpha)
+                pChevron.strokeWidth = max(2.2f, chevronSize * 0.22f)
 
                 // Chevron izquierdo (‹)
                 val lx = drawCx - spread
-                canvas.drawLine(lx + chevronSize * 0.5f, key.cy - chevronSize * 0.7f, lx - chevronSize * 0.4f, key.cy, pStroke)
-                canvas.drawLine(lx - chevronSize * 0.4f, key.cy, lx + chevronSize * 0.5f, key.cy + chevronSize * 0.7f, pStroke)
+                canvas.drawLine(lx + chevronSize * 0.5f, key.cy - chevronSize * 0.7f, lx - chevronSize * 0.4f, key.cy, pChevron)
+                canvas.drawLine(lx - chevronSize * 0.4f, key.cy, lx + chevronSize * 0.5f, key.cy + chevronSize * 0.7f, pChevron)
 
                 // Chevron derecho (›)
                 val rxPos = drawCx + spread
-                canvas.drawLine(rxPos - chevronSize * 0.5f, key.cy - chevronSize * 0.7f, rxPos + chevronSize * 0.4f, key.cy, pStroke)
-                canvas.drawLine(rxPos + chevronSize * 0.4f, key.cy, rxPos - chevronSize * 0.5f, key.cy + chevronSize * 0.7f, pStroke)
-
-                pStroke.strokeWidth = oldStroke
-                pStroke.color = oldColor
-                pStroke.alpha = oldAlpha
+                canvas.drawLine(rxPos - chevronSize * 0.5f, key.cy - chevronSize * 0.7f, rxPos + chevronSize * 0.4f, key.cy, pChevron)
+                canvas.drawLine(rxPos + chevronSize * 0.4f, key.cy, rxPos - chevronSize * 0.5f, key.cy + chevronSize * 0.7f, pChevron)
             }
             if (showLongPressIndicators && key.alternatives.isNotEmpty()) {
                 val dotR = if (key.isRectangular) min(key.rx, key.ry) * 0.085f else key.rx * 0.08f

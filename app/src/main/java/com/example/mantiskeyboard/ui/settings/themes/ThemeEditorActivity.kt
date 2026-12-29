@@ -1,6 +1,7 @@
 package com.example.mantiskeyboard.ui.settings.themes
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
@@ -42,6 +43,8 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -102,9 +105,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import java.util.UUID
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
+
+private val ThemeEditorJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+private val KeyboardThemeSaver: Saver<KeyboardTheme, String> = Saver(
+    save = { theme -> runCatching { ThemeEditorJson.encodeToString(theme) }.getOrDefault("") },
+    restore = { raw ->
+        if (raw.isBlank()) null
+        else runCatching { ThemeEditorJson.decodeFromString<KeyboardTheme>(raw) }.getOrNull()
+    }
+)
 
 // ---------------------------------------------------------------------------
 // Material 3 Expressive Utils
@@ -174,6 +188,10 @@ private fun ThemeNameCard(
 
 class ThemeEditorActivity : ComponentActivity() {
 
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(ThemeUtils.getAppLanguageContext(newBase))
+    }
+
     @OptIn(ExperimentalMaterial3ExpressiveApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -237,12 +255,15 @@ fun ThemeEditorScreen(
     val isImeVisible = imeBottomPx > 0
     val imeDetectionThresholdPx = with(density) { 80.dp.toPx() }
 
-    var currentTheme by remember {
-        mutableStateOf(KeyboardTheme().copy(
-            id = "custom_" + UUID.randomUUID().toString(),
-            name = ""
-        ))
+    var currentTheme by rememberSaveable(stateSaver = KeyboardThemeSaver) {
+        mutableStateOf(
+            KeyboardTheme().copy(
+                id = "custom_" + UUID.randomUUID().toString(),
+                name = ""
+            )
+        )
     }
+    var hasLoadedInitialTheme by rememberSaveable(initialThemeId) { mutableStateOf(false) }
 
     var isEditingName by remember { mutableStateOf(false) }
     var showOverlay by remember { mutableStateOf(false) }
@@ -251,27 +272,29 @@ fun ThemeEditorScreen(
     var imeWaitTimedOut by remember { mutableStateOf(false) }
     var nameTextFieldValue by remember { mutableStateOf(TextFieldValue("")) }
 
-    var rootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    var rootHeightPx by remember { mutableFloatStateOf(0f) }
-    var inlineTopPx by remember { mutableFloatStateOf(0f) }
-    var inlineHeightPx by remember { mutableFloatStateOf(0f) }
-    var hasInlineLayout by remember { mutableStateOf(false) }
+    val nameLayoutRef = remember {
+        object {
+            var rootCoords: LayoutCoordinates? = null
+            var rootHeightPx: Float = 0f
+            var inlineTopPx: Float = 0f
+            var inlineHeightPx: Float = 0f
+            var hasInlineLayout: Boolean = false
+            var overlayHeightPx: Float = 0f
+        }
+    }
 
     var startTopPx by remember { mutableFloatStateOf(0f) }
     var closingFromTopPx by remember { mutableFloatStateOf(0f) }
     var closingStartProgress by remember { mutableFloatStateOf(1f) }
-    var overlayHeightPx by remember { mutableFloatStateOf(0f) }
     var openedFromInline by remember { mutableStateOf(true) }
     val overlayProgress = remember { Animatable(0f) }
 
     var knownImeBottomPx by remember { mutableFloatStateOf(0f) }
     val defaultEstimatedImePx = with(density) { 295.dp.toPx() }
-
-    val cardHeight = when {
-        overlayHeightPx > 0f -> overlayHeightPx
-        inlineHeightPx > 0f -> inlineHeightPx
-        else -> with(density) { 92.dp.toPx() }
-    }
+    val defaultCardHeightPx = with(density) { 92.dp.toPx() }
+    val overlayGapAboveImePx = with(density) { 8.dp.toPx() }
+    val fallbackGapBottomPx = with(density) { 16.dp.toPx() }
+    val minTopPx = statusTopPx + with(density) { 12.dp.toPx() }
 
     val estimatedImePx = if (knownImeBottomPx > 0f) knownImeBottomPx else defaultEstimatedImePx
     val rawTargetBottomPx = when {
@@ -287,23 +310,33 @@ fun ThemeEditorScreen(
         label = "themeNameImeBottom"
     )
 
-    val minTopPx = statusTopPx + with(density) { 12.dp.toPx() }
-    val targetAboveImeTopPx = (rootHeightPx - animatedTargetBottomPx - cardHeight - with(density) { 8.dp.toPx() })
-        .coerceAtLeast(minTopPx)
+    fun resolveCardHeightPx(): Float = when {
+        nameLayoutRef.overlayHeightPx > 0f -> nameLayoutRef.overlayHeightPx
+        nameLayoutRef.inlineHeightPx > 0f -> nameLayoutRef.inlineHeightPx
+        else -> defaultCardHeightPx
+    }
 
-    val isInlineVisible = hasInlineLayout &&
-        inlineHeightPx > 0f &&
-        inlineTopPx >= -inlineHeightPx * 0.5f &&
-        inlineTopPx <= rootHeightPx
-    val fallbackTopPx = (rootHeightPx - navBottomPx - cardHeight - with(density) { 16.dp.toPx() })
-        .coerceAtLeast(minTopPx)
-    val returnTopPx = if (isInlineVisible) inlineTopPx else fallbackTopPx
+    fun isInlineCurrentlyVisible(): Boolean =
+        nameLayoutRef.hasInlineLayout &&
+            nameLayoutRef.inlineHeightPx > 0f &&
+            nameLayoutRef.inlineTopPx >= -nameLayoutRef.inlineHeightPx * 0.5f &&
+            nameLayoutRef.inlineTopPx <= nameLayoutRef.rootHeightPx
 
-    val currentTopPx = if (isEditingName) {
-        lerpFloat(startTopPx, targetAboveImeTopPx, overlayProgress.value)
-    } else {
-        val closeFraction = (overlayProgress.value / closingStartProgress).coerceIn(0f, 1f)
-        lerpFloat(returnTopPx, closingFromTopPx, closeFraction)
+    fun resolveFallbackTopPx(): Float =
+        (nameLayoutRef.rootHeightPx - navBottomPx - resolveCardHeightPx() - fallbackGapBottomPx)
+            .coerceAtLeast(minTopPx)
+
+    fun resolveCurrentTopPx(): Float {
+        val cardHeight = resolveCardHeightPx()
+        val targetAboveImeTopPx = (nameLayoutRef.rootHeightPx - animatedTargetBottomPx - cardHeight - overlayGapAboveImePx)
+            .coerceAtLeast(minTopPx)
+        return if (isEditingName) {
+            lerpFloat(startTopPx, targetAboveImeTopPx, overlayProgress.value)
+        } else {
+            val returnTopPx = if (isInlineCurrentlyVisible()) nameLayoutRef.inlineTopPx else resolveFallbackTopPx()
+            val closeFraction = (overlayProgress.value / closingStartProgress).coerceIn(0f, 1f)
+            lerpFloat(returnTopPx, closingFromTopPx, closeFraction)
+        }
     }
 
     fun startEditingName() {
@@ -312,12 +345,13 @@ fun ThemeEditorScreen(
             text = currentTheme.name,
             selection = TextRange(currentTheme.name.length)
         )
+        val inlineVisible = isInlineCurrentlyVisible()
         startTopPx = when {
-            showOverlay -> currentTopPx
-            isInlineVisible -> inlineTopPx
-            else -> fallbackTopPx
+            showOverlay -> resolveCurrentTopPx()
+            inlineVisible -> nameLayoutRef.inlineTopPx
+            else -> resolveFallbackTopPx()
         }
-        openedFromInline = showOverlay || isInlineVisible
+        openedFromInline = showOverlay || inlineVisible
         wasImeTargetActive = false
         wasImeVisibleWhileEditingName = false
         imeWaitTimedOut = false
@@ -327,7 +361,7 @@ fun ThemeEditorScreen(
 
     fun finishEditingName() {
         if (!isEditingName) return
-        closingFromTopPx = currentTopPx
+        closingFromTopPx = resolveCurrentTopPx()
         closingStartProgress = overlayProgress.value.coerceAtLeast(0.01f)
         isEditingName = false
         focusManager.clearFocus()
@@ -403,11 +437,12 @@ fun ThemeEditorScreen(
     }
 
     LaunchedEffect(initialThemeId) {
-        if (initialThemeId != null) {
+        if (initialThemeId != null && !hasLoadedInitialTheme) {
             val theme = ThemeUtils.getAllThemes(context).find { it.id == initialThemeId }
             if (theme != null) {
                 currentTheme = theme
             }
+            hasLoadedInitialTheme = true
         }
     }
 
@@ -513,8 +548,8 @@ fun ThemeEditorScreen(
         modifier = Modifier
             .fillMaxSize()
             .onGloballyPositioned { coords ->
-                rootCoords = coords
-                rootHeightPx = coords.size.height.toFloat()
+                nameLayoutRef.rootCoords = coords
+                nameLayoutRef.rootHeightPx = coords.size.height.toFloat()
             }
     ) {
     Scaffold(
@@ -629,11 +664,11 @@ fun ThemeEditorScreen(
                     Box(
                         modifier = Modifier
                             .onGloballyPositioned { coords ->
-                                val root = rootCoords
+                                val root = nameLayoutRef.rootCoords
                                 if (root != null && root.isAttached && coords.isAttached) {
-                                    inlineTopPx = root.localPositionOf(coords, Offset.Zero).y
-                                    inlineHeightPx = coords.size.height.toFloat()
-                                    hasInlineLayout = true
+                                    nameLayoutRef.inlineTopPx = root.localPositionOf(coords, Offset.Zero).y
+                                    nameLayoutRef.inlineHeightPx = coords.size.height.toFloat()
+                                    nameLayoutRef.hasInlineLayout = true
                                 }
                             }
                             .alpha(if (showOverlay) 0f else 1f)
@@ -859,21 +894,19 @@ fun ThemeEditorScreen(
             }
         }
 
-        val closeAlpha = if (isEditingName || isInlineVisible || openedFromInline) {
-            1f
-        } else {
-            (overlayProgress.value / closingStartProgress).coerceIn(0f, 1f)
-        }
-
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .offset { IntOffset(0, currentTopPx.roundToInt()) }
+                .offset { IntOffset(0, resolveCurrentTopPx().roundToInt()) }
                 .onGloballyPositioned { coords ->
-                    overlayHeightPx = coords.size.height.toFloat()
+                    nameLayoutRef.overlayHeightPx = coords.size.height.toFloat()
                 }
                 .graphicsLayer {
-                    alpha = closeAlpha
+                    alpha = if (isEditingName || isInlineCurrentlyVisible() || openedFromInline) {
+                        1f
+                    } else {
+                        (overlayProgress.value / closingStartProgress).coerceIn(0f, 1f)
+                    }
                 }
         ) {
             ThemeNameCard(

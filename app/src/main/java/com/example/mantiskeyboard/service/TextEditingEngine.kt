@@ -185,6 +185,7 @@ class TextEditingEngine(
     private var lastUndoRecordUptimeMs = 0L
     private var startNewTypingGroupOnNextChar = false
     private var coalescedDeleteCount = 0
+    private var undoSnapshotOversizedForSession = false
 
     private data class CachedAutocorrect(
         val typedWord: String,
@@ -207,6 +208,7 @@ class TextEditingEngine(
     fun clearUndoHistory() {
         undoStack.clear()
         redoStack.clear()
+        undoSnapshotOversizedForSession = false
         breakUndoCoalescing()
     }
 
@@ -381,15 +383,16 @@ class TextEditingEngine(
     }
 
     internal fun captureEditorSnapshot(ic: InputConnection): UndoSnapshot? {
+        if (undoSnapshotOversizedForSession) return null
         try {
             val req = ExtractedTextRequest().apply {
                 flags = 0
-                hintMaxChars = MAX_UNDO_SNAPSHOT_CHARS
+                hintMaxChars = MAX_UNDO_SNAPSHOT_CHARS + 1
             }
             val et = ic.getExtractedText(req, 0)
-            if (et != null && et.text != null && et.startOffset == 0) {
+            if (et != null && et.text != null) {
                 val str = et.text.toString()
-                if (str.length <= MAX_UNDO_SNAPSHOT_CHARS) {
+                if (et.startOffset == 0 && str.length < MAX_UNDO_SNAPSHOT_CHARS) {
                     val rawStart = if (et.selectionStart >= 0) et.selectionStart else str.length
                     val rawEnd = if (et.selectionEnd >= 0) et.selectionEnd else rawStart
                     return UndoSnapshot(
@@ -398,6 +401,8 @@ class TextEditingEngine(
                         selectionEnd = rawEnd.coerceIn(0, str.length)
                     )
                 }
+                // El editor ya reportó texto más grande que el umbral: evitar caer en getSurroundingText(2000, 2000)
+                undoSnapshotOversizedForSession = true
                 return null
             }
         } catch (t: Throwable) {
@@ -529,6 +534,11 @@ class TextEditingEngine(
     var lastSwipedWord: String? = null
     var lastKeyTime: Long = 0
     var lastKeyWasSpace: Boolean = false
+
+    private fun monotonicTimeMs(): Long {
+        val uptime = SystemClock.uptimeMillis()
+        return if (uptime > 0L) uptime else System.currentTimeMillis()
+    }
 
     fun resetSessionState() {
         lastAutoCorrection = null
@@ -670,11 +680,15 @@ class TextEditingEngine(
             return EditorInfo.IME_ACTION_NONE
         }
 
-        if (action == EditorInfo.IME_ACTION_DONE && isTextClass) {
-            return EditorInfo.IME_ACTION_NONE
-        }
-
         return action
+    }
+
+    private fun isAutocorrectSkippableToken(rawToken: String, currentClean: String): Boolean {
+        return currentClean.isEmpty() ||
+            (currentClean.length == 1 && !currentClean[0].isLetter()) ||
+            (currentClean.length >= 2 && WordSanitizer.isAutocorrectImmune(rawToken, currentClean)) ||
+            TextShortcutsManager.hasTrigger(rawToken) ||
+            QuickMathEvaluator.evaluate(rawToken) != null
     }
 
     fun handleChar(
@@ -715,19 +729,26 @@ class TextEditingEngine(
         val isPunctuation = text in PUNCTUATION_STRINGS
         val isSeparator = text == " " || isPunctuation || text == "\n"
 
-        // Doble espacio -> ". " (única operación atómica delete + commit)
-        if (text == " " && lastKeyWasSpace && (System.currentTimeMillis() - lastKeyTime < 500) && doubleSpacePeriod) {
-            val committed = withBatchEdit(ic) {
-                safeDeleteSurroundingText(ic, 1, 0) && safeCommitText(ic, ". ")
+        // Doble espacio -> ". " solo tras letra/dígito/cierre + espacio (nunca en campo vacío o tras punto/salto)
+        if (text == " " && lastKeyWasSpace && (monotonicTimeMs() - lastKeyTime < 500) && doubleSpacePeriod && autoCorrectForField) {
+            val prevTwo = safeGetTextBeforeCursor(ic, 2)?.toString()
+            val canInsertPeriod = prevTwo != null &&
+                prevTwo.length == 2 &&
+                prevTwo[1] == ' ' &&
+                (prevTwo[0].isLetterOrDigit() || prevTwo[0] in setOf(')', ']', '}', '"', '\'', '»', '”', '’'))
+            if (canInsertPeriod) {
+                val committed = withBatchEdit(ic) {
+                    safeDeleteSurroundingText(ic, 1, 0) && safeCommitText(ic, ". ")
+                }
+                if (!committed) {
+                    Log.w(TAG, "handleChar(doubleSpacePeriod) failed: commitText returned false")
+                    return false
+                }
+                lastKeyWasSpace = false
+                lastAutoCorrection = null
+                onStateUpdated()
+                return true
             }
-            if (!committed) {
-                Log.w(TAG, "handleChar(doubleSpacePeriod) failed: commitText returned false")
-                return false
-            }
-            lastKeyWasSpace = false
-            lastAutoCorrection = null
-            onStateUpdated()
-            return true
         }
 
         // Ruta rápida para caracteres normales (sin separador): un único commitText sin batchEdit.
@@ -737,7 +758,7 @@ class TextEditingEngine(
                 Log.w(TAG, "handleChar failed: commitText returned false for textLength=${text.length}")
                 return false
             }
-            lastKeyTime = System.currentTimeMillis()
+            lastKeyTime = monotonicTimeMs()
             lastKeyWasSpace = false
             onStateUpdated()
             return true
@@ -764,11 +785,7 @@ class TextEditingEngine(
 
         if (autoCorrect && autoCorrectForField && !effectivelyRepeatingSpace && hasActiveToken && rawActiveToken.isNotEmpty()) {
             val currentClean = WordSanitizer.sanitizeToken(rawActiveToken).cleanWord
-            val isSkippableToken = currentClean.isEmpty() ||
-                (currentClean.length == 1 && !currentClean[0].isLetter()) ||
-                (currentClean.length >= 2 && WordSanitizer.isAutocorrectImmune(rawActiveToken, currentClean)) ||
-                TextShortcutsManager.hasTrigger(rawActiveToken) ||
-                QuickMathEvaluator.evaluate(rawActiveToken) != null
+            val isSkippableToken = isAutocorrectSkippableToken(rawActiveToken, currentClean)
             val textAfter = if (!isSkippableToken) {
                 cachedTextAfter ?: (safeGetTextAfterCursor(ic, 1)?.toString() ?: "").also { cachedTextAfter = it }
             } else ""
@@ -846,7 +863,7 @@ class TextEditingEngine(
                         predictionEngine.registerConfirmedWordTouch(touchSnapshot, correctedText)
                     }
                 }
-                lastKeyTime = System.currentTimeMillis()
+                lastKeyTime = monotonicTimeMs()
                 lastKeyWasSpace = (text == " ")
                 onStateUpdated()
                 return true
@@ -898,7 +915,7 @@ class TextEditingEngine(
             return false
         }
 
-        lastKeyTime = System.currentTimeMillis()
+        lastKeyTime = monotonicTimeMs()
         lastKeyWasSpace = (text == " ")
 
         onStateUpdated()
@@ -1007,6 +1024,11 @@ class TextEditingEngine(
                 }
             }
             if (symbolsTypedCount > 0) onSymbolsTypedCountChanged(symbolsTypedCount - 1)
+        } else if (textBefore == null) {
+            // Editores raw/terminal/canvas (TYPE_NULL) no reportan texto antes del cursor:
+            // enviar KEYCODE_DEL igualmente para no dejar Backspace muerto.
+            triggerDeleteFeedback(keyboardView, onDeleteFeedbackFallback)
+            currentWordTouchPoints.clear()
         } else {
             return true
         }
@@ -1154,13 +1176,22 @@ class TextEditingEngine(
                 trailingPunctuation = sanitized.trailingPunctuation
             }
             val deleteLen = calculateGraphemeLengthInChars(lastToken)
-            safeDeleteSurroundingText(ic, deleteLen, afterWordLen)
+            if (!safeDeleteSurroundingText(ic, deleteLen, afterWordLen)) {
+                Log.w(TAG, "replaceLastWord aborted: deleteSurroundingText returned false")
+                return false
+            }
         } else if (beforeStr.isNotEmpty() && lastSwipedWord != null && beforeStr.endsWith("${lastSwipedWord} ")) {
             val deleteLen = calculateGraphemeLengthInChars(lastSwipedWord!!) + 1
-            safeDeleteSurroundingText(ic, deleteLen, afterWordLen)
+            if (!safeDeleteSurroundingText(ic, deleteLen, afterWordLen)) {
+                Log.w(TAG, "replaceLastWord(swiped) aborted: deleteSurroundingText returned false")
+                return false
+            }
             replacedSwiped = true
         } else if (afterWordLen > 0) {
-            safeDeleteSurroundingText(ic, 0, afterWordLen)
+            if (!safeDeleteSurroundingText(ic, 0, afterWordLen)) {
+                Log.w(TAG, "replaceLastWord(after) aborted: deleteSurroundingText returned false")
+                return false
+            }
         }
 
         val cleanReplacement = if (leadingPunctuation.isNotEmpty() && !newWord.startsWith(leadingPunctuation)) {
@@ -1217,7 +1248,7 @@ class TextEditingEngine(
             val currentClean = WordSanitizer.sanitizeToken(rawOriginalToken).cleanWord
             val (prev1Clean, prev2Clean) = WordSanitizer.extractPreviousContext(before, hasActiveCurrentToken = true)
 
-            if (autoCorrect && autoCorrectForField && !TextShortcutsManager.hasTrigger(rawOriginalToken) && QuickMathEvaluator.evaluate(rawOriginalToken) == null) {
+            if (autoCorrect && autoCorrectForField && !isAutocorrectSkippableToken(rawOriginalToken, currentClean)) {
                 val textAfter = cachedTextAfter ?: (safeGetTextAfterCursor(ic, 1)?.toString() ?: "").also { cachedTextAfter = it }
                 val isMidWord = textAfter.firstOrNull()?.isLetterOrDigit() == true
                 if (!isMidWord && rawOriginalToken != lastUndoneCorrection && !(currentClean.isNotEmpty() && currentClean == lastUndoneCorrection)) {

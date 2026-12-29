@@ -56,7 +56,16 @@ class BeamSearchDecoder(
         return exp(-distSq / twoSigmaSq)
     }
 
+    private class CachedSigma(val keyCenters: Map<Char, PointF>, val sigma: Float)
+
+    @Volatile
+    private var cachedSigma: CachedSigma? = null
+
     private fun estimateKeyRadius(keyCenters: Map<Char, PointF>): Float {
+        val cached = cachedSigma
+        if (cached != null && cached.keyCenters === keyCenters) {
+            return cached.sigma
+        }
         if (keyCenters.size < 2) return DEFAULT_KEY_SIGMA
         val letterCenters = keyCenters.entries.filter { it.key.isLetter() }.map { it.value }
         val centers = if (letterCenters.size >= 2) letterCenters else keyCenters.values.toList()
@@ -78,11 +87,14 @@ class BeamSearchDecoder(
                 count++
             }
         }
-        if (count > 0) {
+        val computed = if (count > 0) {
             val avgDist = (distSum / count).toFloat()
-            return (avgDist * 0.72f).coerceIn(22.0f, 120.0f)
+            (avgDist * 0.72f).coerceIn(22.0f, 120.0f)
+        } else {
+            DEFAULT_KEY_SIGMA
         }
-        return DEFAULT_KEY_SIGMA
+        cachedSigma = CachedSigma(keyCenters, computed)
+        return computed
     }
 
     private fun calculateSpatialProbabilityPrecalibrated(
@@ -131,6 +143,36 @@ class BeamSearchDecoder(
         }
     }
 
+    private class SpatialDpScratch {
+        var chars = CharArray(32)
+        var rowA = DoubleArray(33)
+        var rowB = DoubleArray(33)
+        var rowC = DoubleArray(33)
+
+        fun ensureCapacity(cols: Int) {
+            if (rowA.size <= cols) {
+                val newSize = maxOf(cols + 1, rowA.size * 2)
+                rowA = DoubleArray(newSize)
+                rowB = DoubleArray(newSize)
+                rowC = DoubleArray(newSize)
+            }
+        }
+
+        fun extractLetters(word: String): Int {
+            if (chars.size < word.length) {
+                chars = CharArray(maxOf(word.length, chars.size * 2))
+            }
+            var count = 0
+            for (i in word.indices) {
+                val ch = word[i]
+                if (ch.isLetter()) {
+                    chars[count++] = ch.lowercaseChar()
+                }
+            }
+            return count
+        }
+    }
+
     /**
      * Evalúa una secuencia de toques táctiles contra las teclas esperadas de una palabra candidata.
      * Para completaciones de prefijo usa alineación directa; para correcciones usa alineación
@@ -159,7 +201,8 @@ class BeamSearchDecoder(
             candidateWord = candidateWord,
             keyCenters = keyCenters,
             twoSigmaSq = 2.0 * adaptiveSigma * adaptiveSigma,
-            isCompletion = isCompletion
+            isCompletion = isCompletion,
+            scratch = SpatialDpScratch()
         )
     }
 
@@ -169,20 +212,21 @@ class BeamSearchDecoder(
         candidateWord: String,
         keyCenters: Map<Char, PointF>,
         twoSigmaSq: Double,
-        isCompletion: Boolean
+        isCompletion: Boolean,
+        scratch: SpatialDpScratch
     ): Double {
         val n = calibX.size
         if (n == 0 || candidateWord.isEmpty()) return 1.0
 
-        val alignedChars = candidateWord.filter { it.isLetter() }
-        val m = alignedChars.length
+        val m = scratch.extractLetters(candidateWord)
         if (m == 0) return 1.0
+        val alignedChars = scratch.chars
 
         if (isCompletion || n == 1 || m == 1) {
             var totalSpatialProb = 1.0
             val minLen = minOf(n, m)
             for (i in 0 until minLen) {
-                val prob = tapProbabilityPrecalibrated(calibX[i], calibY[i], alignedChars[i].lowercaseChar(), keyCenters, twoSigmaSq)
+                val prob = tapProbabilityPrecalibrated(calibX[i], calibY[i], alignedChars[i], keyCenters, twoSigmaSq)
                 totalSpatialProb *= prob.coerceAtLeast(0.01)
             }
             val lenDiff = kotlin.math.abs(n - m)
@@ -196,16 +240,17 @@ class BeamSearchDecoder(
 
         val transposeLogPenalty = if (n == 2 && m == 2) ln(0.18) else ln(0.72)
         if (n == m) {
-            val dp = DoubleArray(n + 1)
+            scratch.ensureCapacity(n)
+            val dp = scratch.rowA
             dp[0] = 0.0
-            dp[1] = ln(tapProbabilityPrecalibrated(calibX[0], calibY[0], alignedChars[0].lowercaseChar(), keyCenters, twoSigmaSq).coerceAtLeast(0.01))
+            dp[1] = ln(tapProbabilityPrecalibrated(calibX[0], calibY[0], alignedChars[0], keyCenters, twoSigmaSq).coerceAtLeast(0.01))
             for (i in 2..n) {
                 val direct = dp[i - 1] + ln(
-                    tapProbabilityPrecalibrated(calibX[i - 1], calibY[i - 1], alignedChars[i - 1].lowercaseChar(), keyCenters, twoSigmaSq).coerceAtLeast(0.01)
+                    tapProbabilityPrecalibrated(calibX[i - 1], calibY[i - 1], alignedChars[i - 1], keyCenters, twoSigmaSq).coerceAtLeast(0.01)
                 )
                 val swapped = dp[i - 2] +
-                    ln(tapProbabilityPrecalibrated(calibX[i - 2], calibY[i - 2], alignedChars[i - 1].lowercaseChar(), keyCenters, twoSigmaSq).coerceAtLeast(0.01)) +
-                    ln(tapProbabilityPrecalibrated(calibX[i - 1], calibY[i - 1], alignedChars[i - 2].lowercaseChar(), keyCenters, twoSigmaSq).coerceAtLeast(0.01)) +
+                    ln(tapProbabilityPrecalibrated(calibX[i - 2], calibY[i - 2], alignedChars[i - 1], keyCenters, twoSigmaSq).coerceAtLeast(0.01)) +
+                    ln(tapProbabilityPrecalibrated(calibX[i - 1], calibY[i - 1], alignedChars[i - 2], keyCenters, twoSigmaSq).coerceAtLeast(0.01)) +
                     transposeLogPenalty
                 dp[i] = maxOf(direct, swapped)
             }
@@ -213,49 +258,73 @@ class BeamSearchDecoder(
         }
 
         if (n < m) {
-            val dp = Array(n + 1) { DoubleArray(m + 1) { Double.NEGATIVE_INFINITY } }
-            for (j in 0..(m - n)) dp[0][j] = 0.0
+            scratch.ensureCapacity(m)
+            var prevPrev = scratch.rowA
+            var prev = scratch.rowB
+            var curr = scratch.rowC
+            val maxSkip = m - n
+            for (j in 0..m) prev[j] = if (j <= maxSkip) 0.0 else Double.NEGATIVE_INFINITY
             for (i in 1..n) {
-                for (j in i..(m - (n - i))) {
-                    var best = if (j > i) dp[i][j - 1] else Double.NEGATIVE_INFINITY
-                    val match = dp[i - 1][j - 1] + ln(
-                        tapProbabilityPrecalibrated(calibX[i - 1], calibY[i - 1], alignedChars[j - 1].lowercaseChar(), keyCenters, twoSigmaSq).coerceAtLeast(0.01)
+                val jStart = i
+                val jEnd = m - (n - i)
+                for (j in 0 until jStart) curr[j] = Double.NEGATIVE_INFINITY
+                for (j in jStart..jEnd) {
+                    var best = if (j > jStart) curr[j - 1] else Double.NEGATIVE_INFINITY
+                    val match = prev[j - 1] + ln(
+                        tapProbabilityPrecalibrated(calibX[i - 1], calibY[i - 1], alignedChars[j - 1], keyCenters, twoSigmaSq).coerceAtLeast(0.01)
                     )
                     if (match > best) best = match
                     if (i >= 2) {
-                        val swap = dp[i - 2][j - 2] +
-                            ln(tapProbabilityPrecalibrated(calibX[i - 2], calibY[i - 2], alignedChars[j - 1].lowercaseChar(), keyCenters, twoSigmaSq).coerceAtLeast(0.01)) +
-                            ln(tapProbabilityPrecalibrated(calibX[i - 1], calibY[i - 1], alignedChars[j - 2].lowercaseChar(), keyCenters, twoSigmaSq).coerceAtLeast(0.01)) +
+                        val swap = prevPrev[j - 2] +
+                            ln(tapProbabilityPrecalibrated(calibX[i - 2], calibY[i - 2], alignedChars[j - 1], keyCenters, twoSigmaSq).coerceAtLeast(0.01)) +
+                            ln(tapProbabilityPrecalibrated(calibX[i - 1], calibY[i - 1], alignedChars[j - 2], keyCenters, twoSigmaSq).coerceAtLeast(0.01)) +
                             transposeLogPenalty
                         if (swap > best) best = swap
                     }
-                    dp[i][j] = best
+                    curr[j] = best
                 }
+                for (j in (jEnd + 1)..m) curr[j] = Double.NEGATIVE_INFINITY
+                val tmp = prevPrev
+                prevPrev = prev
+                prev = curr
+                curr = tmp
             }
-            return exp(dp[n][m]) * exp(-1.55 * (m - n))
+            return exp(prev[m]) * exp(-1.55 * (m - n))
         }
 
         // n > m (inserción de toques extra)
-        val dp = Array(m + 1) { DoubleArray(n + 1) { Double.NEGATIVE_INFINITY } }
-        for (i in 0..(n - m)) dp[0][i] = 0.0
+        scratch.ensureCapacity(n)
+        var prevPrev = scratch.rowA
+        var prev = scratch.rowB
+        var curr = scratch.rowC
+        val maxSkip = n - m
+        for (i in 0..n) prev[i] = if (i <= maxSkip) 0.0 else Double.NEGATIVE_INFINITY
         for (j in 1..m) {
-            for (i in j..(n - (m - j))) {
-                var best = if (i > j) dp[j][i - 1] else Double.NEGATIVE_INFINITY
-                val match = dp[j - 1][i - 1] + ln(
-                    tapProbabilityPrecalibrated(calibX[i - 1], calibY[i - 1], alignedChars[j - 1].lowercaseChar(), keyCenters, twoSigmaSq).coerceAtLeast(0.01)
+            val iStart = j
+            val iEnd = n - (m - j)
+            for (i in 0 until iStart) curr[i] = Double.NEGATIVE_INFINITY
+            for (i in iStart..iEnd) {
+                var best = if (i > iStart) curr[i - 1] else Double.NEGATIVE_INFINITY
+                val match = prev[i - 1] + ln(
+                    tapProbabilityPrecalibrated(calibX[i - 1], calibY[i - 1], alignedChars[j - 1], keyCenters, twoSigmaSq).coerceAtLeast(0.01)
                 )
                 if (match > best) best = match
                 if (j >= 2) {
-                    val swap = dp[j - 2][i - 2] +
-                        ln(tapProbabilityPrecalibrated(calibX[i - 2], calibY[i - 2], alignedChars[j - 1].lowercaseChar(), keyCenters, twoSigmaSq).coerceAtLeast(0.01)) +
-                        ln(tapProbabilityPrecalibrated(calibX[i - 1], calibY[i - 1], alignedChars[j - 2].lowercaseChar(), keyCenters, twoSigmaSq).coerceAtLeast(0.01)) +
+                    val swap = prevPrev[i - 2] +
+                        ln(tapProbabilityPrecalibrated(calibX[i - 2], calibY[i - 2], alignedChars[j - 1], keyCenters, twoSigmaSq).coerceAtLeast(0.01)) +
+                        ln(tapProbabilityPrecalibrated(calibX[i - 1], calibY[i - 1], alignedChars[j - 2], keyCenters, twoSigmaSq).coerceAtLeast(0.01)) +
                         transposeLogPenalty
                     if (swap > best) best = swap
                 }
-                dp[j][i] = best
+                curr[i] = best
             }
+            for (i in (iEnd + 1)..n) curr[i] = Double.NEGATIVE_INFINITY
+            val tmp = prevPrev
+            prevPrev = prev
+            prev = curr
+            curr = tmp
         }
-        return exp(dp[m][n]) * exp(-1.55 * (n - m))
+        return exp(prev[n]) * exp(-1.55 * (n - m))
     }
 
     /**
@@ -277,6 +346,7 @@ class BeamSearchDecoder(
         val calibX: FloatArray
         val calibY: FloatArray
         val twoSigmaSq: Double
+        val scratch = if (hasSpatial) SpatialDpScratch() else null
         if (hasSpatial) {
             val n = touchPoints.size
             calibX = FloatArray(n)
@@ -299,14 +369,15 @@ class BeamSearchDecoder(
             val candidateText = suggestion.text
             val candidateLetterCount = candidateText.count { it.isLetter() }.coerceAtLeast(1)
             val isCompletion = !suggestion.isCorrection && candidateLetterCount >= touchPoints.size
-            val spatialProb = if (hasSpatial) {
+            val spatialProb = if (hasSpatial && scratch != null) {
                 scoreWordSpatialPrecalibrated(
                     calibX = calibX,
                     calibY = calibY,
                     candidateWord = candidateText,
                     keyCenters = keyCenters,
                     twoSigmaSq = twoSigmaSq,
-                    isCompletion = isCompletion
+                    isCompletion = isCompletion,
+                    scratch = scratch
                 )
             } else {
                 1.0

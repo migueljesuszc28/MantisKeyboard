@@ -46,6 +46,18 @@ object WordSanitizer {
             type == Character.SURROGATE.toInt()
     }
 
+    private fun matchesEmailFast(token: String): Boolean {
+        return token.length >= 5 && token.contains('@') && EMAIL_REGEX.matches(token)
+    }
+
+    private fun matchesUrlFast(token: String): Boolean {
+        if (token.length < 7) return false
+        val hasPrefix = token.startsWith("http://", ignoreCase = true) ||
+            token.startsWith("https://", ignoreCase = true) ||
+            token.startsWith("www.", ignoreCase = true)
+        return hasPrefix && token.contains('.') && URL_REGEX.matches(token)
+    }
+
     /**
      * Desinfecta un token de entrada separando los signos de puntuación iniciales y finales
      * de la palabra limpia principal.
@@ -54,7 +66,7 @@ object WordSanitizer {
         if (rawToken.isEmpty()) return SanitizedToken("", "")
 
         // Si es un email o URL directo, lo conservamos entero sin quitar puntos
-        if (EMAIL_REGEX.matches(rawToken) || URL_REGEX.matches(rawToken)) {
+        if (matchesEmailFast(rawToken) || matchesUrlFast(rawToken)) {
             return SanitizedToken(rawToken, rawToken)
         }
 
@@ -91,7 +103,7 @@ object WordSanitizer {
      */
     fun endsSentence(rawToken: String): Boolean {
         if (rawToken.isEmpty()) return false
-        if (EMAIL_REGEX.matches(rawToken) || URL_REGEX.matches(rawToken)) return false
+        if (matchesEmailFast(rawToken) || matchesUrlFast(rawToken)) return false
         var idx = rawToken.length - 1
         while (idx >= 0 && rawToken[idx] in CLOSING_WRAPPER_CHARS) {
             idx--
@@ -105,18 +117,37 @@ object WordSanitizer {
      */
     fun extractPreviousContext(textBefore: String, hasActiveCurrentToken: Boolean): Pair<String, String> {
         if (textBefore.isEmpty()) return "" to ""
-        val activeParagraph = textBefore.substringAfterLast('\n')
-        val rawTokens = activeParagraph.trim().split(' ', '\t').filter { it.isNotEmpty() }
-        val prevTokensLimit = if (hasActiveCurrentToken) rawTokens.size - 1 else rawTokens.size
-        if (prevTokensLimit <= 0) return "" to ""
+        val paragraphStart = textBefore.lastIndexOf('\n') + 1
+        var i = textBefore.length - 1
 
-        val prev1Raw = rawTokens[prevTokensLimit - 1]
+        fun skipSpacesBackwards() {
+            while (i >= paragraphStart && (textBefore[i] == ' ' || textBefore[i] == '\t' || textBefore[i] == '\r')) {
+                i--
+            }
+        }
+
+        fun nextTokenBackwards(): String? {
+            skipSpacesBackwards()
+            if (i < paragraphStart) return null
+            val end = i + 1
+            while (i >= paragraphStart && textBefore[i] != ' ' && textBefore[i] != '\t' && textBefore[i] != '\r') {
+                i--
+            }
+            return textBefore.substring(i + 1, end)
+        }
+
+        if (hasActiveCurrentToken) {
+            // Saltar el token activo actual (el último token del párrafo)
+            if (nextTokenBackwards() == null) return "" to ""
+        }
+
+        val prev1Raw = nextTokenBackwards() ?: return "" to ""
         if (endsSentence(prev1Raw)) return "" to ""
         val prev1Clean = sanitizeToken(prev1Raw).cleanWord
 
-        val prev2Clean = if (prevTokensLimit >= 2) {
-            val prev2Raw = rawTokens[prevTokensLimit - 2]
-            if (endsSentence(prev2Raw)) "" else sanitizeToken(prev2Raw).cleanWord
+        val prev2Raw = nextTokenBackwards()
+        val prev2Clean = if (prev2Raw != null && !endsSentence(prev2Raw)) {
+            sanitizeToken(prev2Raw).cleanWord
         } else {
             ""
         }
@@ -128,7 +159,7 @@ object WordSanitizer {
      * Comprueba si un token representa una dirección de correo electrónico completa.
      */
     fun isEmail(token: String): Boolean {
-        return token.contains('@') && EMAIL_REGEX.matches(token)
+        return matchesEmailFast(token)
     }
 
     /**
@@ -149,7 +180,7 @@ object WordSanitizer {
         if (trimmed.length < 2) return false
         if (!hasLetter(trimmed)) return false
         if (trimmed.any { it.isDigit() }) return false
-        if (URL_REGEX.matches(trimmed) || EMAIL_REGEX.matches(trimmed)) return false
+        if (matchesUrlFast(trimmed) || matchesEmailFast(trimmed)) return false
         return true
     }
 
@@ -164,7 +195,7 @@ object WordSanitizer {
         if (rawToken.startsWith("@") || rawToken.startsWith("#") || rawToken.contains('@')) return true
 
         // 2. Emails y URLs
-        if (EMAIL_REGEX.matches(rawToken) || URL_REGEX.matches(rawToken)) return true
+        if (matchesEmailFast(rawToken) || matchesUrlFast(rawToken)) return true
 
         // 3. Números o palabras que contienen dígitos (ej. "iPhone13", "123")
         if (cleanWord.any { it.isDigit() }) return true

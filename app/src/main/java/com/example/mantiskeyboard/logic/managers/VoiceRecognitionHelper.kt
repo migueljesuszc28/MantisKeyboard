@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -17,6 +19,15 @@ import java.util.Locale
 class VoiceRecognitionHelper(private val context: Context) {
 
     private var speechRecognizer: SpeechRecognizer? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val watchdogRunnable = Runnable {
+        if (_isListening.value) {
+            Log.w("HexKB", "VoiceRecognitionHelper: watchdog timeout reached, stopping recognition")
+            val listener = resultListener
+            stopListeningOnMain()
+            listener?.onVoiceError(SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+        }
+    }
 
     private val _isListening = MutableStateFlow(false)
     val isListening = _isListening.asStateFlow()
@@ -32,6 +43,8 @@ class VoiceRecognitionHelper(private val context: Context) {
     private var resultListener: VoiceResultListener? = null
 
     companion object {
+        private const val WATCHDOG_TIMEOUT_MS = 30_000L
+
         internal fun resolveRecognitionLanguageTag(
             languageTag: String?,
             defaultLocale: Locale = Locale.getDefault()
@@ -55,7 +68,21 @@ class VoiceRecognitionHelper(private val context: Context) {
         }
     }
 
+    private inline fun runOnMain(crossinline block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post { block() }
+        }
+    }
+
     fun startListening(listener: VoiceResultListener, languageTag: String? = null) {
+        runOnMain {
+            startListeningOnMain(listener, languageTag)
+        }
+    }
+
+    private fun startListeningOnMain(listener: VoiceResultListener, languageTag: String? = null) {
         Log.d("HexKB", "VoiceRecognitionHelper: startListening called")
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             Log.w("HexKB", "VoiceRecognitionHelper: RECORD_AUDIO permission missing")
@@ -68,12 +95,19 @@ class VoiceRecognitionHelper(private val context: Context) {
             return
         }
 
-        stopListening()
+        stopListeningOnMain()
 
         resultListener = listener
-        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
-            setRecognitionListener(createRecognitionListener())
+        val recognizer = try {
+            SpeechRecognizer.createSpeechRecognizer(context)
+        } catch (e: Exception) {
+            Log.e("HexKB", "VoiceRecognitionHelper: createSpeechRecognizer failed", e)
+            resultListener = null
+            listener.onVoiceError(SpeechRecognizer.ERROR_CLIENT)
+            return
         }
+        speechRecognizer = recognizer
+        recognizer.setRecognitionListener(createRecognitionListener(recognizer))
 
         val resolvedLangTag = resolveRecognitionLanguageTag(languageTag)
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -83,11 +117,26 @@ class VoiceRecognitionHelper(private val context: Context) {
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
         }
 
-        speechRecognizer?.startListening(intent)
-        _isListening.value = true
+        try {
+            recognizer.startListening(intent)
+            _isListening.value = true
+            mainHandler.removeCallbacks(watchdogRunnable)
+            mainHandler.postDelayed(watchdogRunnable, WATCHDOG_TIMEOUT_MS)
+        } catch (e: Exception) {
+            Log.e("HexKB", "VoiceRecognitionHelper: startListening failed", e)
+            stopListeningOnMain()
+            listener.onVoiceError(SpeechRecognizer.ERROR_CLIENT)
+        }
     }
 
     fun stopListening() {
+        runOnMain {
+            stopListeningOnMain()
+        }
+    }
+
+    private fun stopListeningOnMain() {
+        mainHandler.removeCallbacks(watchdogRunnable)
         resultListener = null
         val recognizer = speechRecognizer
         speechRecognizer = null
@@ -100,37 +149,50 @@ class VoiceRecognitionHelper(private val context: Context) {
     }
 
     fun destroy() {
-        stopListening()
+        runOnMain {
+            stopListeningOnMain()
+        }
     }
 
-    private fun createRecognitionListener() = object : RecognitionListener {
+    private fun createRecognitionListener(owner: SpeechRecognizer) = object : RecognitionListener {
+        private fun isActiveOwner(): Boolean = speechRecognizer === owner
+
         override fun onReadyForSpeech(params: Bundle?) {}
         override fun onBeginningOfSpeech() {
+            if (!isActiveOwner()) return
+            mainHandler.removeCallbacks(watchdogRunnable)
+            mainHandler.postDelayed(watchdogRunnable, WATCHDOG_TIMEOUT_MS)
             Log.d("HexKB", "VoiceRecognitionHelper: onBeginningOfSpeech")
         }
         override fun onRmsChanged(rmsdB: Float) {}
         override fun onBufferReceived(buffer: ByteArray?) {}
         override fun onEndOfSpeech() {
+            if (!isActiveOwner()) return
             Log.d("HexKB", "VoiceRecognitionHelper: onEndOfSpeech")
         }
 
         override fun onError(error: Int) {
+            if (!isActiveOwner()) return
             Log.e("HexKB", "VoiceRecognitionHelper: onError: $error")
             val listener = resultListener
-            stopListening()
+            stopListeningOnMain()
             listener?.onVoiceError(error)
         }
 
         override fun onResults(results: Bundle?) {
+            if (!isActiveOwner()) return
             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
             val listener = resultListener
-            stopListening()
+            stopListeningOnMain()
             if (!matches.isNullOrEmpty()) {
                 listener?.onVoiceResult(matches[0])
             }
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
+            if (!isActiveOwner()) return
+            mainHandler.removeCallbacks(watchdogRunnable)
+            mainHandler.postDelayed(watchdogRunnable, WATCHDOG_TIMEOUT_MS)
             val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
             if (!matches.isNullOrEmpty()) {
                 _partialResult.value = matches[0]

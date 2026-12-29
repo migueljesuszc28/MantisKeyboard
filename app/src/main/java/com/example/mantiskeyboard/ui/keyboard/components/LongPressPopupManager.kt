@@ -112,15 +112,16 @@ class LongPressPopupManager(private val context: Context) {
     private var popupShadowColor: Int = "#40000000".toColorInt()
     private var typeface: Typeface = Typeface.DEFAULT
 
+    private val winLocScratch = IntArray(2)
+    private val screenLocScratch = IntArray(2)
+
     private fun dp(value: Float): Float = value * context.resources.displayMetrics.density
 
     private fun minPopupYInWindow(parentView: View): Int {
         val root = parentView.rootView ?: parentView
-        val winLoc = IntArray(2)
-        val screenLoc = IntArray(2)
-        root.getLocationInWindow(winLoc)
-        root.getLocationOnScreen(screenLoc)
-        val windowTopOnScreen = screenLoc[1] - winLoc[1]
+        root.getLocationInWindow(winLocScratch)
+        root.getLocationOnScreen(screenLocScratch)
+        val windowTopOnScreen = screenLocScratch[1] - winLocScratch[1]
         return dp(6f).roundToInt() - windowTopOnScreen
     }
 
@@ -153,20 +154,21 @@ class LongPressPopupManager(private val context: Context) {
         )
     }
 
-    private fun buildKeyOptions(key: KeyboardLayoutEngine.Key, shifted: Boolean): List<String> {
+    private fun buildKeyOptions(key: KeyboardLayoutEngine.Key, shifted: Boolean, locale: java.util.Locale): List<String> {
         return when (key.type) {
             KeyboardLayoutEngine.KeyType.FONT_PAGE,
             KeyboardLayoutEngine.KeyType.SYMBOL_PAGE,
+            KeyboardLayoutEngine.KeyType.SYMBOLS_TOGGLE,
             KeyboardLayoutEngine.KeyType.TOGGLE,
             KeyboardLayoutEngine.KeyType.LANGUAGE -> key.alternatives.distinct()
             else -> {
                 val base = if (shifted && key.value.length == 1 && key.value[0].isLetter()) {
-                    key.value.uppercase()
+                    key.value.uppercase(locale)
                 } else {
                     key.value
                 }
                 val alts = key.alternatives.map { alt ->
-                    if (shifted && alt.length == 1 && alt[0].isLetter()) alt.uppercase() else alt
+                    if (shifted && alt.length == 1 && alt[0].isLetter()) alt.uppercase(locale) else alt
                 }.filter { it != base }.distinct()
                 if (alts.isEmpty()) emptyList() else listOf(base) + alts
             }
@@ -183,15 +185,18 @@ class LongPressPopupManager(private val context: Context) {
         keyWindowY: Float,
         popupScale: Float = 1.0f,
         shifted: Boolean = false,
+        languageCode: String = "es",
         onTapSelect: ((String) -> Unit)? = null,
         onDismiss: (() -> Unit)? = null
     ) {
-        val rawOptions = buildKeyOptions(key, shifted)
+        val locale = com.example.mantiskeyboard.data.repository.ThemeUtils.getCachedLocale(languageCode)
+        val rawOptions = buildKeyOptions(key, shifted, locale)
         if (rawOptions.isEmpty()) return
 
         FeedbackManager.triggerVibration(context, FeedbackManager.HapticType.LONG_PRESS)
 
-        val screenWidth = context.resources.displayMetrics.widthPixels
+        val screenWidth = parentView.rootView?.width?.takeIf { it > 0 }
+            ?: context.resources.displayMetrics.widthPixels
         val edgeMargin = dp(8f).roundToInt()
         val shadowPad = dp(8f)
         val innerPadH = dp(6f)
@@ -229,8 +234,9 @@ class LongPressPopupManager(private val context: Context) {
         }
         val cellH = baseCellH
 
-        // Orden natural de arriba hacia abajo (fila 0 arriba con tecla base y variantes principales)
-        val rowsTopToBottom = rawOptions.chunked(finalCols)
+        // Orden de abajo hacia arriba: la tecla base y variantes principales quedan en la fila inferior
+        // directamente sobre el dedo, coherente con findProjectedCellIndex().
+        val rowsTopToBottom = rawOptions.chunked(finalCols).reversed()
 
         val isRightHalf = keyWindowX > screenWidth * 0.5f
         val maxItemsInRow = rowsTopToBottom.maxOf { it.size }
@@ -243,7 +249,7 @@ class LongPressPopupManager(private val context: Context) {
         val showStem = false
         val stemHeight = 0f
 
-        val w = (bodyW + shadowPad * 2).roundToInt().coerceAtMost(screenWidth - edgeMargin)
+        val w = (bodyW + shadowPad * 2).roundToInt().coerceAtMost((screenWidth - edgeMargin * 2).coerceAtLeast(1))
         val h = (bodyH + shadowPad * 2).roundToInt()
 
         val bodyRect = RectF(shadowPad, shadowPad, w - shadowPad, shadowPad + bodyH)
@@ -272,7 +278,7 @@ class LongPressPopupManager(private val context: Context) {
                 val left = rowStartX + cIdx * (cellW + gap)
                 val bounds = RectF(left, rowTop, left + cellW, rowBottom)
                 val displayLabel = if (value == " ") "␣" else value
-                val isBase = (value == baseValue && rIdx == 0)
+                val isBase = (value == baseValue && rIdx == rowsTopToBottom.lastIndex)
                 if (isBase) baseCellIndex = cells.size
                 cells.add(
                     PopupCell(
@@ -384,7 +390,7 @@ class LongPressPopupManager(private val context: Context) {
         val bodyW = gridW + innerPadH * 2
         val bodyH = gridH + innerPadV * 2
 
-        val w = (bodyW + shadowPad * 2).roundToInt().coerceAtMost(screenWidth - edgeMargin)
+        val w = (bodyW + shadowPad * 2).roundToInt().coerceAtMost((screenWidth - edgeMargin * 2).coerceAtLeast(1))
         val h = (bodyH + shadowPad * 2).roundToInt()
         val bodyRect = RectF(shadowPad, shadowPad, w - shadowPad, shadowPad + bodyH)
         val cornerRadius = min(dp(18f), min(bodyRect.width(), bodyRect.height()) * 0.45f)
@@ -552,6 +558,7 @@ class LongPressPopupManager(private val context: Context) {
         }
 
         val view = contentView
+        val sizeChanged = popupWindow?.width != layoutInfo.width || popupWindow?.height != layoutInfo.height
         view?.apply {
             updateTheme(
                 popupBgColor,
@@ -564,7 +571,9 @@ class LongPressPopupManager(private val context: Context) {
                 keyboardRenderer
             )
             setLayoutInfo(layoutInfo, initialIndex)
-            requestLayout()
+            if (sizeChanged) {
+                requestLayout()
+            }
         }
 
         popupWindow?.width = layoutInfo.width
@@ -578,6 +587,12 @@ class LongPressPopupManager(private val context: Context) {
                 popupWindow?.showAtLocation(anchor, Gravity.NO_GRAVITY, layoutInfo.popupX, layoutInfo.popupY)
             } catch (e: Exception) {
                 android.util.Log.e("HexKB", "Error showing long press popup", e)
+                val dismissCb = onDismissCallback
+                onTapSelectCallback = null
+                onDismissCallback = null
+                currentLayout = null
+                isStickyOpen = false
+                dismissCb?.invoke()
                 return
             }
         }
@@ -866,7 +881,8 @@ class LongPressPopupManager(private val context: Context) {
         private var selectedBgColor: Int = "#4285F4".toColorInt()
         private var shadowColor: Int = "#40000000".toColorInt()
         private val emojiTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
-        private val emojiLayoutCache = HashMap<String, StaticLayout?>()
+        private var emojiLayoutsBySlot: Array<StaticLayout?> = emptyArray()
+        private var emojiLayoutComputed: BooleanArray = BooleanArray(0)
 
         private fun dp(value: Float): Float = value * context.resources.displayMetrics.density
 
@@ -886,9 +902,11 @@ class LongPressPopupManager(private val context: Context) {
             pSelectedBg.color = selectedBgColor
             textColor = if (txtColor != 0) txtColor else Color.BLACK
             selectedTextColor = if (selTxtColor != 0) selTxtColor else Color.WHITE
-            pText.typeface = tf
-            emojiTextPaint.typeface = tf
-            emojiLayoutCache.clear()
+            if (pText.typeface != tf) {
+                pText.typeface = tf
+                emojiTextPaint.typeface = tf
+                clearCache()
+            }
             pStroke.color = strokeColor
             pDot.color = ColorUtils.setAlphaComponent(selectedBgColor, 200)
             this.shadowColor = if (shadowColor != 0) shadowColor else "#40000000".toColorInt()
@@ -899,24 +917,32 @@ class LongPressPopupManager(private val context: Context) {
         fun setLayoutInfo(info: PopupLayoutInfo, initialIndex: Int) {
             layoutInfo = info
             selectedIndex = initialIndex
-            emojiLayoutCache.clear()
+            val neededSlots = if (info.isEmojiMode) info.cells.size * 2 else 0
+            if (emojiLayoutsBySlot.size != neededSlots) {
+                emojiLayoutsBySlot = arrayOfNulls(neededSlots)
+                emojiLayoutComputed = BooleanArray(neededSlots)
+            } else {
+                clearCache()
+            }
             buildContainerPath(info)
             invalidate()
         }
 
         fun clearCache() {
-            emojiLayoutCache.clear()
+            emojiLayoutsBySlot.fill(null)
+            emojiLayoutComputed.fill(false)
         }
 
         private fun getEmojiCompatLayout(
+            cellIndex: Int,
             emoji: String,
             isSelected: Boolean,
             textSizePx: Float,
             boxWidthPx: Int
         ): StaticLayout? {
-            val cacheKey = "${emoji}_${if (isSelected) 1 else 0}_$boxWidthPx"
-            if (emojiLayoutCache.containsKey(cacheKey)) {
-                return emojiLayoutCache[cacheKey]
+            val slotIdx = cellIndex * 2 + if (isSelected) 1 else 0
+            if (slotIdx in emojiLayoutComputed.indices && emojiLayoutComputed[slotIdx]) {
+                return emojiLayoutsBySlot[slotIdx]
             }
 
             val compatReady = try {
@@ -925,7 +951,10 @@ class LongPressPopupManager(private val context: Context) {
                 false
             }
             if (!compatReady) {
-                emojiLayoutCache[cacheKey] = null
+                if (slotIdx in emojiLayoutComputed.indices) {
+                    emojiLayoutComputed[slotIdx] = true
+                    emojiLayoutsBySlot[slotIdx] = null
+                }
                 return null
             }
 
@@ -936,7 +965,10 @@ class LongPressPopupManager(private val context: Context) {
             }
             val spanned = processed as? Spanned
             if (spanned == null || spanned.getSpans(0, spanned.length, EmojiSpan::class.java).isEmpty()) {
-                emojiLayoutCache[cacheKey] = null
+                if (slotIdx in emojiLayoutComputed.indices) {
+                    emojiLayoutComputed[slotIdx] = true
+                    emojiLayoutsBySlot[slotIdx] = null
+                }
                 return null
             }
 
@@ -948,7 +980,10 @@ class LongPressPopupManager(private val context: Context) {
                 .setAlignment(Layout.Alignment.ALIGN_CENTER)
                 .setIncludePad(false)
                 .build()
-            emojiLayoutCache[cacheKey] = layout
+            if (slotIdx in emojiLayoutComputed.indices) {
+                emojiLayoutComputed[slotIdx] = true
+                emojiLayoutsBySlot[slotIdx] = layout
+            }
             return layout
         }
 
@@ -1099,7 +1134,7 @@ class LongPressPopupManager(private val context: Context) {
                     val baseSize = sH * 0.62f
                     val targetSize = if (isSelected) baseSize * 1.12f else baseSize
                     val boxWidthPx = ceil(sW * 1.4f).toInt().coerceAtLeast(1)
-                    val compatLayout = getEmojiCompatLayout(cell.label, isSelected, targetSize, boxWidthPx)
+                    val compatLayout = getEmojiCompatLayout(i, cell.label, isSelected, targetSize, boxWidthPx)
                     if (compatLayout != null) {
                         compatLayout.paint.color = pText.color
                         canvas.withTranslation(kx - compatLayout.width / 2f, ky - compatLayout.height / 2f) {

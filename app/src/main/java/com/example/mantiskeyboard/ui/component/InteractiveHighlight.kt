@@ -25,6 +25,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -70,10 +71,12 @@ class InteractiveHighlight(
     private val positionAnimationSpec = spring(0.5f, 300f, Offset.VisibilityThreshold)
     private val pressProgressAnimation = Animatable(0f, 0.001f)
     private val positionAnimation = Animatable(Offset.Zero, Offset.VectorConverter, Offset.VisibilityThreshold)
+    private val liveDragOffset = mutableStateOf<Offset?>(null)
     private var startPosition = Offset.Zero
     private var useCenterSpot = false
     private var tapPulseJob: Job? = null
     private var pressDelayJob: Job? = null
+    private var releaseJob: Job? = null
 
     private val shaderMatrix = Matrix()
     private val unitPulseShader = RadialGradient(
@@ -125,7 +128,12 @@ class InteractiveHighlight(
     }
 
     val pressProgress: Float get() = pressProgressAnimation.value
-    val offset: Offset get() = positionAnimation.value - startPosition
+    val offset: Offset
+        get() = if (useCenterSpot) {
+            Offset.Zero
+        } else {
+            (liveDragOffset.value ?: positionAnimation.value) - startPosition
+        }
 
     val modifier: Modifier = Modifier.drawWithContent {
         val r = pulse.value
@@ -154,7 +162,7 @@ class InteractiveHighlight(
                     val pos = if (useCenterSpot) {
                         Offset(size.width * 0.5f, size.height * 0.5f)
                     } else {
-                        position(size, positionAnimation.value)
+                        position(size, liveDragOffset.value ?: positionAnimation.value)
                     }
                     val radius = (size.minDimension * radiusScale).coerceAtLeast(1f)
                     val cx = pos.x.coerceIn(0f, size.width)
@@ -177,8 +185,9 @@ class InteractiveHighlight(
                 useCenterSpot = false
                 tapPulseJob?.cancel()
                 pressDelayJob?.cancel()
+                releaseJob?.cancel()
                 startPosition = down.position
-                animationScope.launch { positionAnimation.snapTo(startPosition) }
+                liveDragOffset.value = startPosition
                 if (pressDelayMillis > 0L) {
                     pressDelayJob = animationScope.launch {
                         delay(pressDelayMillis)
@@ -195,6 +204,7 @@ class InteractiveHighlight(
                     pressDelayMillis > 0L && pressDelayJob?.isActive == true && pressProgressAnimation.value < 0.01f
                 pressDelayJob?.cancel()
                 if (quickTapBeforeDelay) {
+                    liveDragOffset.value = null
                     triggerTapPulse()
                 } else {
                     release()
@@ -206,7 +216,7 @@ class InteractiveHighlight(
             },
         ) { change, _ ->
             if (pressDelayMillis <= 0L || pressProgressAnimation.value > 0f) {
-                animationScope.launch { positionAnimation.snapTo(change.position) }
+                liveDragOffset.value = change.position
             }
         }
     }
@@ -217,6 +227,7 @@ class InteractiveHighlight(
      */
     fun triggerTapPulse() {
         useCenterSpot = true
+        releaseJob?.cancel()
         tapPulseJob?.cancel()
         tapPulseJob = animationScope.launch {
             pressProgressAnimation.animateTo(1f, tween(durationMillis = 75, easing = FastOutSlowInEasing))
@@ -225,19 +236,42 @@ class InteractiveHighlight(
     }
 
     private fun release() {
-        if (!releasePulse && pressProgressAnimation.value == 0f && positionAnimation.value == startPosition) {
+        tapPulseJob?.cancel()
+        val lastDrag = liveDragOffset.value
+        val releasePos = lastDrag ?: positionAnimation.value
+        if (!releasePulse && pressProgressAnimation.value == 0f && releasePos == startPosition) {
+            if (lastDrag != null && positionAnimation.value != startPosition) {
+                releaseJob?.cancel()
+                releaseJob = animationScope.launch {
+                    positionAnimation.snapTo(startPosition)
+                    if (liveDragOffset.value == lastDrag) {
+                        liveDragOffset.value = null
+                    }
+                }
+            } else {
+                liveDragOffset.value = null
+            }
             return
         }
-        if (releasePulse) {
-            pulseCenter = positionAnimation.value
-            animationScope.launch {
-                pulse.snapTo(0f)
-                pulse.animateTo(1f, tween(460, easing = FastOutSlowInEasing))
+        releaseJob?.cancel()
+        releaseJob = animationScope.launch {
+            if (lastDrag != null) {
+                positionAnimation.snapTo(lastDrag)
+                if (liveDragOffset.value == lastDrag) {
+                    liveDragOffset.value = null
+                }
             }
-        }
-        animationScope.launch {
+            if (releasePulse) {
+                pulseCenter = releasePos
+                launch {
+                    pulse.snapTo(0f)
+                    pulse.animateTo(1f, tween(460, easing = FastOutSlowInEasing))
+                }
+            }
             launch { pressProgressAnimation.animateTo(0f, pressProgressAnimationSpec) }
-            launch { positionAnimation.animateTo(startPosition, positionAnimationSpec) }
+            if (releasePos != startPosition) {
+                launch { positionAnimation.animateTo(startPosition, positionAnimationSpec) }
+            }
         }
     }
 }

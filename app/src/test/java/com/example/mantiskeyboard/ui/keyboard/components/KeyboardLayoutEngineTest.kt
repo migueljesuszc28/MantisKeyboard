@@ -470,6 +470,12 @@ class KeyboardLayoutEngineTest {
             assertEquals(listOf("@", "#", "$", "_", "&", "(", ")", "*"), rows[2].map { it.value })
             assertEquals(listOf("\"", "'", ":", ".", "?"), rows[3].filter { it.type == KeyboardLayoutEngine.KeyType.CHAR }.map { it.value })
 
+            assertTrue("Hex NUMERIC must not contain SHIFT", keys.none { it.type == KeyboardLayoutEngine.KeyType.SHIFT })
+            val symToggles = rows[3].filter { it.type == KeyboardLayoutEngine.KeyType.SYMBOLS_TOGGLE }
+            assertEquals("Hex NUMERIC Row 3 must have 2 SYMBOLS_TOGGLE pieces (halfLeft + full)", 2, symToggles.size)
+            assertTrue(symToggles.any { it.isHalfLeft })
+            assertTrue(symToggles.any { !it.isHalfLeft && it.display == "#+=" && it.value == "#+=" })
+
             // Row 0 edges must align with Row 2 (8 full columns) in both normal and split modes
             assertEquals(rows[2].first().cx, rows[0].first().cx, epsilon)
             assertEquals(rows[2].last().cx, rows[0].last().cx, epsilon)
@@ -502,6 +508,12 @@ class KeyboardLayoutEngineTest {
                     rows[3].count { it.type == KeyboardLayoutEngine.KeyType.CHAR }
                 )
 
+                assertTrue("Hex SYMBOLS must not contain SHIFT", keys.none { it.type == KeyboardLayoutEngine.KeyType.SHIFT })
+                val symToggles = rows[3].filter { it.type == KeyboardLayoutEngine.KeyType.SYMBOLS_TOGGLE }
+                assertEquals("Hex SYMBOLS Row 3 must have 2 SYMBOLS_TOGGLE pieces (halfLeft + full)", 2, symToggles.size)
+                assertTrue(symToggles.any { it.isHalfLeft })
+                assertTrue(symToggles.any { !it.isHalfLeft && it.display == "?123" && it.value == "?123" })
+
                 val renderedSymbols = rows.take(4).flatten()
                     .filter { it.type == KeyboardLayoutEngine.KeyType.CHAR }
                     .map { it.value }
@@ -511,8 +523,10 @@ class KeyboardLayoutEngineTest {
                 assertEquals(rows[2].last().cx, rows[0].last().cx, epsilon)
 
                 assertTrue(
-                    "Bottom row should contain comma instead of SYMBOL_PAGE",
+                    "Bottom row should contain 123 pure-numeric key instead of EMOJI, plus comma instead of SYMBOL_PAGE",
                     rows[4].none { it.type == KeyboardLayoutEngine.KeyType.SYMBOL_PAGE } &&
+                        rows[4].none { it.type == KeyboardLayoutEngine.KeyType.EMOJI } &&
+                        rows[4].any { it.type == KeyboardLayoutEngine.KeyType.SYMBOLS_TOGGLE && it.value == "123" && it.display == "123" } &&
                         rows[4].any { it.type == KeyboardLayoutEngine.KeyType.CHAR && it.value == "," }
                 )
             }
@@ -520,7 +534,37 @@ class KeyboardLayoutEngineTest {
     }
 
     @Test
-    fun qwertySymbolLayout_usesSingleBasicPageAndCommaInBottomRow() {
+    fun qwertyNumericLayout_hasSymbolsToggleAnd7Row2KeysWithoutPercent() {
+        for (split in listOf(false, true)) {
+            val engine = qwertyEngine(split = split).apply {
+                longPressAlternatives = LayoutRegistry.longPressAlternatives
+            }
+            val keys = engine.buildLayout(width, LayoutMode.NUMERIC, "basic", 0, shifted = false, capsLock = false)
+            val rows = keys.groupBy { kotlin.math.round(it.cy * 10f) / 10f }
+                .entries
+                .sortedBy { it.key }
+                .map { entry -> entry.value.sortedBy { it.cx } }
+
+            assertEquals(4, rows.size)
+            assertTrue("QWERTY NUMERIC must not contain SHIFT", keys.none { it.type == KeyboardLayoutEngine.KeyType.SHIFT })
+            assertTrue("QWERTY NUMERIC must not contain '%'", keys.none { it.value == "%" })
+
+            // Row 2: #+= + 7 symbols + DELETE
+            assertEquals(9, rows[2].size)
+            assertEquals(KeyboardLayoutEngine.KeyType.SYMBOLS_TOGGLE, rows[2].first().type)
+            assertEquals("#+=", rows[2].first().value)
+            assertEquals(KeyboardLayoutEngine.KeyType.DELETE, rows[2].last().type)
+            assertEquals(
+                listOf("*", "\"", "'", ":", ";", "!", "?"),
+                rows[2].filter { it.type == KeyboardLayoutEngine.KeyType.CHAR }.map { it.value }
+            )
+            // Same width as Row 0 keys (1.0w)
+            assertEquals(rows[0].first().rx, rows[2][1].rx, epsilon)
+        }
+    }
+
+    @Test
+    fun qwertySymbolLayout_hasNumericTogglePercentInRow2AndAnglesPlusPureNumericInBottomRow() {
         assertEquals(listOf("basic"), LayoutRegistry.symbolPages.keys.toList())
         for (split in listOf(false, true)) {
             val engine = qwertyEngine(split = split).apply {
@@ -534,9 +578,30 @@ class KeyboardLayoutEngineTest {
                 .map { entry -> entry.value.sortedBy { it.cx } }
 
             assertEquals(4, rows.size)
+            assertTrue("QWERTY SYMBOLS must not contain SHIFT", keys.none { it.type == KeyboardLayoutEngine.KeyType.SHIFT })
             assertTrue(rows[3].none { it.type == KeyboardLayoutEngine.KeyType.SYMBOL_PAGE })
-            assertEquals(",", rows[3][1].value)
+            assertTrue("QWERTY SYMBOLS must not contain EMOJI", rows[3].none { it.type == KeyboardLayoutEngine.KeyType.EMOJI })
+
+            // Row 2: ?123 + 7 symbols (including %, excluding < and >) + DELETE
+            assertEquals(9, rows[2].size)
+            assertEquals(KeyboardLayoutEngine.KeyType.SYMBOLS_TOGGLE, rows[2].first().type)
+            assertEquals("?123", rows[2].first().value)
+            assertEquals(KeyboardLayoutEngine.KeyType.DELETE, rows[2].last().type)
+            assertEquals(
+                listOf("%", "=", "®", "™", "✓", "[", "]"),
+                rows[2].filter { it.type == KeyboardLayoutEngine.KeyType.CHAR }.map { it.value }
+            )
+            assertEquals(rows[0].first().rx, rows[2][1].rx, epsilon)
+
+            // Row 3: ABC, <, 123 (pure numeric), Space(s), >, ENTER
+            assertEquals(KeyboardLayoutEngine.KeyType.TOGGLE, rows[3][0].type)
+            assertEquals("<", rows[3][1].value)
             assertEquals(KeyboardLayoutEngine.KeyType.CHAR, rows[3][1].type)
+            assertEquals("123", rows[3][2].value)
+            assertEquals(KeyboardLayoutEngine.KeyType.SYMBOLS_TOGGLE, rows[3][2].type)
+            assertEquals(">", rows[3][rows[3].size - 2].value)
+            assertEquals(KeyboardLayoutEngine.KeyType.CHAR, rows[3][rows[3].size - 2].type)
+            assertEquals(KeyboardLayoutEngine.KeyType.ENTER, rows[3].last().type)
         }
     }
 

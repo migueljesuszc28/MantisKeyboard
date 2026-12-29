@@ -1,5 +1,6 @@
 package com.example.mantiskeyboard.ui.settings
 
+import android.content.Context
 import android.content.res.Configuration
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -45,6 +46,7 @@ import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.example.mantiskeyboard.R
 import com.example.mantiskeyboard.data.model.TextShortcut
+import com.example.mantiskeyboard.data.repository.ThemeUtils
 import com.example.mantiskeyboard.data.repository.ThemeUtils.enableMaxRefreshRate
 import com.example.mantiskeyboard.di.KeyboardModule
 import com.example.mantiskeyboard.logic.engine.PredictionEngine
@@ -63,6 +65,10 @@ import com.example.mantiskeyboard.viewmodel.UserDictionaryViewModel
 import dagger.hilt.android.EntryPointAccessors
 
 class UserDictionaryActivity : ComponentActivity() {
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(ThemeUtils.getAppLanguageContext(newBase))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         registerSettingsChildTransitions()
@@ -466,7 +472,8 @@ fun UserDictionaryScreen(
 
                                 itemsIndexed(
                                     items = shortcutsList,
-                                    key = { _, item -> item.id }
+                                    key = { _, item -> item.id },
+                                    contentType = { _, _ -> "shortcut_item" }
                                 ) { index, shortcut ->
                                     val itemShape = when {
                                         lastIndex == 0 -> RoundedCornerShape(20.dp)
@@ -576,7 +583,8 @@ fun UserDictionaryScreen(
 
                             itemsIndexed(
                                 items = wordsList,
-                                key = { _, word -> word }
+                                key = { _, word -> word },
+                                contentType = { _, _ -> "word_item" }
                             ) { index, word ->
                                 val itemShape = when {
                                     lastIndex == 0 -> RoundedCornerShape(20.dp)

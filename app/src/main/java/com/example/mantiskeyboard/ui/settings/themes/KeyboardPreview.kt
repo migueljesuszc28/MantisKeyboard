@@ -24,6 +24,7 @@ import com.example.mantiskeyboard.data.repository.KeyboardTheme
 import com.example.mantiskeyboard.ui.keyboard.components.KeyboardView
 import com.example.mantiskeyboard.ui.keyboard.components.KeyboardLayoutEngine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 @Composable
 fun KeyboardPreview(
@@ -53,34 +54,27 @@ fun KeyboardPreview(
 
     var backgroundImage by remember { mutableStateOf<Bitmap?>(null) }
     var backgroundBlurImage by remember { mutableStateOf<Bitmap?>(null) }
+    val lastAppliedPrefsRef = remember {
+        object {
+            var value: androidx.datastore.preferences.core.Preferences? = null
+        }
+    }
 
+    // En API 26+ NativeAllocationRegistry libera los buffers de Bitmap vía GC sin riesgo de
+    // use-after-recycle contra RenderThread ni contra blurBitmap corriendo en Dispatchers.IO.
     LaunchedEffect(theme.backgroundImageUri) {
         val uriStr = theme.backgroundImageUri
         if (uriStr != null) {
             val loaded = withContext(Dispatchers.IO) {
                 ThemeUtils.loadBitmapFromUri(context, uriStr)
             }
-            val oldBg = backgroundImage
             backgroundImage = loaded
             if (loaded == null) {
-                val oldBlur = backgroundBlurImage
                 backgroundBlurImage = null
-                withFrameNanos {}
-                oldBlur?.let { if (!it.isRecycled) it.recycle() }
-            } else {
-                withFrameNanos {}
-            }
-            if (oldBg != null && oldBg !== loaded && !oldBg.isRecycled) {
-                oldBg.recycle()
             }
         } else {
-            val oldBg = backgroundImage
-            val oldBlur = backgroundBlurImage
             backgroundImage = null
             backgroundBlurImage = null
-            withFrameNanos {}
-            oldBg?.let { if (!it.isRecycled) it.recycle() }
-            oldBlur?.let { if (!it.isRecycled) it.recycle() }
         }
     }
 
@@ -88,33 +82,20 @@ fun KeyboardPreview(
         val base = backgroundImage
         val blurRadius = theme.backgroundBlur
         if (base != null && !base.isRecycled && blurRadius > 0f) {
+            delay(40L)
             val blurred = withContext(Dispatchers.IO) {
                 ThemeUtils.blurBitmap(base, blurRadius)
             }
-            val oldBlur = backgroundBlurImage
             backgroundBlurImage = blurred
-            withFrameNanos {}
-            if (oldBlur != null && oldBlur !== blurred && oldBlur !== base && !oldBlur.isRecycled) {
-                oldBlur.recycle()
-            }
         } else {
-            val oldBlur = backgroundBlurImage
             backgroundBlurImage = null
-            withFrameNanos {}
-            if (oldBlur != null && oldBlur !== base && !oldBlur.isRecycled) {
-                oldBlur.recycle()
-            }
         }
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            val bg = backgroundImage
-            val blur = backgroundBlurImage
             backgroundImage = null
             backgroundBlurImage = null
-            blur?.let { if (it !== bg && !it.isRecycled) it.recycle() }
-            bg?.let { if (!it.isRecycled) it.recycle() }
         }
     }
 
@@ -167,6 +148,7 @@ fun KeyboardPreview(
                             ViewGroup.LayoutParams.WRAP_CONTENT
                         )
                         applyPrefs(prefs)
+                        lastAppliedPrefsRef.value = prefs
                         this.keyboardTheme = theme
                         this.drawBackground = false
                         this.layoutType = layoutType
@@ -184,6 +166,12 @@ fun KeyboardPreview(
                     }
                 },
                 update = { view ->
+                    if (lastAppliedPrefsRef.value !== prefs) {
+                        lastAppliedPrefsRef.value = prefs
+                        if (view.applyPrefs(prefs)) {
+                            view.requestLayout()
+                        }
+                    }
                     if (view.keyboardTheme?.copy(name = theme.name) != theme) {
                         view.keyboardTheme = theme
                         view.drawBackground = false

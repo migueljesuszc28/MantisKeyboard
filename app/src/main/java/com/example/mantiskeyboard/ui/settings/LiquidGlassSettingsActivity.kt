@@ -59,6 +59,10 @@ import kotlin.math.roundToInt
 
 class LiquidGlassSettingsActivity : ComponentActivity() {
 
+    override fun attachBaseContext(newBase: android.content.Context) {
+        super.attachBaseContext(ThemeUtils.getAppLanguageContext(newBase))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         registerSettingsChildTransitions()
@@ -93,9 +97,11 @@ fun LiquidGlassSettingsScreen(onBack: () -> Unit) {
     val currentConfig = draggingConfig ?: persistedConfig
 
     val persistConfig: (GlassEffectConfig) -> Unit = { configToSave ->
-        draggingConfig = null
         scope.launch {
             ThemeUtils.saveGlassEffectConfig(context, configToSave)
+            if (draggingConfig == configToSave) {
+                draggingConfig = null
+            }
         }
     }
 

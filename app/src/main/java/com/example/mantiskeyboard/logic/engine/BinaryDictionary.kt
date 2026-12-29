@@ -67,7 +67,6 @@ class BinaryDictionary {
     private val bigramCache = LruCache<String, List<Pair<String, Double>>>(200)
 
     fun loadDictionaries(context: Context, primaryLang: String, secondaryLangs: List<String>) {
-        bigramCache.evictAll()
         val list = mutableListOf<LanguageBuffer>()
 
         loadDictionary(context, primaryLang, isPrimary = true)?.let { list.add(it) }
@@ -77,6 +76,7 @@ class BinaryDictionary {
         }
 
         activeBuffers = list
+        bigramCache.evictAll()
     }
 
     private fun loadDictionary(context: Context, lang: String, isPrimary: Boolean): LanguageBuffer? {
@@ -100,6 +100,10 @@ class BinaryDictionary {
             buffer.short // version
             buffer.short // flags
             val headerSize = buffer.int
+            if (headerSize !in 0 until buffer.limit()) {
+                Log.e("BinaryDictionary", "headerSize fuera de rango para '$lang': $headerSize (limit=${buffer.limit()})")
+                return null
+            }
 
             Log.d("BinaryDictionary", "Diccionario base '$lang' (primario=$isPrimary) mapeado en memoria")
             LanguageBuffer(langCode = lang, buffer = buffer, headerSize = headerSize, isPrimary = isPrimary)
@@ -113,6 +117,7 @@ class BinaryDictionary {
                 buffer.short
                 buffer.short
                 val headerSize = buffer.int
+                if (headerSize !in 0 until buffer.limit()) return null
                 LanguageBuffer(langCode = lang, buffer = buffer, headerSize = headerSize, isPrimary = isPrimary)
             } catch (e: Exception) {
                 Log.e("BinaryDictionary", "Error cargando diccionario base '$lang': ${e.message}")
@@ -600,7 +605,19 @@ class BinaryDictionary {
             dup.position(langBuf.headerSize)
             val langWeight = if (langBuf.isPrimary) 1.0 else 0.95
 
-            val bigrams = findBigramsInBinary(dup, langBuf.headerSize, cleanPrev, targetNorm, langWeight, stripAccentsFn, index)
+            val bigrams = mutableListOf<Pair<String, Double>>()
+            val sb = StringBuilder(cleanPrev.length + 8)
+            val hasExplicitAccent = cleanPrev != targetNorm
+            if (hasExplicitAccent) {
+                findBigramsInBinary(dup, langBuf.headerSize, cleanPrev, targetNorm, langWeight, index, sb, bigrams, requireExact = true)
+                if (bigrams.isEmpty()) {
+                    dup.position(langBuf.headerSize)
+                    sb.setLength(0)
+                    findBigramsInBinary(dup, langBuf.headerSize, cleanPrev, targetNorm, langWeight, index, sb, bigrams, requireExact = false)
+                }
+            } else {
+                findBigramsInBinary(dup, langBuf.headerSize, cleanPrev, targetNorm, langWeight, index, sb, bigrams, requireExact = false)
+            }
             bigramCache.put(cacheKey, bigrams)
             results.addAll(bigrams)
         }
@@ -620,15 +637,20 @@ class BinaryDictionary {
         targetWord: String,
         targetNorm: String,
         langWeight: Double,
-        stripAccentsFn: (String) -> String,
         index: BigramAddressIndex,
-        prefix: String = ""
-    ): List<Pair<String, Double>> {
-        val results = mutableListOf<Pair<String, Double>>()
+        sb: StringBuilder,
+        out: MutableList<Pair<String, Double>>,
+        requireExact: Boolean = false
+    ) {
         val count = try { readPtNodeCount(buffer) } catch (_: Exception) { 0 }
+        val prefixLen = sb.length
 
         repeat(count) {
-            if (!buffer.hasRemaining()) return@repeat
+            if (!buffer.hasRemaining()) {
+                sb.setLength(prefixLen)
+                return@repeat
+            }
+            sb.setLength(prefixLen)
             val flags = buffer.get().toInt() and 0xFF
             val addrType = flags and 0xC0
             val hasMultipleChars = (flags and 0x20) != 0
@@ -636,23 +658,18 @@ class BinaryDictionary {
             val hasShortcuts = (flags and 0x08) != 0
             val hasBigrams = (flags and 0x04) != 0
 
-            val word = if (hasMultipleChars) {
-                val sb = scratchSb.get()!!
-                sb.setLength(0)
-                sb.append(prefix)
+            if (hasMultipleChars) {
                 while (true) {
                     val c = readChar(buffer) ?: break
                     if (Character.isValidCodePoint(c)) {
                         sb.appendCodePoint(c)
                     }
                 }
-                sb.toString()
             } else {
-                val c = readChar(buffer)
-                if (c != null && Character.isValidCodePoint(c)) {
-                    if (c <= 0xFFFF) prefix + c.toChar() else prefix + String(Character.toChars(c))
-                } else {
-                    prefix
+                readChar(buffer)?.let { c ->
+                    if (Character.isValidCodePoint(c)) {
+                        sb.appendCodePoint(c)
+                    }
                 }
             }
 
@@ -679,9 +696,27 @@ class BinaryDictionary {
                 if (targetPos in 0..buffer.limit()) buffer.position(targetPos)
             }
 
-            val wordLower = word.lowercase(Locale.ROOT)
-            val wordNorm = stripAccentsFn(wordLower)
-            val isMatch = isTerminal && (wordLower == targetWord || wordNorm == targetNorm)
+            val segLen = sb.length
+            val expectedLen = if (requireExact) targetWord.length else targetNorm.length
+            var prefixMatches = segLen <= expectedLen
+            if (prefixMatches) {
+                if (requireExact) {
+                    for (i in prefixLen until segLen) {
+                        if (sb[i].lowercaseChar() != targetWord[i]) {
+                            prefixMatches = false
+                            break
+                        }
+                    }
+                } else {
+                    for (i in prefixLen until segLen) {
+                        if (PredictionEngine.normalizeCharFast(sb[i]) != targetNorm[i]) {
+                            prefixMatches = false
+                            break
+                        }
+                    }
+                }
+            }
+            val isMatch = isTerminal && prefixMatches && segLen == expectedLen
 
             if (isMatch && hasBigrams) {
                 while (buffer.hasRemaining()) {
@@ -711,7 +746,7 @@ class BinaryDictionary {
                             val targetWordResolved = index.resolve(targetAddr)
                             if (targetWordResolved != null) {
                                 val score = (bFreq / 255.0) * langWeight
-                                results.add(Pair(targetWordResolved, score))
+                                out.add(Pair(targetWordResolved, score))
                             }
                         }
                     }
@@ -735,15 +770,16 @@ class BinaryDictionary {
                 }
             }
 
-            if (childrenAddr != null && wordNorm.length < targetNorm.length &&
-                (targetWord.startsWith(wordLower) || targetNorm.startsWith(wordNorm))
-            ) {
-                val savedPos = buffer.position()
-                buffer.position(addressBase + childrenAddr)
-                results.addAll(findBigramsInBinary(buffer, rootHeaderSize, targetWord, targetNorm, langWeight, stripAccentsFn, index, word))
-                buffer.position(savedPos)
+            if (childrenAddr != null && prefixMatches && segLen < expectedLen) {
+                val targetPos = addressBase + childrenAddr
+                if (targetPos in 0 until buffer.limit()) {
+                    val savedPos = buffer.position()
+                    buffer.position(targetPos)
+                    findBigramsInBinary(buffer, rootHeaderSize, targetWord, targetNorm, langWeight, index, sb, out, requireExact)
+                    buffer.position(savedPos)
+                }
             }
         }
-        return results
+        sb.setLength(prefixLen)
     }
 }

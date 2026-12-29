@@ -6,6 +6,7 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -76,6 +77,10 @@ import com.example.mantiskeyboard.ui.settings.registerSettingsChildTransitions
 import com.example.mantiskeyboard.ui.settings.rememberMorphingShape
 
 class FontSelectorActivity : ComponentActivity() {
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(ThemeUtils.getAppLanguageContext(newBase))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         registerSettingsChildTransitions()
@@ -134,15 +139,41 @@ fun FontSelectorScreen(onBack: () -> Unit) {
         if (uris.isNotEmpty()) {
             isLoading = true
             scope.launch {
-                withContext(Dispatchers.IO) {
+                val importedCount = withContext(Dispatchers.IO) {
+                    var count = 0
                     uris.forEach { uri ->
                         val fileName = getFileName(context, uri) ?: "font_${System.currentTimeMillis()}.ttf"
-                        FontManager.importFont(context, uri, fileName)
+                        count += FontManager.importFont(context, uri, fileName).size
                     }
                     customFonts = FontManager.listCustomFonts(context)
+                    count
+                }
+                if (importedCount == 0) {
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.toast_import_error, ".ttf / .otf / .zip"),
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
                 isLoading = false
             }
+        }
+    }
+
+    // Caché incremental de FontFamily elevada fuera de AnimatedContent para no recargar fuentes ya decodificadas
+    val customFontFamilies = remember { mutableStateMapOf<String, FontFamily>() }
+    LaunchedEffect(customFonts) {
+        val currentPaths = customFonts.mapTo(HashSet(customFonts.size)) { it.absolutePath }
+        customFontFamilies.keys.retainAll(currentPaths)
+        val missing = customFonts.filter { it.absolutePath !in customFontFamilies }
+        if (missing.isNotEmpty()) {
+            val loaded = withContext(Dispatchers.IO) {
+                missing.associate { file ->
+                    val tf = FontManager.loadTypeface(file)
+                    file.absolutePath to (if (tf != null) FontFamily(tf) else FontFamily.Default)
+                }
+            }
+            customFontFamilies.putAll(loaded)
         }
     }
 
@@ -358,10 +389,12 @@ fun FontSelectorScreen(onBack: () -> Unit) {
 
                     // FUENTES PERSONALIZADAS
                     if (customFonts.isNotEmpty() || (searchQuery.isNotBlank() && filteredCustomFonts.isNotEmpty())) {
-                        item { CategoryHeader(stringResource(R.string.fonts_custom_section), Icons.Default.Add) }
-                        item {
-                            SettingsCardContainer {
-                                if (filteredCustomFonts.isEmpty()) {
+                        item(key = "custom_fonts_header", contentType = "category_header") {
+                            CategoryHeader(stringResource(R.string.fonts_custom_section), Icons.Default.Add)
+                        }
+                        if (filteredCustomFonts.isEmpty()) {
+                            item(key = "custom_fonts_empty", contentType = "empty_card") {
+                                SettingsCardContainer {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -374,20 +407,33 @@ fun FontSelectorScreen(onBack: () -> Unit) {
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                } else {
-                                    val customFontFamilies by produceState<Map<String, FontFamily>>(
-                                        initialValue = emptyMap(),
-                                        key1 = customFonts
+                                }
+                            }
+                        } else {
+                            val customFontsLastIdx = filteredCustomFonts.lastIndex
+                            items(
+                                count = filteredCustomFonts.size,
+                                key = { idx -> filteredCustomFonts[idx].absolutePath },
+                                contentType = { "custom_font_item" }
+                            ) { index ->
+                                val fontFile = filteredCustomFonts[index]
+                                val fontFamily = customFontFamilies[fontFile.absolutePath] ?: FontFamily.Default
+                                val itemShape = when {
+                                    customFontsLastIdx == 0 -> RoundedCornerShape(24.dp)
+                                    index == 0 -> RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+                                    index == customFontsLastIdx -> RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp)
+                                    else -> RoundedCornerShape(0.dp)
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp)
+                                ) {
+                                    Surface(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = itemShape,
+                                        color = MaterialTheme.colorScheme.surfaceContainerLow
                                     ) {
-                                        value = withContext(Dispatchers.IO) {
-                                            customFonts.associate { file ->
-                                                val tf = FontManager.loadTypeface(file)
-                                                file.absolutePath to (if (tf != null) FontFamily(tf) else FontFamily.Default)
-                                            }
-                                        }
-                                    }
-                                    filteredCustomFonts.forEachIndexed { index, fontFile ->
-                                        val fontFamily = customFontFamilies[fontFile.absolutePath] ?: FontFamily.Default
                                         FontOptionItem(
                                             name = fontFile.name,
                                             isSelected = selectedFontPath == fontFile.absolutePath,
@@ -399,8 +445,10 @@ fun FontSelectorScreen(onBack: () -> Unit) {
                                                         val list = FontManager.listCustomFonts(context)
                                                         customFonts = list
                                                     }
-                                                    if (selectedFontPath == fontFile.absolutePath) {
-                                                        dataStore.edit { it[ThemeUtils.CUSTOM_FONT_PATH] = "system" }
+                                                    dataStore.edit { prefs ->
+                                                        if (prefs[ThemeUtils.CUSTOM_FONT_PATH] == fontFile.absolutePath) {
+                                                            prefs[ThemeUtils.CUSTOM_FONT_PATH] = "system"
+                                                        }
                                                     }
                                                 }
                                             },
@@ -408,9 +456,9 @@ fun FontSelectorScreen(onBack: () -> Unit) {
                                                 scope.launch { dataStore.edit { it[ThemeUtils.CUSTOM_FONT_PATH] = fontFile.absolutePath } }
                                             }
                                         )
-                                        if (index < filteredCustomFonts.lastIndex) {
-                                            SettingsGap()
-                                        }
+                                    }
+                                    if (index < customFontsLastIdx) {
+                                        SettingsGap()
                                     }
                                 }
                             }

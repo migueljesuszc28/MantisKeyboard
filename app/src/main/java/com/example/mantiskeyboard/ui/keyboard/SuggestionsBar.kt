@@ -312,52 +312,47 @@ private fun SuggestionsBarCenterContent(
 ) {
     val context = LocalContext.current
     val suggestions by viewModel.suggestions.collectAsState()
-    val clipboardHistory by viewModel.clipboardHistory.collectAsState()
-    val currentLocale by viewModel.currentLocale.collectAsState()
-    val barQuickActions by viewModel.barQuickActions.collectAsState()
-    val isFloatingMode by viewModel.isFloatingMode.collectAsState()
-    val isSplitMode by viewModel.isSplitMode.collectAsState()
-    val oneHandedMode by viewModel.oneHandedMode.collectAsState()
-    val isOneHandedMode = oneHandedMode != com.example.mantiskeyboard.data.repository.ThemeUtils.ONE_HANDED_OFF
-    val isIncognitoMode by viewModel.isIncognitoMode.collectAsState()
-    val layoutType by viewModel.layoutType.collectAsState()
-    val isQwerty = layoutType == "qwerty"
-
     val isListeningFlow = remember(service) { service?.voiceRecognitionHelper?.isListening ?: EmptyVoiceBoolFlow }
-    val partialVoiceResultFlow = remember(service) { service?.voiceRecognitionHelper?.partialResult ?: EmptyVoiceStringFlow }
     val isListening by isListeningFlow.collectAsState()
-    val partialVoiceResult by partialVoiceResultFlow.collectAsState()
     val undoDeletedText by viewModel.undoDeletedText.collectAsState()
     val inlineSuggestionViews by viewModel.inlineSuggestionViews.collectAsState()
 
-    val showAutofillInline = !isListening && inlineSuggestionViews.isNotEmpty()
+    val isResizeMode by viewModel.isResizeMode.collectAsState()
+    val learnedWordToDelete by viewModel.learnedWordToDelete.collectAsState()
+    val hasBlockingOverlay = isResizeMode || learnedWordToDelete != null
+
+    val showAutofillInline = !isListening && !hasBlockingOverlay && inlineSuggestionViews.isNotEmpty()
     val bounceEnabled = LocalKeyBounceEnabled.current
-    val cachedAutofillViewsRef = remember {
-        object {
-            var value: List<View> = emptyList()
-        }
+    var cachedAutofillViews by remember { mutableStateOf<List<View>>(emptyList()) }
+    if (showAutofillInline && cachedAutofillViews != inlineSuggestionViews) {
+        cachedAutofillViews = inlineSuggestionViews
     }
-    if (showAutofillInline) {
-        cachedAutofillViewsRef.value = inlineSuggestionViews
-    }
-    val cachedAutofillViews = cachedAutofillViewsRef.value
     val autofillProgress = remember { Animatable(if (showAutofillInline) 1f else 0f) }
 
     LaunchedEffect(showAutofillInline) {
         val target = if (showAutofillInline) 1f else 0f
-        if (!ValueAnimator.areAnimatorsEnabled()) {
-            autofillProgress.snapTo(target)
-        } else if (autofillProgress.value != target) {
-            autofillProgress.animateTo(
-                targetValue = target,
-                animationSpec = tween(
-                    durationMillis = if (showAutofillInline) 180 else 140,
-                    easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+        try {
+            if (!ValueAnimator.areAnimatorsEnabled()) {
+                autofillProgress.snapTo(target)
+            } else if (autofillProgress.value != target) {
+                autofillProgress.animateTo(
+                    targetValue = target,
+                    animationSpec = tween(
+                        durationMillis = if (showAutofillInline) 180 else 140,
+                        easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+                    )
                 )
-            )
+            }
+        } finally {
+            if (!showAutofillInline) {
+                cachedAutofillViews = emptyList()
+            }
         }
-        if (!showAutofillInline) {
-            cachedAutofillViewsRef.value = emptyList()
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            cachedAutofillViews = emptyList()
         }
     }
 
@@ -460,194 +455,117 @@ private fun SuggestionsBarCenterContent(
                 ) {
                     when (activeCenterMode) {
                         SuggestionsCenterMode.VOICE -> {
-                            val displayVoiceText = partialVoiceResult.ifEmpty {
-                                keyboardStringResource(R.string.voice_listening)
-                            }
-                            Box(
-                                modifier = Modifier.fillMaxWidth().height(34.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Crossfade(
-                                    targetState = displayVoiceText,
-                                    animationSpec = tween(120),
-                                    label = "voice_partial_crossfade"
-                                ) { voiceText ->
-                                    Box(
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = voiceText,
-                                            color = Color(theme.keyboardIconTint),
-                                            fontSize = 14.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
+                            SuggestionsBarVoiceCenter(
+                                service = service,
+                                theme = theme
+                            )
                         }
                         SuggestionsCenterMode.UNDO_DELETE -> {
-                        val preview = undoDeletedText.orEmpty().trim().replace('\n', ' ')
-                        val undoLabel = keyboardStringResource(R.string.undo_delete_action)
-                        val chipText = if (preview.isNotEmpty()) "$undoLabel: \"$preview\"" else undoLabel
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            UndoDeletedChip(
-                                text = chipText,
-                                theme = theme,
-                                modifier = Modifier.weight(2.4f)
+                            val preview = undoDeletedText.orEmpty().trim().replace('\n', ' ')
+                            val undoLabel = keyboardStringResource(R.string.undo_delete_action)
+                            val chipText = if (preview.isNotEmpty()) "$undoLabel: \"$preview\"" else undoLabel
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                viewModel.restoreUndoDeletedText()
-                            }
-                            DismissClipboardCapsule(
-                                theme = theme,
-                                contentDescription = keyboardStringResource(R.string.dismiss_clipboard_suggestion),
-                                modifier = Modifier.weight(0.6f)
-                            ) {
-                                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                viewModel.clearUndoDeletedText()
-                            }
-                        }
-                    }
-                    SuggestionsCenterMode.CLIPBOARD_CHIP -> {
-                        val clipPayload = suggestions.firstOrNull()?.removePrefix("CLIPBOARD:").orEmpty()
-                        val clipTimestamp = clipPayload.substringBefore("#").toLongOrNull()
-                        val clipDisplayText = if (clipTimestamp != null) clipPayload.substringAfter("#") else clipPayload
-
-                        val targetClipItem = if (clipTimestamp != null) {
-                            clipboardHistory.find { it.timestamp == clipTimestamp } ?: clipboardHistory.firstOrNull()
-                        } else {
-                            clipboardHistory.firstOrNull()
-                        }
-
-                        val itemToUse = targetClipItem ?: ClipboardItem(text = clipDisplayText)
-                        val displayContent = clipDisplayText.replace('\n', ' ').replace('\r', ' ')
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            ClipboardSuggestionChip(
-                                clipText = displayContent,
-                                theme = theme,
-                                modifier = Modifier.weight(2f),
-                                isImage = itemToUse.isImage,
-                                imageUri = itemToUse.imageUri
-                            ) {
-                                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                viewModel.onClipboardItemClick(itemToUse)
-                            }
-
-                            DismissClipboardCapsule(
-                                theme = theme,
-                                contentDescription = keyboardStringResource(R.string.dismiss_clipboard_suggestion),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                viewModel.dismissClipboardSuggestion(itemToUse)
-                            }
-                        }
-                    }
-                    SuggestionsCenterMode.CANDIDATES -> {
-                        val centerCandidate = suggestions.getOrNull(0)
-                        val leftCandidate = suggestions.getOrNull(1)
-                        val rightCandidate = suggestions.getOrNull(2)
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            GboardCapsule(
-                                text = leftCandidate,
-                                isCenterPrimary = false,
-                                theme = theme,
-                                modifier = Modifier.weight(1f),
-                                onLongClick = {
-                                    if (leftCandidate != null && service?.isLearnedWord(leftCandidate) == true) {
-                                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                        viewModel.setLearnedWordToDelete(leftCandidate)
-                                    }
-                                }
-                            ) {
-                                if (leftCandidate != null) {
+                                UndoDeletedChip(
+                                    text = chipText,
+                                    theme = theme,
+                                    modifier = Modifier.weight(2.4f)
+                                ) {
                                     FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                    viewModel.onSuggestionClick(leftCandidate, isLiteralFallback = true)
+                                    viewModel.restoreUndoDeletedText()
                                 }
-                            }
-
-                            GboardCapsule(
-                                text = centerCandidate,
-                                isCenterPrimary = true,
-                                theme = theme,
-                                modifier = Modifier.weight(1f),
-                                onLongClick = {
-                                    if (centerCandidate != null && service?.isLearnedWord(centerCandidate) == true) {
-                                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                        viewModel.setLearnedWordToDelete(centerCandidate)
-                                    }
-                                }
-                            ) {
-                                if (centerCandidate != null) {
+                                DismissClipboardCapsule(
+                                    theme = theme,
+                                    contentDescription = keyboardStringResource(R.string.dismiss_clipboard_suggestion),
+                                    modifier = Modifier.weight(0.6f)
+                                ) {
                                     FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                    viewModel.onSuggestionClick(centerCandidate, isLiteralFallback = false)
-                                }
-                            }
-
-                            GboardCapsule(
-                                text = rightCandidate,
-                                isCenterPrimary = false,
-                                theme = theme,
-                                modifier = Modifier.weight(1f),
-                                onLongClick = {
-                                    if (rightCandidate != null && service?.isLearnedWord(rightCandidate) == true) {
-                                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                        viewModel.setLearnedWordToDelete(rightCandidate)
-                                    }
-                                }
-                            ) {
-                                if (rightCandidate != null) {
-                                    FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                    viewModel.onSuggestionClick(rightCandidate, isLiteralFallback = false)
+                                    viewModel.clearUndoDeletedText()
                                 }
                             }
                         }
-                    }
-                    SuggestionsCenterMode.SHORTCUTS -> {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            barQuickActions.forEach { actionId ->
-                                key(actionId.key) {
-                                    val visuals = actionId.resolveVisuals(
-                                        currentLocale = currentLocale,
-                                        isQwerty = isQwerty,
-                                        isFloatingMode = isFloatingMode,
-                                        isSplitMode = isSplitMode,
-                                        isOneHandedMode = isOneHandedMode,
-                                        isIncognitoMode = isIncognitoMode
-                                    )
-                                    ShortcutIconCapsule(
-                                        icon = visuals.icon,
-                                        contentDescription = visuals.label,
-                                        theme = theme,
-                                        modifier = Modifier.weight(1f)
-                                    ) {
+                        SuggestionsCenterMode.CLIPBOARD_CHIP -> {
+                            SuggestionsBarClipboardCenter(
+                                firstSuggestion = suggestions.firstOrNull().orEmpty(),
+                                viewModel = viewModel,
+                                theme = theme
+                            )
+                        }
+                        SuggestionsCenterMode.CANDIDATES -> {
+                            val centerCandidate = suggestions.getOrNull(0)
+                            val leftCandidate = suggestions.getOrNull(1)
+                            val rightCandidate = suggestions.getOrNull(2)
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                GboardCapsule(
+                                    text = leftCandidate,
+                                    isCenterPrimary = false,
+                                    theme = theme,
+                                    modifier = Modifier.weight(1f),
+                                    onLongClick = {
+                                        if (leftCandidate != null && service?.isLearnedWord(leftCandidate) == true) {
+                                            FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                            viewModel.setLearnedWordToDelete(leftCandidate)
+                                        }
+                                    }
+                                ) {
+                                    if (leftCandidate != null) {
                                         FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
-                                        actionId.execute(context, viewModel)
+                                        viewModel.onSuggestionClick(leftCandidate, isLiteralFallback = true)
+                                    }
+                                }
+
+                                GboardCapsule(
+                                    text = centerCandidate,
+                                    isCenterPrimary = true,
+                                    theme = theme,
+                                    modifier = Modifier.weight(1f),
+                                    onLongClick = {
+                                        if (centerCandidate != null && service?.isLearnedWord(centerCandidate) == true) {
+                                            FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                            viewModel.setLearnedWordToDelete(centerCandidate)
+                                        }
+                                    }
+                                ) {
+                                    if (centerCandidate != null) {
+                                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                        viewModel.onSuggestionClick(centerCandidate, isLiteralFallback = false)
+                                    }
+                                }
+
+                                GboardCapsule(
+                                    text = rightCandidate,
+                                    isCenterPrimary = false,
+                                    theme = theme,
+                                    modifier = Modifier.weight(1f),
+                                    onLongClick = {
+                                        if (rightCandidate != null && service?.isLearnedWord(rightCandidate) == true) {
+                                            FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                            viewModel.setLearnedWordToDelete(rightCandidate)
+                                        }
+                                    }
+                                ) {
+                                    if (rightCandidate != null) {
+                                        FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                                        viewModel.onSuggestionClick(rightCandidate, isLiteralFallback = false)
                                     }
                                 }
                             }
                         }
+                        SuggestionsCenterMode.SHORTCUTS -> {
+                            SuggestionsBarShortcutsCenter(
+                                viewModel = viewModel,
+                                theme = theme
+                            )
+                        }
                     }
-                }
             }
         }
             }
@@ -669,6 +587,133 @@ private fun SuggestionsBarCenterContent(
 }
 
 @Composable
+private fun SuggestionsBarVoiceCenter(
+    service: KeyboardService?,
+    theme: KeyboardTheme
+) {
+    val partialVoiceResultFlow = remember(service) { service?.voiceRecognitionHelper?.partialResult ?: EmptyVoiceStringFlow }
+    val partialVoiceResult by partialVoiceResultFlow.collectAsState()
+    val displayVoiceText = partialVoiceResult.ifEmpty {
+        keyboardStringResource(R.string.voice_listening)
+    }
+    Box(
+        modifier = Modifier.fillMaxWidth().height(34.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Crossfade(
+            targetState = displayVoiceText,
+            animationSpec = tween(120),
+            label = "voice_partial_crossfade"
+        ) { voiceText ->
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = voiceText,
+                    color = Color(theme.keyboardIconTint),
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SuggestionsBarClipboardCenter(
+    firstSuggestion: String,
+    viewModel: KeyboardViewModel,
+    theme: KeyboardTheme
+) {
+    val context = LocalContext.current
+    val clipboardHistory by viewModel.clipboardHistory.collectAsState()
+    val clipPayload = firstSuggestion.removePrefix("CLIPBOARD:")
+    val clipTimestamp = clipPayload.substringBefore("#").toLongOrNull()
+    val clipDisplayText = if (clipTimestamp != null) clipPayload.substringAfter("#") else clipPayload
+
+    val targetClipItem = if (clipTimestamp != null) {
+        clipboardHistory.find { it.timestamp == clipTimestamp } ?: clipboardHistory.firstOrNull()
+    } else {
+        clipboardHistory.firstOrNull()
+    }
+
+    val itemToUse = targetClipItem ?: ClipboardItem(text = clipDisplayText)
+    val displayContent = clipDisplayText.replace('\n', ' ').replace('\r', ' ')
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        ClipboardSuggestionChip(
+            clipText = displayContent,
+            theme = theme,
+            modifier = Modifier.weight(2f),
+            isImage = itemToUse.isImage,
+            imageUri = itemToUse.imageUri
+        ) {
+            FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+            viewModel.onClipboardItemClick(itemToUse)
+        }
+
+        DismissClipboardCapsule(
+            theme = theme,
+            contentDescription = keyboardStringResource(R.string.dismiss_clipboard_suggestion),
+            modifier = Modifier.weight(1f)
+        ) {
+            FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+            viewModel.dismissClipboardSuggestion(itemToUse)
+        }
+    }
+}
+
+@Composable
+private fun SuggestionsBarShortcutsCenter(
+    viewModel: KeyboardViewModel,
+    theme: KeyboardTheme
+) {
+    val context = LocalContext.current
+    val currentLocale by viewModel.currentLocale.collectAsState()
+    val barQuickActions by viewModel.barQuickActions.collectAsState()
+    val isFloatingMode by viewModel.isFloatingMode.collectAsState()
+    val isSplitMode by viewModel.isSplitMode.collectAsState()
+    val oneHandedMode by viewModel.oneHandedMode.collectAsState()
+    val isOneHandedMode = oneHandedMode != com.example.mantiskeyboard.data.repository.ThemeUtils.ONE_HANDED_OFF
+    val isIncognitoMode by viewModel.isIncognitoMode.collectAsState()
+    val layoutType by viewModel.layoutType.collectAsState()
+    val isQwerty = layoutType == "qwerty"
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        barQuickActions.forEach { actionId ->
+            key(actionId.key) {
+                val visuals = actionId.resolveVisuals(
+                    currentLocale = currentLocale,
+                    isQwerty = isQwerty,
+                    isFloatingMode = isFloatingMode,
+                    isSplitMode = isSplitMode,
+                    isOneHandedMode = isOneHandedMode,
+                    isIncognitoMode = isIncognitoMode
+                )
+                ShortcutIconCapsule(
+                    icon = visuals.icon,
+                    contentDescription = visuals.label,
+                    theme = theme,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    FeedbackManager.triggerFeedback(context, FeedbackManager.HapticType.KEY_CLICK)
+                    actionId.execute(context, viewModel)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SuggestionsBarRightActionButton(
     viewModel: KeyboardViewModel,
     theme: KeyboardTheme,
@@ -684,30 +729,43 @@ private fun SuggestionsBarRightActionButton(
     val isListeningFlow = remember(service) { service?.voiceRecognitionHelper?.isListening ?: EmptyVoiceBoolFlow }
     val isListening by isListeningFlow.collectAsState()
 
+    val isResizeMode by viewModel.isResizeMode.collectAsState()
+    val learnedWordToDelete by viewModel.learnedWordToDelete.collectAsState()
+    val hasBlockingOverlay = isResizeMode || learnedWordToDelete != null
+
     val fallbackColor = keyboardGlassButtonFallbackColor(theme, glassConfig)
-    val showPinnedAutofill = !isListening && pinnedInlineView != null
-    val showFallbackKey = !isListening && pinnedInlineView == null && inlineSuggestionViews.isNotEmpty()
+    val showPinnedAutofill = !isListening && !hasBlockingOverlay && pinnedInlineView != null
+    val showFallbackKey = !isListening && !hasBlockingOverlay && pinnedInlineView == null && inlineSuggestionViews.isNotEmpty()
 
     var cachedPinnedView by remember { mutableStateOf<View?>(null) }
-    if (showPinnedAutofill) {
+    if (showPinnedAutofill && cachedPinnedView !== pinnedInlineView) {
         cachedPinnedView = pinnedInlineView
     }
     val pinnedProgress = remember { Animatable(if (showPinnedAutofill) 1f else 0f) }
 
     LaunchedEffect(showPinnedAutofill) {
         val target = if (showPinnedAutofill) 1f else 0f
-        if (!ValueAnimator.areAnimatorsEnabled()) {
-            pinnedProgress.snapTo(target)
-        } else if (pinnedProgress.value != target) {
-            pinnedProgress.animateTo(
-                targetValue = target,
-                animationSpec = tween(
-                    durationMillis = if (showPinnedAutofill) 160 else 120,
-                    easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+        try {
+            if (!ValueAnimator.areAnimatorsEnabled()) {
+                pinnedProgress.snapTo(target)
+            } else if (pinnedProgress.value != target) {
+                pinnedProgress.animateTo(
+                    targetValue = target,
+                    animationSpec = tween(
+                        durationMillis = if (showPinnedAutofill) 160 else 120,
+                        easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+                    )
                 )
-            )
+            }
+        } finally {
+            if (!showPinnedAutofill) {
+                cachedPinnedView = null
+            }
         }
-        if (!showPinnedAutofill) {
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
             cachedPinnedView = null
         }
     }
@@ -787,7 +845,7 @@ private fun SuggestionsBarRightActionButton(
         }
 
         if (keepPinnedMounted) {
-            val activePinned = (if (showPinnedAutofill) pinnedInlineView else cachedPinnedView)
+            val activePinned = if (showPinnedAutofill) pinnedInlineView else cachedPinnedView
             if (activePinned != null) {
                 // Acción fijada del proveedor de Autofill (ej. llave de Google Password Manager)
                 // alojada en el botón circular Liquid Glass derecho (fuera de AnimatedContent),
@@ -807,11 +865,15 @@ private fun SuggestionsBarRightActionButton(
 
                 LaunchedEffect(hostRef, bounceEnabled) {
                     val host = hostRef ?: return@LaunchedEffect
-                    snapshotFlow { pinnedProgress.value to pinnedHighlight.pressProgress }
-                        .collect { (progress, pressProgress) ->
-                            val pressScale = if (bounceEnabled) 1f + (3.5f / 38f) * pressProgress else 1f
-                            host.setVisualState(progress = progress, tapScale = pressScale)
-                        }
+                    snapshotFlow {
+                        (pinnedProgress.value.toRawBits().toLong() shl 32) or
+                            (pinnedHighlight.pressProgress.toRawBits().toLong() and 0xFFFFFFFFL)
+                    }.collect { packed ->
+                        val progress = Float.fromBits((packed ushr 32).toInt())
+                        val pressProgress = Float.fromBits((packed and 0xFFFFFFFFL).toInt())
+                        val pressScale = if (bounceEnabled) 1f + (3.5f / 38f) * pressProgress else 1f
+                        host.setVisualState(progress = progress, tapScale = pressScale)
+                    }
                 }
 
                 Box(
@@ -1061,6 +1123,7 @@ private class AutofillPinnedButtonHost(context: Context) : FrameLayout(context) 
     private var currentPinned: View? = null
     private var currentProgress: Float = 1f
     private var currentTapScale: Float = 1f
+    private var lastAppliedAlpha: Float = -1f
 
     init {
         layoutParams = LayoutParams(
@@ -1079,6 +1142,7 @@ private class AutofillPinnedButtonHost(context: Context) : FrameLayout(context) 
         }
         detachCurrentPinned()
         currentPinned = pinned
+        lastAppliedAlpha = -1f
         (pinned.parent as? ViewGroup)?.removeView(pinned)
         val density = resources.displayMetrics.density
         val maxDimPx = (34f * density).toInt().coerceAtLeast(1)
@@ -1087,10 +1151,13 @@ private class AutofillPinnedButtonHost(context: Context) : FrameLayout(context) 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && pinned is InlineContentView) {
             pinned.setSurfaceControlCallback(object : InlineContentView.SurfaceControlCallback {
                 override fun onCreated(surfaceControl: SurfaceControl) {
-                    applySurfaceAlpha(pinned, currentProgress)
+                    lastAppliedAlpha = -1f
+                    applySurfaceAlpha(pinned, currentProgress, force = true)
                 }
 
-                override fun onDestroyed(surfaceControl: SurfaceControl) {}
+                override fun onDestroyed(surfaceControl: SurfaceControl) {
+                    lastAppliedAlpha = -1f
+                }
             })
         }
         addView(pinned, LayoutParams(w, h, Gravity.CENTER))
@@ -1114,15 +1181,18 @@ private class AutofillPinnedButtonHost(context: Context) : FrameLayout(context) 
         applySurfaceAlpha(pinned, currentProgress)
     }
 
-    private fun applySurfaceAlpha(view: View, alpha: Float) {
+    private fun applySurfaceAlpha(view: View, alpha: Float, force: Boolean = false) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || view !is InlineContentView) return
+        val clamped = alpha.coerceIn(0f, 1f)
+        if (!force && kotlin.math.abs(clamped - lastAppliedAlpha) < 0.002f) return
         val sc: SurfaceControl? = view.surfaceControl
         if (sc == null || !sc.isValid) return
         try {
             SurfaceControl.Transaction().use { tx ->
-                tx.setAlpha(sc, alpha.coerceIn(0f, 1f))
+                tx.setAlpha(sc, clamped)
                 tx.apply()
             }
+            lastAppliedAlpha = clamped
         } catch (_: Throwable) {
         }
     }
@@ -1134,10 +1204,16 @@ private class AutofillPinnedButtonHost(context: Context) : FrameLayout(context) 
         old.scaleY = 1f
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && old is InlineContentView) {
             old.setSurfaceControlCallback(null)
-            applySurfaceAlpha(old, 1f)
+            applySurfaceAlpha(old, 1f, force = true)
         }
         removeAllViews()
         currentPinned = null
+        lastAppliedAlpha = -1f
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        lastAppliedAlpha = -1f
     }
 
     fun release() {
@@ -1161,6 +1237,8 @@ private class AutofillInlineClipView(context: Context) : FrameLayout(context) {
 
     private var transitionProgress: Float = 1f
     private var bounceEnabled: Boolean = true
+    private var lastAppliedClipAlpha: Float = -1f
+    private val lastInlineAlphas = java.util.IdentityHashMap<View, Float>()
     private val activeAnimators = HashMap<View, Animator>()
 
     private val clipSurfaceView = SurfaceView(context).apply {
@@ -1194,6 +1272,27 @@ private class AutofillInlineClipView(context: Context) : FrameLayout(context) {
         addView(container)
     }
 
+    private val surfaceHolderCallback = object : SurfaceHolder.Callback {
+        override fun surfaceCreated(holder: SurfaceHolder) {
+            clearClipSurfaceTransparent(holder)
+            lastAppliedClipAlpha = -1f
+            applyClipSurfaceState(clipSurfaceView.width, clipSurfaceView.height, transitionProgress)
+            reparentAllInlineViews()
+        }
+
+        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+            clearClipSurfaceTransparent(holder)
+            lastAppliedClipAlpha = -1f
+            applyClipSurfaceState(width, height, transitionProgress)
+            reparentAllInlineViews()
+        }
+
+        override fun surfaceDestroyed(holder: SurfaceHolder) {
+            lastAppliedClipAlpha = -1f
+            unparentAllInlineViews()
+        }
+    }
+
     init {
         layoutParams = ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1204,21 +1303,19 @@ private class AutofillInlineClipView(context: Context) : FrameLayout(context) {
         addView(clipSurfaceView)
         addView(scrollView)
 
-        clipSurfaceView.holder.addCallback(object : SurfaceHolder.Callback {
-            override fun surfaceCreated(holder: SurfaceHolder) {
-                clearClipSurfaceTransparent(holder)
-                applyClipSurfaceState(clipSurfaceView.width, clipSurfaceView.height, transitionProgress)
-                reparentAllInlineViews()
-            }
+        clipSurfaceView.holder.addCallback(surfaceHolderCallback)
+    }
 
-            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                clearClipSurfaceTransparent(holder)
-                applyClipSurfaceState(width, height, transitionProgress)
-                reparentAllInlineViews()
-            }
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        cancelAllAnimators()
+    }
 
-            override fun surfaceDestroyed(holder: SurfaceHolder) {}
-        })
+    private fun cancelAllAnimators() {
+        for (animator in activeAnimators.values.toList()) {
+            animator.cancel()
+        }
+        activeAnimators.clear()
     }
 
     fun setTransitionProgress(progress: Float) {
@@ -1260,26 +1357,33 @@ private class AutofillInlineClipView(context: Context) : FrameLayout(context) {
 
     private fun applyClipSurfaceAlpha(alpha: Float) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val clamped = alpha.coerceIn(0f, 1f)
+        if (kotlin.math.abs(clamped - lastAppliedClipAlpha) < 0.002f) return
         val bgSc: SurfaceControl? = clipSurfaceView.surfaceControl
         if (bgSc == null || !bgSc.isValid) return
         try {
             SurfaceControl.Transaction().use { tx ->
-                tx.setAlpha(bgSc, alpha.coerceIn(0f, 1f))
+                tx.setAlpha(bgSc, clamped)
                 tx.apply()
             }
+            lastAppliedClipAlpha = clamped
         } catch (_: Throwable) {
         }
     }
 
-    private fun applyInlineAlpha(inlineView: View, alpha: Float) {
+    private fun applyInlineAlpha(inlineView: View, alpha: Float, force: Boolean = false) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || inlineView !is InlineContentView) return
+        val clamped = alpha.coerceIn(0f, 1f)
+        val prev = lastInlineAlphas[inlineView]
+        if (!force && prev != null && kotlin.math.abs(clamped - prev) < 0.002f) return
         val childSc: SurfaceControl? = inlineView.surfaceControl
         if (childSc == null || !childSc.isValid) return
         try {
             SurfaceControl.Transaction().use { tx ->
-                tx.setAlpha(childSc, alpha.coerceIn(0f, 1f))
+                tx.setAlpha(childSc, clamped)
                 tx.apply()
             }
+            lastInlineAlphas[inlineView] = clamped
         } catch (_: Throwable) {
         }
     }
@@ -1423,6 +1527,27 @@ private class AutofillInlineClipView(context: Context) : FrameLayout(context) {
         }
     }
 
+    private fun unparentInlineView(inlineView: View) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || inlineView !is InlineContentView) return
+        val childSc: SurfaceControl? = inlineView.surfaceControl
+        if (childSc == null || !childSc.isValid) return
+        try {
+            SurfaceControl.Transaction().use { tx ->
+                tx.reparent(childSc, null)
+                tx.apply()
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun unparentAllInlineViews() {
+        for (i in 0 until container.childCount) {
+            val wrapper = container.getChildAt(i) as? FrameLayout ?: continue
+            if (wrapper.isEmpty()) continue
+            unparentInlineView(wrapper.getChildAt(0))
+        }
+    }
+
     private fun reparentAllInlineViews() {
         for (i in 0 until container.childCount) {
             val wrapper = container.getChildAt(i) as? FrameLayout ?: continue
@@ -1497,8 +1622,10 @@ private class AutofillInlineClipView(context: Context) : FrameLayout(context) {
                 oldInline.scaleY = 1f
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && oldInline is InlineContentView) {
                     oldInline.setSurfaceControlCallback(null)
-                    applyInlineAlpha(oldInline, 1f)
+                    applyInlineAlpha(oldInline, 1f, force = true)
+                    unparentInlineView(oldInline)
                 }
+                lastInlineAlphas.remove(oldInline)
                 oldWrapper.removeAllViews()
             }
         }
@@ -1562,10 +1689,8 @@ private class AutofillInlineClipView(context: Context) : FrameLayout(context) {
     }
 
     fun releaseAll() {
-        for (animator in activeAnimators.values.toList()) {
-            animator.cancel()
-        }
-        activeAnimators.clear()
+        cancelAllAnimators()
+        clipSurfaceView.holder.removeCallback(surfaceHolderCallback)
         for (i in 0 until container.childCount) {
             val wrapper = container.getChildAt(i) as? ViewGroup ?: continue
             for (j in 0 until wrapper.childCount) {
@@ -1575,11 +1700,14 @@ private class AutofillInlineClipView(context: Context) : FrameLayout(context) {
                 child.scaleY = 1f
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && child is InlineContentView) {
                     child.setSurfaceControlCallback(null)
-                    applyInlineAlpha(child, 1f)
+                    applyInlineAlpha(child, 1f, force = true)
+                    unparentInlineView(child)
                 }
             }
             wrapper.removeAllViews()
         }
+        lastInlineAlphas.clear()
+        lastAppliedClipAlpha = -1f
         container.removeAllViews()
     }
 }

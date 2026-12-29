@@ -65,6 +65,7 @@ import com.example.mantiskeyboard.ui.component.LiquidGlassSurfaceBox
 import com.example.mantiskeyboard.ui.component.LocalGlassEffectConfig
 import com.example.mantiskeyboard.ui.component.rememberAdaptiveGlassContentColor
 import com.example.mantiskeyboard.viewmodel.KeyboardViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -73,6 +74,17 @@ import kotlinx.coroutines.launch
 
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 
@@ -148,12 +160,22 @@ fun rememberMorphingShape(
     val effectiveBounce = bounceEnabled && android.animation.ValueAnimator.areAnimatorsEnabled()
     if (!effectiveBounce) return restShape
     val pressed by interactionSource.collectIsPressedAsState()
-    val corner by animateDpAsState(
+    val cornerState = animateDpAsState(
         targetValue = if (pressed) pressedCorner else restCorner,
         animationSpec = spring(dampingRatio = 0.6f, stiffness = 800f),
         label = "expressiveShapeMorph"
     )
-    return if (corner == restCorner) restShape else RoundedCornerShape(corner.value.coerceAtLeast(0f).dp)
+    return remember(cornerState) {
+        object : Shape {
+            override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+                val radiusPx = with(density) { cornerState.value.coerceAtLeast(0.dp).toPx() }
+                    .coerceAtMost(minOf(size.width, size.height) * 0.5f)
+                return Outline.Rounded(
+                    RoundRect(0f, 0f, size.width, size.height, CornerRadius(radiusPx, radiusPx))
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -215,6 +237,19 @@ fun Modifier.bounceClick(
     val hasLongClick = onLongClick != null
 
     return this
+        .semantics(mergeDescendants = true) {
+            role = Role.Button
+            this.onClick {
+                currentOnClick()
+                true
+            }
+            if (hasLongClick) {
+                this.onLongClick {
+                    currentOnLongClick?.invoke()
+                    true
+                }
+            }
+        }
         .graphicsLayer {
             val s = scale.value
             scaleX = s
@@ -238,29 +273,33 @@ fun Modifier.bounceClick(
                             )
                         )
                     }
-                    val released = try {
-                        tryAwaitRelease()
+                    var released = false
+                    try {
+                        released = tryAwaitRelease()
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (_: Exception) {
-                        false
-                    }
-                    pressJob.cancel()
-                    if (pressInteraction != null) {
-                        interactionSource.tryEmit(
-                            if (released) PressInteraction.Release(pressInteraction)
-                            else PressInteraction.Cancel(pressInteraction)
-                        )
-                    }
-                    scope.launch {
-                        if (scale.value > KeyBouncePhysics.QUICK_TAP_MIN_RELEASE_THRESHOLD) {
-                            scale.snapTo(KeyBouncePhysics.QUICK_TAP_RELEASE_SCALE)
-                        }
-                        scale.animateTo(
-                            targetValue = KeyBouncePhysics.SCALE_REST,
-                            animationSpec = spring(
-                                dampingRatio = KeyBouncePhysics.RELEASE_DAMPING_RATIO,
-                                stiffness = KeyBouncePhysics.RELEASE_STIFFNESS
+                        released = false
+                    } finally {
+                        pressJob.cancel()
+                        if (pressInteraction != null) {
+                            interactionSource.tryEmit(
+                                if (released) PressInteraction.Release(pressInteraction)
+                                else PressInteraction.Cancel(pressInteraction)
                             )
-                        )
+                        }
+                        scope.launch {
+                            if (released && scale.value > KeyBouncePhysics.QUICK_TAP_MIN_RELEASE_THRESHOLD) {
+                                scale.snapTo(KeyBouncePhysics.QUICK_TAP_RELEASE_SCALE)
+                            }
+                            scale.animateTo(
+                                targetValue = KeyBouncePhysics.SCALE_REST,
+                                animationSpec = spring(
+                                    dampingRatio = KeyBouncePhysics.RELEASE_DAMPING_RATIO,
+                                    stiffness = KeyBouncePhysics.RELEASE_STIFFNESS
+                                )
+                            )
+                        }
                     }
                 },
                 onTap = { currentOnClick() },

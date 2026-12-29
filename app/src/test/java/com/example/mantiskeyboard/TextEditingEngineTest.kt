@@ -530,7 +530,7 @@ class TextEditingEngineTest {
             }
         }
 
-        // 1. Double-space period
+        // 1. Double-space period (in normal prose field where autoCorrectForField = true)
         textEditingEngine.lastKeyWasSpace = true
         textEditingEngine.lastKeyTime = System.currentTimeMillis()
         assertFalse(
@@ -539,7 +539,7 @@ class TextEditingEngineTest {
                 ic = noDeleteIc,
                 keyboardView = null,
                 autoCorrect = false,
-                autoCorrectForField = false,
+                autoCorrectForField = true,
                 doubleSpacePeriod = true,
                 allowPersonalizedLearning = false,
                 currentWordTouchPoints = touchPoints,

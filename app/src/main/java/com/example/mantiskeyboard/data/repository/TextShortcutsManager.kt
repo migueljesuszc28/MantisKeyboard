@@ -10,7 +10,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Gestiona los atajos de texto (snippets / expansión de abreviaturas) del usuario.
@@ -25,7 +24,8 @@ object TextShortcutsManager {
     @Volatile
     private var loaded = false
 
-    private val triggerLookup = ConcurrentHashMap<String, TextShortcut>()
+    @Volatile
+    private var triggerLookup: Map<String, TextShortcut> = emptyMap()
     private val _shortcuts = MutableStateFlow<List<TextShortcut>>(emptyList())
     val shortcuts: StateFlow<List<TextShortcut>> = _shortcuts.asStateFlow()
 
@@ -67,14 +67,15 @@ object TextShortcutsManager {
     }
 
     private fun rebuildCachesLocked(list: List<TextShortcut>) {
-        triggerLookup.clear()
         val sorted = list.sortedBy { it.trigger.lowercase(Locale.ROOT) }
+        val nextLookup = HashMap<String, TextShortcut>(sorted.size)
         for (item in sorted) {
             val key = item.trigger.trim().lowercase(Locale.ROOT)
             if (key.isNotEmpty() && item.expansion.isNotBlank()) {
-                triggerLookup[key] = item
+                nextLookup[key] = item
             }
         }
+        triggerLookup = nextLookup
         _shortcuts.value = sorted
     }
 

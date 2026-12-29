@@ -37,6 +37,7 @@ object CredentialsManager {
     private const val VAULT_FILENAME = "credentials_vault.enc"
     private const val LEGACY_PREFS_FILENAME = "secure_credentials_prefs"
     private const val GCM_TAG_BITS = 128
+    private const val MAX_CSV_RECORD_CHARS = 65_536
     private val VAULT_MAGIC = "MANTISVAULT1".toByteArray(Charsets.US_ASCII)
 
     private val vaultLock = Any()
@@ -245,8 +246,17 @@ object CredentialsManager {
                 i++
             }
             if (!inQuotes) break
+            // Limitar el tamaño de registro multilínea para evitar OOM en CSV con comillas sin cerrar
+            if (sb.length >= MAX_CSV_RECORD_CHARS) break
             val nextLine = reader.readLine() ?: break
-            sb.append('\n').append(nextLine)
+            val remaining = (MAX_CSV_RECORD_CHARS - sb.length).coerceAtLeast(0)
+            if (remaining == 0) break
+            sb.append('\n')
+            if (nextLine.length > remaining) {
+                sb.append(nextLine, 0, remaining)
+                break
+            }
+            sb.append(nextLine)
             i++
         }
         return sb.toString()
